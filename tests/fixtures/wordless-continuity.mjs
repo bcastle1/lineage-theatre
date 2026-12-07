@@ -7,12 +7,13 @@ import { VISUAL_REVIEW_MODEL, visualReceiptPath } from '../../api/_lib/film-visu
 import { studioInsertFixture } from './studio-insert.mjs';
 const sha = value => digest(JSON.stringify(value));
 
-export async function splitCutFixture() {
+export async function splitCutFixture(adjust = () => {}, {frameHashes: suppliedHashes}={}) {
   const h=await studioInsertFixture(project=>{
     project.duration=20;
     Object.assign(project.scenes[2],{title:'00:10–00:20 | Returning to the orchard',narration:'',
       dialogue:'Ada Reed: Here are the seeds.',
       visual:'Ada holds a seed jar up for her sister. In the kitchen, Ada tips the seeds into a bowl.'});
+    adjust(project);
   });
   const binding=await planStudioInsert(h.params,h.deps);
   h.job.studioInsert=binding.marker;
@@ -29,7 +30,7 @@ export async function splitCutFixture() {
   }
   const index=job.manifest.shots.findIndex(s=>s.sceneIndex===2&&!s.dialogue),shot=job.manifest.shots[index],row=job.shots[index];
   assert.equal(index,3);assert.equal(shot.staging.speechMode,'none');assert.ok(job.manifest.shots[index-1].dialogue);
-  const frameHashes=Array.from({length:10},(_,idx)=>digest('sample '+idx));
+  const frameHashes=suppliedHashes ?? Array.from({length:10},(_,idx)=>digest('sample '+idx));
   const original={version:1,manifestHash,shotId:shot.id,outputHash:sha(row.output),
     precedingOutputHash:sha(job.shots[index-1].output),frameHashes:[1,4,7,9].map(i=>frameHashes[i])};
   const prior={version:1,state:'reviewed',attempts:1,model:VISUAL_REVIEW_MODEL,binding:original,bindingHash:sha(original),

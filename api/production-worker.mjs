@@ -1,3 +1,4 @@
+import { GARMENT_GRADE } from './_lib/studio-edit-policy.mjs';
 import { timingSafeEqual } from 'node:crypto';
 import { list as listBlobs } from '@vercel/blob';
 import { digest, json, readBody, readRecord, limitAction, userPath } from './_lib/auth.mjs';
@@ -319,6 +320,7 @@ export function createProductionWorkerHandler({ env = process.env, paymentServic
         if (!startFrame && body.frames.length > 4
           && (!protocol || !(stagedDialogue(job?.manifest,job?.manifest?.shots?.find(shot=>shot.id===body.shotId))
             || selection || job?.studioInsert?.shotId === body.shotId
+            || job?.studioReviewEdit?.policy === GARMENT_GRADE && job.studioReviewEdit.shotId === body.shotId
             || job?.visualEditorialRecovery?.policy === 'visual-editorial-recovery-v4'
             || job?.visualEvidenceRecovery?.policy === 'expanded-visual-evidence-v3'
               && job.visualEvidenceRecovery.shotId === body.shotId)))

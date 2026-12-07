@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { digest } from '../api/_lib/auth.mjs';
 import { studioReviewTiming } from '../api/_lib/studio-review-timing.mjs';
 import { createProductionProgress } from '../api/_lib/production-progress.mjs';
@@ -11,6 +12,10 @@ import { falRequestPath, FAL_MODELS } from '../api/_lib/fal-client.mjs';
 const start = Date.parse('2026-12-07T00:00:00Z'), ts = ms => new Date(start + ms).toISOString();
 const sha = value => digest(JSON.stringify(value));
 const policy = 'studio-continuity-still-v1';
+test('a cold film production worker can load its progress and timing services', () => {
+  const production = new URL('../api/_lib/film-production.mjs', import.meta.url).href;
+  execFileSync(process.execPath, ['--input-type=module', '-e', 'await import(process.argv[1])', production], { timeout: 30_000 });
+});
 function fixture({ sameScene = false } = {}) {
   const f = studioReviewFixture(), { job } = f;
   if (sameScene) job.manifest.shots[1].sceneIndex = job.manifest.shots[0].sceneIndex;

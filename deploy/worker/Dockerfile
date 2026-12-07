@@ -29,7 +29,7 @@ COPY scripts/production-worker.mjs scripts/assemble-film.mjs scripts/check-worke
 COPY scripts/test-kling-production.mjs ./scripts/
 COPY scripts/paced-film-speech.mjs scripts/transcribe-paced-film.py scripts/media-file-hash.mjs ./scripts/
 COPY scripts/dialogue-performance.mjs ./scripts/
-COPY scripts/studio-insert-clip.mjs ./scripts/
+COPY scripts/studio-insert-clip.mjs scripts/grade-film-material.py scripts/register-garment-grade.mjs ./scripts/
 COPY deploy/worker/assets/black-taffeta-chapel-light-v1.mp4 ./deploy/worker/assets/
 COPY scripts/test-kling-quality.mjs ./scripts/
 COPY scripts/automatic-film-soundtrack.mjs scripts/rebuild-film-soundtrack.mjs scripts/rebuild-film-soundtrack.py scripts/repair-name-proof.mjs scripts/compare-repair-name-pronunciations.py ./scripts/

@@ -1,5 +1,5 @@
 import { digest, readRecord, writeRecord } from './auth.mjs';
-import { studioEditPolicy } from './studio-edit-policy.mjs';
+import { GARMENT_GRADE, matchesStudioEditPolicy } from './studio-edit-policy.mjs';
 
 const hash = /^[a-f0-9]{64}$/;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -10,11 +10,12 @@ function binding({ email, id, job, studioEditArtifact }) {
   const grant = job?.studioReviewEdit, edit = studioEditArtifact;
   const stored = job?.shots?.find(shot => shot?.id === grant?.shotId);
   need(typeof email === 'string' && email.trim().toLowerCase() === email && uuid.test(id || '') && job?.id === id && job.ownerHash === digest(email)
-    && grant?.policy === studioEditPolicy(job.manifest) && grant.preparedId === id && grant.ownerHash === job.ownerHash
+    && matchesStudioEditPolicy(grant,job.manifest) && grant.preparedId === id && grant.ownerHash === job.ownerHash
     && grant.manifestHash === job.manifestHash && edit && Object.keys(edit).sort().join(',') === 'policy,sha256,shotId,sourceSha256'
     && edit.policy === grant.policy && edit.shotId === grant.shotId && hash.test(edit.sha256) && hash.test(edit.sourceSha256)
     && edit.sha256 !== edit.sourceSha256 && stored?.status === 'completed' && stored.output && hash.test(job.manifestHash)
-    && grant.sourceOutputHash === digest(JSON.stringify(stored.output)) && (!stored.output.sha256 || stored.output.sha256 === edit.sourceSha256));
+    && grant.sourceOutputHash === digest(JSON.stringify(stored.output)) && (!stored.output.sha256 || stored.output.sha256 === edit.sourceSha256)
+    && (grant.policy !== GARMENT_GRADE || grant.sourceSha256 === edit.sourceSha256));
   const path = `production/studio-review-edit-artifacts/${job.ownerHash}/${id}.json`;
   const value = { version: 1, manifestHash: job.manifestHash, grantHash: digest(JSON.stringify(grant)), sourceOutputHash: grant.sourceOutputHash,
     studioEditArtifact: { sha256: edit.sha256, sourceSha256: edit.sourceSha256, shotId: edit.shotId, policy: edit.policy } };
