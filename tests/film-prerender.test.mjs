@@ -263,6 +263,116 @@ test('completed unpaid pre-render reports completion without pretending playback
   assert.equal(view.mediaReady, false); assert.notEqual(view.needsAttention, true);
 });
 
+async function interruptedFilm({ historical = false, rejection = true, replacement = 'completed', ambiguousSibling = false } = {}) {
+  const h = fixture(), calls = { submits: [], collects: [], replacements: 0, authorizations: [], assemblies: 0 };
+  let time = now, service;
+  const fingerprint = digest('fictional declined prompt'), sourceRequestId = 'offline-source';
+  const output = (shot, filename) => ({ url: `https://media.example.invalid/${filename}.mp4`, contentType: 'video/mp4', sizeBytes: 100, durationSeconds: shot.targetDurationMs / 1000 });
+  const adapter = { id: 'fal', model: 'seedance', modelVersion: SEEDANCE_RECIPE_VERSION, available: true, environment: 'production', maxConcurrentShots: 4,
+    outputHosts: ['media.example.invalid'], evidence: { apiVerified: true, qualityVerified: true, commercialTermsVerified: true, reconciliationVerified: true },
+    validateManifest: async () => ({ ready: true, maximumCostCents: 1000 }),
+    quote: async ({ manifestHash }) => ({ manifestHash, currency: 'USD', providerCostCents: 1000, quoteReference: 'offline-price', expiresAt: new Date(time + 60000).toISOString() }),
+    submitShot: async input => { assert.equal(await input.authorizeSpend(), true); calls.submits.push(input.shot.id); return { status: 'queued', providerJobId: input.shot.id }; },
+    reconcileShot: async () => assert.fail('An uncertain submission must never be repeated.'),
+    pollShot: async input => ({ providerJobId: input.shot.id, ...(input.shot.id === 'shot-001' ? { status: 'completed', output: output(input.shot, input.shot.id) } : { status: 'failed' }) }),
+    pollAcceptedShot: async input => {
+      assert.equal(input.authorizeSpend, undefined); calls.collects.push(input.shot.id);
+      if (ambiguousSibling && input.shot.id === 'shot-003') return { status: 'uncertain', providerJobId: input.shot.id };
+      if (input.shot.id === 'shot-004' && calls.collects.filter(id => id === input.shot.id).length === 1)
+        return { status: 'processing', providerJobId: input.shot.id };
+      return { status: 'completed', providerJobId: input.shot.id, output: output(input.shot, input.shot.id) };
+    },
+    classifyPolicyShot: async () => rejection ? { failureType: 'content_policy_violation', operationIdentity: digest('source'), sourceIdentity: digest('source'), sourceRequestId, fingerprint } : null,
+    runApprovedCutaway: async (input, { alternativeId, authorizeReplacement }) => {
+      assert.equal(input.shot.id, 'shot-002');
+      const recovery = { alternativeId, originalIdentity: digest('source'), sourceIdentity: digest('source'), sourceRequestId,
+        fingerprint, operationIdentity: digest('replacement'), inputHash: digest('fictional-landscape') };
+      if (!calls.replacements) {
+        assert.equal(await authorizeReplacement({ ...recovery, productionId: input.productionId, manifestHash: input.manifestHash, shotId: input.shot.id, maximumCostCents: 600 }), true);
+        calls.replacements++;
+        return { status: 'queued', providerJobId: input.providerJobId, recovery };
+      }
+      return { status: replacement, providerJobId: input.providerJobId, recovery, output: output(input.shot, 'alternate') };
+    } };
+  const clock = () => time;
+  const film = createFilmProductionService({ readRecordImpl: h.read, writeRecordImpl: h.write, adapter, now: clock,
+    authorize: ({ email, id, manifestHash, authorizationReference }) => service.authorize({ email, preparedId: id, manifestHash, orderId: authorizationReference }),
+    verifyAssembledMedia: async ({ artifact }) => artifact });
+  service = createFilmPreRenderService({ ...h, film, now: clock });
+  const queue = createProductionQueue({ read: h.read, write: h.write, film, now: clock,
+    authorizeCutaway: async input => {
+      const current = await film.getPrepared({ email, id: input.id });
+      assert.equal(current.prerenderCutaway.state, 'planned'); assert.equal(current.shots[3].status, 'queued');
+      assert.equal(calls.collects.length, 0, 'Start replacement before waiting for accepted siblings');
+      calls.authorizations.push(input); return true;
+    } });
+  const project = fictionalOperatorProject(); project.duration = 60; project.scenes.push({ ...project.scenes[0], title: 'Fictional fourth scene' });
+  h.seed('production/worker-health.json', { version: 1, ready: true, model: 'seedance', recipe: SEEDANCE_RECIPE_VERSION,
+    preRenderAuthorizationVersion: 1, deliveryChecksVersion: 1, checkedAt: new Date(time).toISOString() });
+  const plan = await film.prepare({ email, project, idempotencyKey: 'four-scene-offline-recovery', preparationConsent: true });
+  await service.start(actor, { preparedId: plan.id, productionConsent: true, acceptedPriceCents: 1500 });
+  const ticketPath = `production/queue/${digest(email)}/${plan.id}.json`, jobPath = h.jobPath(plan.id);
+  const run = async () => { time += 400_000; return queue.runTicket(ticketPath, { assemble: async ({ job }) => {
+    calls.assemblies++; const sha256 = digest('fictional final MP4');
+    return { playable: true, manifestHash: job.manifestHash, pathname: `production/media/${digest(email)}/${plan.id}/${sha256}.mp4`,
+      sha256, contentType: 'video/mp4', sizeBytes: 100, durationSeconds: 60, width: 1920, height: 1080, frameRate: 24 };
+  } }); };
+  const saved = async () => (await h.read(jobPath)).value;
+  for (let turn = 0; turn < 5; turn++) await run();
+  if (historical) {
+    time += 400_000;
+    await film.advance({ email, id: plan.id, actor });
+    h.seed(ticketPath, { ...(await h.read(ticketPath)).value, state: 'attention', lastResult: 'REVIEW_REQUIRED' });
+  }
+  const original = (await saved()).shots;
+  return { h, plan, queue, run, saved, calls, original, ticketPath, jobPath };
+}
+
+test('new and previously stopped unpaid films collect accepted siblings and assemble exactly one confirmed alternative', async () => {
+  for (const historical of [false, true]) {
+    const f = await interruptedFilm({ historical });
+    await f.run();
+    const started = await f.saved();
+    assert.equal(f.calls.replacements, 1); assert.equal(started.prerenderCutaway.state, 'processing');
+    assert.equal(started.shots[3].status, 'processing');
+    const status = await f.queue.status({ email, id: f.plan.id });
+    assert.equal(status.status, 'processing'); assert.equal(status.progress.stage, 'creating'); assert.ok(status.progress.percent > 10);
+    assert.doesNotMatch(JSON.stringify(status), /unpopulated-landscape|offline-source|fictional-landscape/);
+    for (let turn = 0; turn < 10 && (await f.saved()).status !== 'completed'; turn++) await f.run();
+    const job = await f.saved();
+    assert.equal(job.status, 'completed'); assert.equal(f.calls.assemblies, 1);
+    assert.deepEqual(f.calls.submits, ['shot-001', 'shot-002', 'shot-003', 'shot-004']);
+    assert.deepEqual(f.calls.collects, ['shot-003', 'shot-004', 'shot-004']);
+    assert.deepEqual(job.shots[0], f.original[0]);
+    assert.deepEqual(job.prerenderCutaway.originalShot, started.shots[1]);
+    assert.equal(job.prerenderCutaway.originalShot.status, 'failed');
+    assert.equal(job.shots[1].recovery.originalIdentity, digest('source'));
+    assert.match(job.shots[1].output.url, /alternate\.mp4$/);
+    assert.equal(f.calls.replacements, 1); assert.equal(f.calls.authorizations.length, 1);
+    assert.equal(f.calls.authorizations[0].id, f.plan.id); assert.ok(f.calls.authorizations[0].leaseToken);
+    assert.equal([...f.h.records.keys()].some(key => key.startsWith('payments/')), false);
+    assert.deepEqual(await f.run(), { state: 'skipped' });
+  }
+});
+
+test('uncertain siblings and replacement responses retain their identities; unbound and non-policy failures stop without new work', async () => {
+  for (const options of [{ rejection: false }, { ambiguousSibling: true }, { replacement: 'uncertain' }, { replacement: 'failed' }, { legacy: true }]) {
+    const f = await interruptedFilm({ ...options, historical: true });
+    if (options.legacy) {
+      const ticket = (await f.h.read(f.ticketPath)).value; delete ticket.authorizationKind; f.h.seed(f.ticketPath, ticket);
+    }
+    for (let attempt = 0; attempt < 25; attempt++) if ((await f.run()).state === 'skipped') break;
+    const job = await f.saved();
+    assert.equal(job.status, 'failed');
+    if (!options.ambiguousSibling) { assert.equal(job.shots[1].status, 'failed'); assert.equal(job.shots[1].output, undefined); }
+    assert.equal(f.calls.assemblies, 0); assert.equal(f.calls.submits.length, 4);
+    assert.equal(f.calls.replacements, options.replacement || options.ambiguousSibling ? 1 : 0);
+    assert.deepEqual(await f.run(), { state: 'skipped' });
+    if (options.ambiguousSibling) { assert.equal(job.shots[2].status, 'uncertain'); assert.equal(job.shots[3].status, 'completed'); }
+    if (options.legacy) assert.equal(f.calls.collects.length, 0);
+  }
+});
+
 test('real production and queue services render the immutable unpaid plan once, verify assembly, then wait for purchase', async () => {
   const h=fixture();let time=now,submits=0,polls=0,assemblies=0,reservations=0,reservationChecks=0,reservedInput,preRender;
   const adapter={id:'fal',model:'seedance',modelVersion:SEEDANCE_RECIPE_VERSION,available:true,environment:'production',outputHosts:['media.example.invalid'],

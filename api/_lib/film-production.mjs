@@ -171,6 +171,22 @@ function customerJob(job) {
   };
 }
 
+function recordShotResult(shot, result, allowedHosts) {
+  shot.status = ['queued', 'processing', 'completed', 'failed', 'uncertain'].includes(result?.status) ? result.status : 'uncertain';
+  if (result?.providerJobId !== undefined) {
+    if (typeof result.providerJobId !== 'string' || !result.providerJobId || result.providerJobId.length > 200
+      || (shot.providerJobId && shot.providerJobId !== result.providerJobId)) shot.status = 'uncertain';
+    else shot.providerJobId = result.providerJobId;
+  }
+  if (['queued', 'processing', 'completed'].includes(shot.status) && !shot.providerJobId) shot.status = 'uncertain';
+  if (shot.status === 'failed' && ['CAST_START_FRAME_MISMATCH', 'CAST_START_FRAME_GENERATION_FAILED', 'FAL_CONTENT_POLICY_VIOLATION'].includes(result?.failureCode))
+    shot.failureCode = result.failureCode;
+  if (shot.status === 'completed') {
+    try { shot.output = validateProviderOutput(result.output, allowedHosts); }
+    catch { shot.status = 'uncertain'; }
+  }
+}
+
 export function fictionalOperatorProject() {
   return { id: "00000000-0000-4000-8000-000000000001", title: "SAMPLE ONLY - FICTIONAL DATA: The shared garden", ancestor: "Fictional Ada Example", era: "An imaginary village", style: "Cinematic", duration: 15,
     script: "This sample is entirely fictional. Ada and her sister Alice plant a community garden and share their harvest.", sources: [{ id: "fictional-source", name: "SAMPLE ONLY - FICTIONAL DATA.txt", type: "text/plain", text: "Fictional Ada and her fictional sister Alice share their garden harvest." }],
@@ -462,20 +478,7 @@ export function createFilmProductionService(dependencies = {}) {
     job = clone(record.value);
     if (job.lease?.token !== token) return customerJob(job);
     const current = job.shots.find(s => s.id === shot.id);
-    const statuses = new Set(["queued", "processing", "completed", "failed", "uncertain"]);
-    // A missing/unknown reconciliation result never causes automatic resubmission.
-    current.status = statuses.has(result?.status) ? result.status : "uncertain";
-    if (current.status === "failed" && ["CAST_START_FRAME_MISMATCH", "CAST_START_FRAME_GENERATION_FAILED"].includes(result?.failureCode))
-      current.failureCode = result.failureCode;
-    if (result?.providerJobId !== undefined) {
-      if (typeof result.providerJobId !== "string" || !result.providerJobId || result.providerJobId.length > 200 || (current.providerJobId && current.providerJobId !== result.providerJobId)) current.status = "uncertain";
-      else current.providerJobId = result.providerJobId;
-    }
-    if (["queued", "processing", "completed"].includes(current.status) && !current.providerJobId) current.status = "uncertain";
-    if (current.status === "completed") {
-      try { current.output = validateProviderOutput(result.output, runAdapter.outputHosts); }
-      catch { current.status = "uncertain"; }
-    }
+    recordShotResult(current, result, runAdapter.outputHosts);
     job.lastCheckedAt = stamp();
     current.lastCheckedAt = job.lastCheckedAt;
     if (result?.reviewedReuse === true) job.timingDisrupted = true;
@@ -488,6 +491,113 @@ export function createFilmProductionService(dependencies = {}) {
     catch (error) { if (!conflict(error)) throw error; }
     if (bindingRetirement) throw retiredError();
     return customerJob((await get(email, id)).value);
+  }
+  // The leased pre-render worker may collect an accepted operation after another
+  // cut fails. This path has no submission method or spending authorization.
+  async function collectSubmittedSiblings({ email, id, manifestHash, stillOwned }) {
+    const record = await get(email, id), job = clone(record.value);
+    if (job.status !== 'failed' || job.mode !== 'customer' || job.id !== id || job.manifestHash !== manifestHash
+      || hash(job.manifest) !== manifestHash || job.manifest.productionPlan?.provider !== 'seedance'
+      || job.provider?.id !== 'fal' || adapter.id !== 'fal' || adapter.model !== 'seedance'
+      || job.provider.model !== adapter.model || job.provider.recipe !== adapter.modelVersion
+      || typeof adapter.pollAcceptedShot !== 'function' || typeof stillOwned !== 'function'
+      || (!job.shots.some(shot => shot.status === 'failed') && job.prerenderCutaway?.state !== 'completed')) throw unavailable();
+    if (job.lease?.expiresAt > now() || !await stillOwned()) return 'busy';
+    const active = job.shots.filter(shot => ['queued', 'processing', 'submitting', 'uncertain'].includes(shot.status));
+    // Poll the independent accepted operations in parallel. Publish their full
+    // set of observations with one job etag, including when a peer times out.
+    const eligible = active.filter(shot => shot.providerJobId && (shot.siblingPollFailures || 0) < 6
+      && shot.requestKey === digest(`${id}:${manifestHash}:${shot.id}`));
+    if (!eligible.length) return active.length ? 'unresolved' : 'settled';
+    eligible.sort((a, b) => (Date.parse(a.lastCheckedAt) || 0) - (Date.parse(b.lastCheckedAt) || 0));
+    const batch = eligible.slice(0, 4);
+    const results = await Promise.allSettled(batch.map(shot => adapter.pollAcceptedShot({ email, productionId: id,
+      manifestHash, manifest: job.manifest, shot: job.manifest.shots.find(row => row.id === shot.id),
+      idempotencyKey: shot.requestKey, providerJobId: shot.providerJobId })));
+    if (!await stillOwned()) return 'busy';
+    job.lastCheckedAt = stamp();
+    for (const [i, shot] of batch.entries()) {
+      const result = results[i].status === 'fulfilled' ? results[i].value : undefined;
+      recordShotResult(shot, result?.providerJobId === shot.providerJobId ? result : undefined, adapter.outputHosts);
+      shot.lastCheckedAt = job.lastCheckedAt;
+      if (shot.status === 'uncertain') shot.siblingPollFailures = (shot.siblingPollFailures || 0) + 1;
+      else delete shot.siblingPollFailures;
+      if (shot.status === 'completed') shot.completedAt ||= shot.lastCheckedAt;
+    }
+    resumeAfterCutaway(job);
+    try { await save(productionJobPath(email, id), job, record.etag); }
+    catch (error) { if (!conflict(error)) throw error; return 'busy'; }
+    return batch.every(shot => shot.status === 'uncertain') ? 'uncertain' : 'progress';
+  }
+  function resumeAfterCutaway(job) {
+    if (job.prerenderCutaway?.state !== 'completed' || job.shots.some(row => !['prepared', 'completed'].includes(row.status))) return;
+    job.status = job.shots.every(row => row.status === 'completed') ? 'awaiting-assembly' : 'processing';
+    if (job.status === 'awaiting-assembly') job.finishingStartedAt ||= stamp();
+  }
+  async function advancePreRenderCutaway({ email, id, manifestHash, stillOwned, authorizeReplacement }) {
+    const record = await get(email, id), job = clone(record.value);
+    if (job.status !== 'failed' || job.mode !== 'customer' || job.id !== id || job.manifestHash !== manifestHash
+      || hash(job.manifest) !== manifestHash || job.manifest.productionPlan?.provider !== 'seedance'
+      || job.provider?.id !== 'fal' || adapter.id !== 'fal' || adapter.model !== 'seedance'
+      || job.provider.model !== adapter.model || job.provider.recipe !== adapter.modelVersion) return 'ineligible';
+    if (job.lease?.expiresAt > now() || !await stillOwned()) return 'busy';
+    const failures = job.shots.filter(row => row.status === 'failed');
+    let marker = job.prerenderCutaway;
+    const canStart = failures.length === 1 && job.shots.every(row => ['prepared', 'completed', 'failed'].includes(row.status)
+      || (['queued', 'processing'].includes(row.status) && row.providerJobId));
+    // An already accepted replacement may still be collected if another cut
+    // later fails. A changed sibling never permits a new submission.
+    if ((!marker && !canStart) || job.shots.some(row => row.recovery)) return 'ineligible';
+    const shot = marker ? failures.find(row => row.id === marker.shotId) : failures[0];
+    const plan = shot && job.manifest.shots.find(row => row.id === shot.id);
+    if (!plan || !shot.providerJobId || shot.requestKey !== digest(`${id}:${manifestHash}:${shot.id}`)
+      || typeof adapter.classifyPolicyShot !== 'function' || typeof adapter.runApprovedCutaway !== 'function') return 'ineligible';
+    const input = { email, productionId: id, manifestHash, manifest: job.manifest, shot: plan,
+      idempotencyKey: shot.requestKey, providerJobId: shot.providerJobId };
+    const alternativeId = 'unpopulated-landscape-v1';
+    if (!marker) {
+      const proof = await adapter.classifyPolicyShot(input);
+      if (proof?.failureType !== 'content_policy_violation' || !HASH.test(proof.fingerprint || '')
+        || !HASH.test(proof.operationIdentity || '') || !HASH.test(proof.sourceIdentity || '') || !proof.sourceRequestId) return 'ineligible';
+      marker = { version: 1, shotId: shot.id, alternativeId, originalShot: clone(shot), originalIdentity: proof.operationIdentity,
+        sourceIdentity: proof.sourceIdentity, sourceRequestId: proof.sourceRequestId, fingerprint: proof.fingerprint, state: 'planned' };
+      job.prerenderCutaway = marker;
+    } else {
+      if (marker.version !== 1 || marker.shotId !== shot.id || marker.alternativeId !== alternativeId
+        || !['planned', 'processing', 'uncertain'].includes(marker.state) || hash(shot) !== hash(marker.originalShot)) return 'ineligible';
+      const replacement = await adapter.runApprovedCutaway(input, { alternativeId, authorizeReplacement: async proposal => {
+        if (!canStart || !await stillOwned() || !await authorizeReplacement({ ...proposal, shotId: shot.id })) return false;
+        return stillOwned();
+      } });
+      const recovery = replacement?.recovery;
+      if (!recovery || recovery.alternativeId !== alternativeId || replacement.providerJobId !== shot.providerJobId
+        || ['originalIdentity', 'sourceIdentity', 'sourceRequestId', 'fingerprint'].some(key => recovery[key] !== marker[key])
+        || !HASH.test(recovery.operationIdentity || '') || !HASH.test(recovery.inputHash || '')
+        || (marker.operationIdentity && marker.operationIdentity !== recovery.operationIdentity)
+        || (marker.inputHash && marker.inputHash !== recovery.inputHash)) throw unavailable();
+      marker.operationIdentity = recovery.operationIdentity;
+      marker.inputHash = recovery.inputHash;
+      if (replacement.status === 'completed') {
+        shot.output = validateProviderOutput(replacement.output, adapter.outputHosts);
+        shot.recovery = { alternativeId, originalIdentity: marker.originalIdentity, sourceIdentity: marker.sourceIdentity,
+          sourceRequestId: marker.sourceRequestId, fingerprint: marker.fingerprint, operationIdentity: marker.operationIdentity,
+          inputHash: marker.inputHash, originalShot: marker.originalShot };
+        delete shot.failureCode;
+        shot.status = 'completed';
+        shot.completedAt = shot.lastCheckedAt = stamp();
+        marker.state = 'completed';
+        job.timingDisrupted = true;
+        resumeAfterCutaway(job);
+      } else {
+        marker.state = replacement.status === 'failed' ? 'failed'
+          : ['queued', 'processing'].includes(replacement.status) ? 'processing' : 'uncertain';
+      }
+    }
+    job.lastCheckedAt = marker.updatedAt = stamp();
+    if (!await stillOwned()) return 'busy';
+    try { await save(productionJobPath(email, id), job, record.etag); }
+    catch (error) { if (!conflict(error)) throw error; return 'busy'; }
+    return marker.state;
   }
   async function recordFinishingFailure({ email, id, manifestHash, failure, needsAttention, stillOwned }) {
     const diagnostic = sanitizeFinishingFailure(failure);
@@ -537,7 +647,7 @@ export function createFilmProductionService(dependencies = {}) {
     return customerJob(job);
   }
   return {
-    prepare, prepareOperatorTest, quoteForPayment, quoteForProductionBudget, advance, acceptAssembly, recordFinishingFailure,
+    prepare, prepareOperatorTest, quoteForPayment, quoteForProductionBudget, advance, collectSubmittedSiblings, advancePreRenderCutaway, acceptAssembly, recordFinishingFailure,
     status: async ({ email, id }) => customerJob((await get(email, id)).value),
     manifest: async ({ email, id }) => { const job = (await get(email, id)).value; return { id: job.id, manifestHash: job.manifestHash, manifest: clone(job.manifest) }; },
     getPrepared: async ({ email, id }) => clone((await get(email, id)).value),

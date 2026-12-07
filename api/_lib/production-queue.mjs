@@ -9,7 +9,7 @@ import { heartbeatSupports } from "./worker-models.mjs";
 import { falRecipeVersion } from "./fal-production.mjs";
 import { finishingFailure, sanitizeFinishingFailure, storedFinishingFailure } from "./film-finishing-diagnostics.mjs";
 import { validateStoredProductionMedia, requireFinishedFilmPayment } from "./production-media.mjs";
-import { preRenderPresentation, PRERENDER_FLOW } from "./film-prerender.mjs";
+import { preRenderPresentation, readPreRenderGrant, PRERENDER_FLOW } from "./film-prerender.mjs";
 
 const prefix = "production/queue/";
 const automaticPrefix = "production/automatic-starts/";
@@ -26,6 +26,12 @@ function approved(actor, email = actor?.email) {
     || typeof actor.email !== "string" || actor.email !== actor.email.toLowerCase().trim() || actor.email !== email)
     throw new FilmProductionError("Sign in with an approved account to produce this film.", 403, "PRODUCTION_ACCESS_REQUIRED");
   return actor;
+}
+
+export function preRenderRecoveryActive(job, ticket) {
+  return job?.status === 'failed' && ticket?.state === 'pending' && ticket.authorizationKind === PRERENDER_FLOW
+    && ticket.id === job.id && ticket.manifestHash === job.manifestHash
+    && (job.shots.some(shot => shot.status === 'failed') || job.prerenderCutaway?.state === 'completed');
 }
 
 // A queue ticket stays pending while shots are rendering. Only the confirmed
@@ -50,7 +56,7 @@ export function productionQueueMessage({ progress, ticket, automaticPending = fa
 // owner's private records. A worker restarts from these entries after a crash.
 export function createProductionQueue({ read = readRecord, write = writeRecord, listBlobs = list,
   film = filmProduction, paymentService = payments, now = Date.now, uuid = randomUUID,
-  setIntervalImpl = setInterval, clearIntervalImpl = clearInterval } = {}) {
+  setIntervalImpl = setInterval, clearIntervalImpl = clearInterval, authorizeCutaway } = {}) {
   const progress = createProductionProgress({ read, write, now });
   async function currentAccount(email) {
     return approved((await read(userPath(email)))?.value, email);
@@ -165,11 +171,14 @@ export function createProductionQueue({ read = readRecord, write = writeRecord, 
     const preRender = await preRenderPresentation({ email, id, job: saved, read, now });
     const needsAttention = !mediaReady && (validTicket?.state === "attention" || saved.status === "completed" && !preRender?.artifactReady
       || storedFinishingFailure(saved)?.state === "attention");
-    const snapshot = await progress.snapshot({ job: saved, email, queue: queued, mediaReady: mediaReady || preRender?.artifactReady === true, needsAttention });
+    const recovering = Boolean(preRender && preRenderRecoveryActive(saved, validTicket));
+    const snapshot = await progress.snapshot({ job: recovering ? { ...saved, status: 'processing' } : saved,
+      email, queue: queued, mediaReady: mediaReady || preRender?.artifactReady === true, needsAttention });
     const health = snapshot.stage === "queued" && !automaticPending ? (await read("production/worker-health.json"))?.value : undefined;
     const queueMessage = productionQueueMessage({ progress: snapshot, ticket: validTicket, automaticPending, health,
       model: saved.provider?.model || saved.manifest?.productionPlan?.provider, recipe: saved.provider?.recipe, now: now() });
     return { ...job, mediaReady, progress: snapshot, ...(preRender || {}),
+      ...(recovering ? { status: 'processing', preparationOnly: false } : {}),
       ...(mediaReady ? { status: "completed", preparationOnly: false } : {}),
       ...(job.status === "prepared" && ["creating", "finishing"].includes(snapshot.stage) ? { status: "processing", preparationOnly: false } : {}),
       ...(snapshot.stage === "attention" ? { needsAttention: true } : {}),
@@ -179,11 +188,25 @@ export function createProductionQueue({ read = readRecord, write = writeRecord, 
   }
   async function claim(path) {
     const old = await read(path), value = old?.value;
-    if (!value || value.version !== 1 || value.state !== "pending" || value.nextAttemptAt > now() || value.lease?.expiresAt > now()) return null;
+    if (!value || value.version !== 1 || value.nextAttemptAt > now() || value.lease?.expiresAt > now()) return null;
+    // Older workers stopped polling every sibling when one cut failed. Inspect
+    // each such ticket once as part of the existing paginated queue pass.
+    const inspectStopped = value.state === 'attention' && value.authorizationKind === PRERENDER_FLOW
+      && !value.siblingRecoveryChecked && !value.lastFailure && ['REVIEW_REQUIRED', 'PROVIDER_FAILED'].includes(value.lastResult);
+    if (value.state !== 'pending' && !inspectStopped) return null;
     if (path !== productionQueuePath(value.email, value.id) || !/^[a-f0-9]{64}$/.test(value.orderId || "") || !/^[a-f0-9]{64}$/.test(value.manifestHash || "")) throw blocked();
+    if (inspectStopped) {
+      const job = await film.getPrepared({ email: value.email, id: value.id });
+      if (job.status !== 'failed' || job.manifestHash !== value.manifestHash || !job.shots.some(shot => shot.status === 'failed')) {
+        try { await write(path, { ...value, siblingRecoveryChecked: true }, old.etag); }
+        catch (error) { if (!conflict(error)) throw error; }
+        return null;
+      }
+    }
     const token = uuid();
     // Assembly is local CPU work. Expired claims never publish a completion.
-    const next = { ...value, attempts: value.attempts + 1, lease: { token, expiresAt: now() + 30 * 60_000 } };
+    const next = { ...value, ...(inspectStopped ? { state: 'pending', siblingRecoveryChecked: true } : {}),
+      attempts: value.attempts + 1, lease: { token, expiresAt: now() + 30 * 60_000 } };
     try { await write(path, next, old.etag); }
     catch (error) { if (!conflict(error)) throw error; return null; }
     const saved = await read(path);
@@ -220,12 +243,47 @@ export function createProductionQueue({ read = readRecord, write = writeRecord, 
     const timer = setIntervalImpl(() => (renewal = renewal.then(() => renew(ticket)).catch(() => false)), 30_000);
     timer?.unref?.();
     const finishTicket = async (state, code, failure) => { clearIntervalImpl(timer); await renewal; return finish(ticket, state, code, failure); };
+    async function recoverFailedFilm(job) {
+      if (ticket.value.authorizationKind !== PRERENDER_FLOW) {
+        await finishTicket('attention', 'PROVIDER_FAILED'); return { state: 'attention' };
+      }
+      const grant = await readPreRenderGrant({ ...input, job, read });
+      if (!grant || grant.id !== ticket.value.preRenderGrantId || grant.orderId !== ticket.value.orderId) throw blocked();
+      const recoveryInput = { ...input, manifestHash: job.manifestHash, stillOwned: () => owns(ticket),
+        authorizeReplacement: async proposal => {
+          const request = { ...proposal, ...input, manifestHash: job.manifestHash, leaseToken: ticket.token };
+          if (authorizeCutaway) return authorizeCutaway(request);
+          const { authorizePrerenderCutaway } = await import('./prerender-cutaway.mjs');
+          return authorizePrerenderCutaway(request, { read, write, now });
+        } };
+      // Persist the rejection before spending and start the alternative in the
+      // same leased pass. Accepted siblings continue rendering independently.
+      let recovery, recoveryError;
+      try {
+        recovery = await film.advancePreRenderCutaway(recoveryInput);
+        if (recovery === 'planned') recovery = await film.advancePreRenderCutaway(recoveryInput);
+      } catch (error) { recoveryError = error; }
+      let current = await film.getPrepared(input), siblings = 'settled';
+      if (current.status === 'failed') {
+        siblings = await film.collectSubmittedSiblings(recoveryInput);
+        current = await film.getPrepared(input);
+      }
+      if (recoveryError) throw recoveryError;
+      const resumed = current.status !== 'failed';
+      const progressing = resumed || ['busy', 'planned', 'processing'].includes(recovery) || ['busy', 'progress', 'uncertain'].includes(siblings);
+      if (progressing || (recovery === 'uncertain' && ticket.value.attempts < 10)) {
+        await finishTicket('pending', !resumed && (recovery === 'uncertain' || siblings === 'uncertain') ? 'UNCERTAIN' : 'PROGRESS');
+        return { state: 'pending' };
+      }
+      await finishTicket('attention', 'PRERENDER_SHOT_FAILED');
+      return { state: 'attention' };
+    }
     try {
       const actor = await currentAccount(ticket.value.email);
       const job = await film.getPrepared(input);
       if (job.manifestHash !== ticket.value.manifestHash) throw new FilmProductionError("The saved production plan changed.", 409, "PRODUCTION_CONFLICT");
       if (job.status === "completed") { await finishTicket("completed", "COMPLETED"); return { state: "completed" }; }
-      if (job.status === "failed") { await finishTicket("attention", "PROVIDER_FAILED"); return { state: "attention" }; }
+      if (job.status === 'failed') return await recoverFailedFilm(job);
       if (storedFinishingFailure(job)?.state === "attention") {
         await finishTicket("attention", "REVIEW_REQUIRED", storedFinishingFailure(job)); return { state: "attention" };
       }
@@ -242,8 +300,9 @@ export function createProductionQueue({ read = readRecord, write = writeRecord, 
         await film.advance({ ...input, actor, authorizationReference: ticket.value.orderId });
       }
       const result = await film.getPrepared(input);
+      if (result.status === 'failed') return await recoverFailedFilm(result);
       const uncertain = result.status === "uncertain";
-      const state = result.status === "completed" ? "completed" : result.status === "failed" || (uncertain && ticket.value.attempts >= 10) ? "attention" : "pending";
+      const state = result.status === "completed" ? "completed" : uncertain && ticket.value.attempts >= 10 ? "attention" : "pending";
       await finishTicket(state, state === "completed" ? "COMPLETED" : state === "attention" ? "REVIEW_REQUIRED" : uncertain ? "UNCERTAIN" : "PROGRESS");
       return { state };
     } catch (error) {

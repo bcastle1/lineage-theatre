@@ -6,7 +6,7 @@ import { productionJobPath } from "./film-production.mjs";
 import { metadataPath, mediaPath, MAX_FILM_BYTES } from "./archive.mjs";
 import { requireFinishedFilmPayment, validateStoredProductionMedia } from "./production-media.mjs";
 import { createProductionProgress } from "./production-progress.mjs";
-import { productionQueueMessage } from "./production-queue.mjs";
+import { preRenderRecoveryActive, productionQueueMessage } from "./production-queue.mjs";
 import { readPaidFilmCorrection, correctionCoverage } from "./paid-film-correction.mjs";
 import { storedFinishingFailure } from "./film-finishing-diagnostics.mjs";
 import { preRenderPresentation } from "./film-prerender.mjs";
@@ -152,16 +152,17 @@ export function createFilmLibraryService({ read = readRecord, write = writeRecor
       // The progress read model distinguishes an uncertain request still being
       // reconciled by its bound queue from an uncertainty requiring review.
       const artifactReady = preRender?.artifactReady === true;
-      production = { status: value.status === "awaiting-assembly" ? "processing" : value.status,
+      const recovering = Boolean(preRender && preRenderRecoveryActive(value, ticket));
+      production = { status: value.status === "awaiting-assembly" || recovering ? "processing" : value.status,
         completedShots: value.shots.filter(shot => shot.status === "completed").length, shotCount: value.shots.length, mediaReady,
         needsAttention: ticket?.state === "attention" || storedFinishingFailure(value)?.state === "attention"
-          || value.status === "failed" || value.status === "completed" && !mediaReady && !artifactReady,
+          || value.status === "failed" && !recovering || value.status === "completed" && !mediaReady && !artifactReady,
         ...(preRender ? { ...preRender, paymentLocked: !mediaReady,
           purchaseReady: preRender.purchaseReady === true && artifactReady && !mediaReady } : {}) };
       // A verified film can finish rendering before purchase. Completion of
       // rendering never grants playback: mediaReady and private URLs still
       // require the independent exact-payment check above.
-      production.progress = await progress.snapshot({ job: value, email: actor.email, queue: queued,
+      production.progress = await progress.snapshot({ job: recovering ? { ...value, status: 'processing' } : value, email: actor.email, queue: queued,
         mediaReady: mediaReady || artifactReady, needsAttention: production.needsAttention });
       const health = production.progress.stage === "queued" && !automaticPending ? (await read("production/worker-health.json"))?.value : undefined;
       Object.assign(production, productionQueueMessage({ progress: production.progress, ticket, automaticPending, health,
