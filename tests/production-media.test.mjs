@@ -4,8 +4,8 @@ import { Writable } from "node:stream";
 import { digest, userPath } from "../api/_lib/auth.mjs";
 import { createFilmProductionService, buildFilmManifest, fictionalOperatorProject } from "../api/_lib/film-production.mjs";
 import { createStudioHandler } from "../api/studio.mjs";
-import { parseRange, MAX_FILM_BYTES } from "../api/_lib/archive.mjs";
-import { ProductionMediaError, streamProductionMedia, validateStoredProductionMedia } from "../api/_lib/production-media.mjs";
+import { mediaPath, metadataPath, parseRange, MAX_FILM_BYTES } from "../api/_lib/archive.mjs";
+import { playbackEditionPath, ProductionMediaError, streamProductionMedia, validateStoredProductionMedia } from "../api/_lib/production-media.mjs";
 import { planKlingShots } from "../api/_lib/kling-film-plan.mjs";
 
 const owner = "family@example.invalid", other = "other@example.invalid";
@@ -38,7 +38,7 @@ class ResponseCapture extends Writable {
 
 function fixture({ job = completeJob(), order = paidOrder(), legacyOrder, account, ownerEmail = owner, changeResult, streamChunks } = {}) {
   const blobReads = [], recordReads = [], cancellations = [];
-  const records = new Map();
+  const records = new Map(), objects = new Map();
   if (job) records.set(`production/jobs/${digest(ownerEmail)}/${id}.json`, { value: structuredClone(job), etag: "job-etag" });
   if (order) records.set(`payments/orders/${orderId}.json`, { value: structuredClone(order), etag: "order-etag" });
   if (legacyOrder) records.set(`payments/orders/${legacyOrderId}.json`, { value: structuredClone(legacyOrder), etag: "legacy-etag" });
@@ -50,19 +50,21 @@ function fixture({ job = completeJob(), order = paidOrder(), legacyOrder, accoun
   const filmProduction = createFilmProductionService({ readRecordImpl: read });
   const getBlob = async (path, options) => {
     blobReads.push({ path, options });
-    const range = parseRange(options.headers.Range, bytes.length);
-    const body = range ? bytes.subarray(range.start, range.end + 1) : bytes;
+    const object = objects.get(path), content = object?.bytes ?? bytes;
+    const range = parseRange(options.headers.Range, content.length);
+    const body = range ? content.subarray(range.start, range.end + 1) : content;
     const stream = new ReadableStream({
       start(controller) { for (const chunk of streamChunks || [body]) controller.enqueue(chunk); controller.close(); },
       cancel() { cancellations.push(path); },
     });
     const result = { statusCode: 200, stream,
-      blob: { pathname: path, size: body.length, contentType: "video/mp4" },
-      headers: new Headers({ "content-type": "video/mp4", "content-length": String(body.length), ...(range ? { "content-range": range.contentRange } : {}) }),
+      blob: { pathname: path, size: body.length, contentType: "video/mp4", etag: object?.etag },
+      headers: new Headers({ "content-type": "video/mp4", "content-length": String(body.length),
+        ...(object?.etag ? { etag: object.etag } : {}), ...(range ? { "content-range": range.contentRange } : {}) }),
     };
     return changeResult ? changeResult(result) : result;
   };
-  return { filmProduction, getBlob, blobReads, recordReads, cancellations, read, records };
+  return { filmProduction, getBlob, blobReads, recordReads, cancellations, read, records, objects };
 }
 async function request(fix, { method = "GET", email = owner, productionId = id, headers = {}, download = false, ...dependencies } = {}) {
   const res = new ResponseCapture();
@@ -96,7 +98,7 @@ test("stored production media permits only the owner's completed hash-addressed 
 test("GET authorizes the persisted job then streams private media without exposing its storage URL", async () => {
   const fix = fixture(), res = await request(fix, { email: owner.toUpperCase() });
   assert.equal(res.statusCode, 200); assert.deepEqual(res.body, bytes);
-  assert.deepEqual(fix.recordReads, [`production/jobs/${digest(owner)}/${id}.json`, `payments/orders/${orderId}.json`]);
+  assert.deepEqual(fix.recordReads, [`production/jobs/${digest(owner)}/${id}.json`, `payments/orders/${orderId}.json`, playbackEditionPath(owner, id)]);
   assert.deepEqual(fix.blobReads, [{ path: pathname, options: { access: "private", useCache: false, headers: { "accept-encoding": "identity" } } }]);
   assert.equal(res.headers["cache-control"], "private, no-store"); assert.equal(res.headers.vary, "Cookie");
   assert.equal(res.headers["x-content-type-options"], "nosniff"); assert.equal(res.headers["content-type"], "video/mp4");
@@ -109,6 +111,104 @@ test("GET authorizes the persisted job then streams private media without exposi
 test("download uses only a fixed safe filename derived from the production id", async () => {
   const res = await request(fixture(), { download: true });
   assert.equal(res.headers["content-disposition"], `attachment; filename="${id}.mp4"`);
+});
+
+function editionFixture(options) {
+  const fix = fixture(options);
+  const archiveId = "33333333-3333-4333-8333-333333333333";
+  const revised = Buffer.from("The independently verified replacement video content.");
+  const archiveEtag = '"8a6a4f33d8f50fd667e56167ec882aed-2"';
+  const edition = { version: 1, ownerHash: digest(owner), preparedId: id, filmId: secondId, manifestHash,
+    originalSha256: sha256, orderId, archiveId, archiveEtag, sha256: digest(revised), sizeBytes: revised.length,
+    durationSeconds: 60, evidenceSha256: digest("accepted editorial review") };
+  const target = mediaPath(owner, archiveId, "video/mp4");
+  const archived = { id: archiveId, ownerEmail: owner, duration: 60,
+    video: { pathname: target, contentType: "video/mp4", size: revised.length, etag: archiveEtag } };
+  fix.records.set(playbackEditionPath(owner, id), { value: edition });
+  fix.records.set(metadataPath(owner, archiveId), { value: archived });
+  fix.objects.set(target, { bytes: revised, etag: archiveEtag });
+  return { ...fix, edition, archived, revised, target };
+}
+
+test("the original paid film URL streams its verified edition for Watch, Download, HEAD and seeking", async () => {
+  const fix = editionFixture({ order: hostedPaidOrder() });
+  const handler = createStudioHandler({ getSession: async () => ({ user: { email: owner } }),
+    readRecord: fix.read, filmProduction: fix.filmProduction, getBlob: fix.getBlob });
+  const newTag = `"sha256-${fix.edition.sha256}"`, oldTag = `"sha256-${sha256}"`;
+  for (const [method, download, validator, status] of [
+    ["GET", false, null, 200], ["GET", true, null, 200], ["GET", false, newTag, 206],
+    ["HEAD", true, newTag, 206], ["GET", false, oldTag, 200],
+  ]) {
+    const res = new ResponseCapture();
+    await handler({ method, url: `/api/studio?action=productionMedia&id=${id}${download ? "&download=1" : ""}&archiveId=${secondId}`,
+      headers: { host: "lineagetheater.com", ...(validator ? { range: "bytes=2-7", "if-range": validator } : {}) } }, res);
+    assert.equal(res.statusCode, status);
+    assert.deepEqual(res.body, method === "HEAD" ? Buffer.alloc(0) : status === 206 ? fix.revised.subarray(2, 8) : fix.revised);
+    assert.equal(res.headers.etag, newTag);
+    assert.equal(res.headers["content-disposition"], `${download ? "attachment" : "inline"}; filename="${id}.mp4"`);
+    assert.equal(res.headers["cache-control"], "private, no-store");
+    assert.equal(res.headers["content-range"], status === 206 ? `bytes 2-7/${fix.revised.length}` : undefined);
+    assert.equal(fix.blobReads.at(-1).path, fix.target);
+  }
+  assert.equal((await request(fix, { headers: { range: "bytes=100-" } })).statusCode, 416);
+  assert.deepEqual(fix.cancellations, [fix.target]);
+});
+
+test("edition playback requires the original live payment and bypasses explicit private preview resolvers", async () => {
+  const fix = editionFixture();
+  assert.equal((await request(fix, { email: other })).statusCode, 404);
+  assert.equal(fix.blobReads.length, 0);
+  const preview = await request(fix, { resolveStoredMedia: (job, email) => validateStoredProductionMedia(job, email) });
+  assert.deepEqual(preview.body, bytes);
+  assert.equal(fix.recordReads.includes(playbackEditionPath(owner, id)), false);
+  fix.records.get(`payments/orders/${orderId}.json`).value.refundedCents = 330;
+  const revoked = await request(fix, { download: true, headers: { range: "bytes=0-7" } });
+  assert.equal(revoked.statusCode, 402);
+  assert.equal(fix.recordReads.includes(playbackEditionPath(owner, id)), false);
+  assert.equal(fix.blobReads.length, 1);
+  const legacy = editionFixture({ order: null, legacyOrder: { ...paidOrder(), id: legacyOrderId } });
+  assert.equal((await request(legacy)).statusCode, 409);
+  legacy.edition.orderId = legacyOrderId;
+  assert.deepEqual((await request(legacy)).body, legacy.revised);
+});
+
+test("an unbound edition or nonmatching finalized archive never serves either movie", async () => {
+  for (const mutate of [
+    fix => { fix.edition.ownerHash = digest(other); }, fix => { fix.edition.preparedId = secondId; },
+    fix => { fix.edition.filmId = id; }, fix => { fix.edition.manifestHash = digest("wrong manifest"); },
+    fix => { fix.edition.originalSha256 = digest("wrong original"); }, fix => { fix.edition.orderId = legacyOrderId; },
+    fix => { fix.edition.archiveId = "../other"; }, fix => { fix.edition.sha256 = "invalid"; },
+    fix => { fix.edition.evidenceSha256 = ""; }, fix => { fix.edition.archiveEtag = 'W/"stale"'; },
+    fix => { fix.edition.durationSeconds++; }, fix => { fix.edition.sizeBytes++; },
+    fix => { fix.archived.id = id; }, fix => { fix.archived.ownerEmail = other; }, fix => { fix.archived.pending = {}; },
+    fix => { fix.archived.video.pathname = mediaPath(other, fix.edition.archiveId, "video/mp4"); },
+    fix => { fix.archived.video.contentType = "video/webm"; }, fix => { fix.archived.video.etag = '"different"'; },
+    fix => { fix.records.delete(metadataPath(owner, fix.edition.archiveId)); },
+    fix => { fix.records.set(playbackEditionPath(owner, id), { value: null }); },
+  ]) {
+    const fix = editionFixture();
+    mutate(fix);
+    assert.equal((await request(fix)).statusCode, 409);
+    assert.equal(fix.blobReads.length, 0);
+  }
+  const fix = editionFixture();
+  const read = path => { if (path === playbackEditionPath(owner, id)) throw Error("private storage error"); return fix.read(path); };
+  assert.equal((await request(fix, { read })).statusCode, 503);
+  assert.equal(fix.blobReads.length, 0);
+});
+
+test("a changed archive storage ETag cannot supply substitute bytes at the same private path", async () => {
+  for (const changeResult of [
+    result => { result.blob.etag = '"changed"'; return result; },
+    result => { result.headers.delete("etag"); return result; },
+    result => { result.headers.set("etag", '"changed"'); return result; },
+  ]) {
+    const fix = editionFixture({ changeResult });
+    const res = await request(fix, { headers: { range: "bytes=0-3" } });
+    assert.equal(res.statusCode, 502);
+    assert.deepEqual(fix.cancellations, [fix.target]);
+    assert.equal(res.headers.etag, undefined);
+  }
 });
 
 test("unpaid, uncertain, foreign and mismatched orders never unlock the finished film", async () => {
