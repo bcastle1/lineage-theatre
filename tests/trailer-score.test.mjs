@@ -175,16 +175,35 @@ test('a speech repair starts from dry production audio and receives the same cue
 test('the packaged instruments render one complete stereo cue and preserve the reviewed picture bitstream',async t=>{
   if (!await hasTrailerScoreRuntime()) return t.skip('Worker FluidSynth and licensed FluidR3 soundfont are required.');
   const work=await mkdtemp(join(tmpdir(),'trailer-score-'));t.after(()=>rm(work,{recursive:true,force:true}));
-  const manifest=planSeedanceShots(source(15),{trailerScoreVersion:1}),manifestHash=hash(JSON.stringify(manifest));
+  const p={...fictionalOperatorProject(),duration:15,music:true};p.scenes[1].narration='';p.scenes.at(-1).narration='';
+  const manifest=planSeedanceShots(buildFilmManifest(p).manifest,{trailerScoreVersion:1}),manifestHash=hash(JSON.stringify(manifest));
   const mix=await createTrailerScore({manifest,manifestHash,work,ffmpeg});
   const dry=join(work,'dry.mp4');
   await execute(ffmpeg,['-v','error','-f','lavfi','-i','color=black:s=320x180:r=24','-f','lavfi','-i','anullsrc=r=48000:cl=stereo',
     '-t','15','-c:v','libx264','-c:a','aac',dry]);
-  const {path,proof}=await mix(dry),report=await verifyFilmMedia({manifest,manifestHash,path,ffmpeg});
+  const {path,proof,reconstructWordless}=await mix(dry),report=await verifyFilmMedia({manifest,manifestHash,path,ffmpeg});
   assert.equal(verifiedTrailerScore({...report,audioReview:{trailerScore:proof}},manifest),true);
   assert.equal(verifiedTrailerScore({...report,audioReview:{}},manifest),false);
   assert.equal(verifiedTrailerScore({...report,audioReview:{trailerScore:{...proof,outputSha256:proof.inputSha256}}},manifest),false);
   assert.ok(Math.abs(report.durationSeconds-15)<.1);
   const {stderr}=await execute(ffmpeg,['-hide_banner','-i',path,'-af','silencedetect=noise=-55dB:d=1','-f','null','-']);
   assert.doesNotMatch(stderr,/silence_start:/);
+  const i=manifest.shots.length-1, confirmations=await reconstructWordless([0,i]);
+  assert.equal(confirmations.has(0),false,'a scripted spoken cut can never use this evidence');
+  const check=confirmations.get(i);
+  assert.equal(check.expectedPcmSha256,check.finalPcmSha256);
+  assert.equal(check.dryPcmSha256,hash(Buffer.alloc(check.zeroStereoFrames*8)));
+  const j=manifest.shots.findIndex(s=>s.sceneIndex===1),middle=manifest.shots[j], neighboringAudio=join(work,'active-neighbors.mkv');
+  const begin=middle.startMs*48,end=(middle.startMs+middle.targetDurationMs)*48;
+  await execute(ffmpeg,['-v','error','-i',dry,'-f','lavfi','-i',`aevalsrc='if(between(n,${begin},${end-1}),0,0.25*sin(2*PI*420*t))':s=48000`,
+    '-map','0:v','-map','1:a','-t','15','-c:v','copy','-c:a','pcm_f32le',neighboringAudio]);
+  const middleMix=await mix(neighboringAudio), recovered=(await middleMix.reconstructWordless([j])).get(j);
+  assert.equal(recovered.expectedPcmSha256,recovered.finalPcmSha256,'a middle cut with sound on either side reconstructs sample for sample');
+  const active=join(work,'other-dry.mp4');
+  await execute(ffmpeg,['-v','error','-i',dry,'-f','lavfi','-i','sine=frequency=420:sample_rate=48000','-map','0:v','-map','1:a',
+    '-t','15','-c:v','copy','-c:a','aac',active]);
+  const other=await mix(active);
+  assert.equal((await other.reconstructWordless([i])).size,0,'any audible source prevents the digital-zero exception');
+  await writeFile(path,'changed scored output');
+  await assert.rejects(reconstructWordless([i]),/inputs changed/);
 });

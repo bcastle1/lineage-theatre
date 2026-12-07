@@ -9,6 +9,12 @@ const jsonHash = value => createHash('sha256').update(JSON.stringify(value)).dig
 export const speechWordHash = word => createHash('sha256').update(word).digest('hex');
 export const speechSequenceHash = words => jsonHash(words.map(speechWordHash));
 const isHash = value => /^[a-f0-9]{64}$/.test(value || '');
+const zeroBlock = Buffer.alloc(65536);
+function zeroStereoPcmHash(durationMs) {
+  const h=createHash('sha256');
+  for(let bytes=durationMs*48*8;bytes>0;bytes-=zeroBlock.length) h.update(zeroBlock.subarray(0,Math.min(bytes,zeroBlock.length)));
+  return h.digest('hex');
+}
 export const pacedSpeechMethod = 'final-aac-shot-transcription-v1';
 export const pacedSeedance = manifest => manifest?.productionPlan?.provider === 'seedance' && manifest.productionPlan.pacingVersion === 1;
 
@@ -112,6 +118,15 @@ export function verifiedPacedSpeechReceipt(report, manifest) {
       return expected.wordCount===0 && cue?.version===1 && observed?.cueSha256===cue.cueSha256
         && observed.dryArtifactSha256===cue.inputSha256 && isHash(cut.firstReadSha256) && cut.firstReadSha256!==expected.wordsSha256
         && [observed.drySmallSha256,observed.dryMediumSha256,observed.finalMediumSha256,cut.recognizedSha256].every(value=>value===expected.wordsSha256);
+    }
+    if (cut.model === 'instrumental-pcm-reconstruction-v1') {
+      const observed=cut.wordlessScore, cue=review.trailerScore;
+      return expected.wordCount===0 && cue?.version===1 && observed?.cueSha256===cue.cueSha256
+        && observed.dryArtifactSha256===cue.inputSha256 && observed.finalArtifactSha256===report.sha256
+        && observed.startMs===expected.startMs && observed.durationMs===expected.durationMs && expected.durationMs<=30000
+        && observed.zeroStereoFrames===expected.durationMs*48 && observed.dryPcmSha256===zeroStereoPcmHash(expected.durationMs)
+        && isHash(observed.expectedPcmSha256) && observed.expectedPcmSha256!==observed.dryPcmSha256 && observed.expectedPcmSha256===observed.finalPcmSha256
+        && [cut.firstReadSha256,cut.secondReadSha256].every(h=>isHash(h)&&h!==expected.wordsSha256) && cut.recognizedSha256===expected.wordsSha256;
     }
     if (cut.model === 'small.en+medium.en-name-proof') return review.source === 'local-authored' && cut.performance?.source!=='retained-native'
       && verifiedNameReads(cut, manifest, manifest.shots[i]);

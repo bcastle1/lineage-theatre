@@ -219,6 +219,17 @@ export async function verifyPacedFilmSoundtrack({ manifest, manifestHash, report
       const quiet = text => canonicalSpeech(text || '').length === 0;
       const finalRead = await readCuts('medium.en',wordless);
       const candidates = wordless.filter((_,j) => quiet(finalRead[j]));
+      const disputedMusic = wordless.filter((_,j) => !quiet(finalRead[j]));
+      if (disputedMusic.length && scored.reconstructWordless) {
+        if (!await stillOwned()) throw failure('WORKER_CLAIM_EXPIRED');
+        const reconstructed = await scored.reconstructWordless(disputedMusic);
+        for (const [i,proof] of reconstructed) {
+          const cut=checked[i];
+          checked[i]={...cut,model:'instrumental-pcm-reconstruction-v1',firstReadSha256:cut.recognizedSha256,
+            secondReadSha256:jsonHash(canonicalSpeech(finalRead[wordless.indexOf(i)])),recognizedSha256:jsonHash([]),
+            wordlessScore:{cueSha256:scored.proof.cueSha256,dryArtifactSha256:scored.proof.inputSha256,finalArtifactSha256:scored.proof.outputSha256,...proof}};
+        }
+      }
       if (candidates.length) {
         if (!await stillOwned()) throw failure('WORKER_CLAIM_EXPIRED');
         const small = await readCuts('small.en',candidates,scored.dryPath);
@@ -244,7 +255,7 @@ export async function verifyPacedFilmSoundtrack({ manifest, manifestHash, report
     if (media.sha256 !== mixed.proof.outputSha256 || mixed.proof.inputSha256 !== dry.sha256
       || media.width !== dry.width || media.height !== dry.height || Math.abs(media.frameRate - dry.frameRate) > .000001)
       throw failure('SPEECH_AUDIO_EDIT_FAILED');
-    return {path:mixed.path,dryPath:path,media:{...dry,...media},proof:mixed.proof};
+    return {path:mixed.path,dryPath:path,media:{...dry,...media},proof:mixed.proof,reconstructWordless:mixed.reconstructWordless};
   }
   const first = await withScore(outputPath,report);
   let selected = first, cuts = await review(first.path,false,first), repair = null;
