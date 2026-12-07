@@ -385,7 +385,7 @@ export function DirectionStep({
           when you request development. See our <a href="/privacy.html" target="_blank"
           rel="noreferrer">privacy information</a> for how these materials are processed.
           Add captions for people and events that a photograph alone cannot establish.
-          If the speech runs long, the writer can use one additional story request to shorten it.
+          The writer can use one additional story request to check source links, revise dialogue, or fit speech to your running time.
           Source coverage is shown with the draft.
         </small>
       </div>

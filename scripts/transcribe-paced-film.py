@@ -8,12 +8,14 @@ from faster_whisper.audio import decode_audio
 request = json.loads(sys.stdin.buffer.read(32000))
 cuts = request["durations"]
 selected_cuts = request["indices"]
+timed_cuts = request.get("timedIndices", [])
 if (not isinstance(cuts, list) or not 1 <= len(cuts) <= 200
         or any(type(ms) is not int or not 1000 <= ms <= 30000 for ms in cuts)
         or not 15000 <= sum(cuts) <= 600000 or request["model"] not in ("small.en", "medium.en")
         or not isinstance(selected_cuts, list) or not 1 <= len(selected_cuts) <= len(cuts)
         or any(type(i) is not int or i < 0 or i >= len(cuts) for i in selected_cuts)
-        or len(set(selected_cuts)) != len(selected_cuts)):
+        or len(set(selected_cuts)) != len(selected_cuts) or not isinstance(timed_cuts, list)
+        or any(type(i) is not int or i not in selected_cuts for i in timed_cuts)):
     raise ValueError("Invalid timeline")
 
 rate = 16000
@@ -33,9 +35,17 @@ for index, ms in enumerate(cuts):
     # All-zero decoded PCM has no speech. Ambience goes through ASR.
     text = None
     if np.any(selected):
-        speech, _ = model.transcribe(np.pad(selected, (8000, 16000)), language="en",
+        timed = index in timed_cuts
+        speech, _ = model.transcribe(np.pad(selected, (8000, 16000)), language="en", word_timestamps=timed,
                                      beam_size=5, condition_on_previous_text=False,
                                      vad_filter=True, vad_parameters={"min_silence_duration_ms": 200})
-        text = " ".join(segment.text for segment in speech).strip()
+        segments = list(speech)
+        text = " ".join(segment.text for segment in segments).strip()
+        if timed:
+            def local_ms(seconds):
+                return min(ms, max(0, round((seconds - .5) * 1000)))
+            words = [{"word": w.word, "fromMs": local_ms(w.start), "toMs": local_ms(w.end)}
+                     for seg in segments for w in (seg.words or [])]
+            text = {"text": text, "words": words}
     result.append(text)
 print(json.dumps(result))

@@ -114,7 +114,9 @@ export function createFilmVisualReviewer({ extract = extractVisualFrame, review 
     const result = { version: 1, manifestHash: job.manifestHash, passed: true,
       sampling: assembledRecovery ? 'assembled-ending-and-retained-scene-evidence'
         : job.visualEditorialRecovery ? 'editorial-expanded-evidence-and-same-scene-boundary'
-        : job.visualEvidenceRecovery ? 'expanded-evidence-and-same-scene-boundary' : 'three-frames-per-cut-and-same-scene-boundary', shots: proofs };
+        : job.visualEvidenceRecovery ? 'expanded-evidence-and-same-scene-boundary'
+        : job.manifest.productionPlan?.stagingVersion===1 ? 'action-and-dialogue-samples-with-same-scene-boundary'
+        : 'three-frames-per-cut-and-same-scene-boundary', shots: proofs };
     if (work) await writeFile(join(work, 'visual-review.json'), JSON.stringify(result), { flag: 'wx' });
     return result;
   };

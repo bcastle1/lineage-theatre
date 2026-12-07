@@ -7,6 +7,7 @@ import { validateStoredProductionMedia, requireFinishedFilmPayment } from './pro
 import { FilmProductionError } from './film-production.mjs';
 import { head } from '@vercel/blob';
 import { heartbeatSupports } from './worker-models.mjs';
+import { stagedFilm } from './film-performance-review.mjs';
 
 export const PRERENDER_FLOW = 'render-before-payment-v1';
 const HASH = /^[a-f0-9]{64}$/, UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -133,6 +134,7 @@ export function createFilmPreRenderService({ read = readRecord, write = writeRec
     if (!old && job.status !== 'completed') {
       const health = (await read('production/worker-health.json'))?.value, checkedAt = Date.parse(health?.checkedAt);
       if (!heartbeatSupports(health, grant.model, grant.recipe) || health.preRenderAuthorizationVersion !== 1
+        || (stagedFilm(job.manifest) && (health.stagingVersion !== 1 || health.pacedSpeechVersion !== 1))
         || health.deliveryChecksVersion !== 1 || !Number.isFinite(checkedAt) || checkedAt > now() || now() - checkedAt > 180_000)
         throw fail('PRERENDER_WORKER_REQUIRED', 'The film worker is being prepared. Your saved film and price remain available.');
       await reserve(email, grant);

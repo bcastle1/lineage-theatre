@@ -24,6 +24,12 @@ The studio records an account-specific fingerprint of the rejected provider inpu
 
 The worker starts visual review once the clips are ready. For a wardrobe-only error in a new film, the reviewer can identify a continuous portion that preserves the scripted action. On eligible cuts without character dialogue the worker retimes that footage to the original shot length, preserves its audio, and submits the edited footage to the same visual checks. Historical grants use their recorded edit policy.
 
+For newly staged Seedance films the plan follows the approved screenplay's timed scenes, actions and speaker turns. A change of setting can become its own cut within the same scene. New plans require a worker that advertises `stagingVersion: 1`.
+
+The reviewer inspects nine pictures per dialogue cut and identifies the character whose mouth visibly changes between samples. The worker compares that interval with the recognized words in the final audio. This measures overlap at the sampled times. Frame-by-frame lip synchronization remains unmeasured. When a clean native line accompanies inconclusive mouth evidence, the receipt records that the timing could not be assessed.
+
+A local dialogue replacement requires visual evidence of a listener, an insert or other offscreen delivery without a competing visible speaker, plus an assigned screenplay character. A missing line on a visible speaker goes to studio review. When the worker repairs another cut, it retains the original spoken performance and compares the final decoded waveform with the original at the same timestamps. The soundtrack receipt records the visual binding and the final media hash.
+
 This local correction consumes no additional video generation. The studio pays for visual review. The customer's price stays fixed. An inconclusive review, an unsuitable edit or a second failed check keeps the verified progress visible for studio attention. Purchase opens after the actual film passes its delivery checks.
 
 ## Existing orders

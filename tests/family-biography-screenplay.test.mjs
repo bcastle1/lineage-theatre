@@ -50,7 +50,7 @@ function writerFixture(){
       scene('Home','Eli lifts the flour sack. Nora lowers the lantern toward the landing.','At dawn the last ferry came in by lantern light.',[written('Hold the lantern low.','Hold the lantern low.'),written('The family kept the lantern.','the lantern',contextId)],
         [{characterId:'nora',words:'Hold the lantern low.',basis:'quoted',sourceId,attribution:'Nora wrote:'}])]};
 }
-async function publicPlan(project, imageReferences, fixture,{edit,tokenUse=700,limit=2}={}){
+async function publicPlan(project, imageReferences, fixture,{edit,tokenUse=700,limit=2,repairImages=0,secondModel=STORY_MODEL}={}){
   let status,output,calls=0;
   const slots=[],requests=[],signals=[];
   const handler=createStudioHandler({getSession:async()=>({user:{email:'fictional@example.invalid',role:'customer',status:'active',approvedAt:'2026-01-01'}}),
@@ -58,15 +58,92 @@ async function publicPlan(project, imageReferences, fixture,{edit,tokenUse=700,l
       fetchImpl:async(_url,options)=>{
         calls++;const request=JSON.parse(options.body);requests.push(request);signals.push(options.signal);
         assert.equal(request.store,false);
-        assert.equal(request.input[0].content.filter(part=>part.type==='input_image').length,calls===1?imageReferences.length:0);
+        assert.equal(request.input[0].content.filter(part=>part.type==='input_image').length,calls===1?imageReferences.length:repairImages);
         assert.ok(calls<=2);
-        return new Response(JSON.stringify({status:'completed',model:STORY_MODEL,usage:{output_tokens:tokenUse},output:[{content:[{type:'output_text',text:JSON.stringify(calls===1?fixture:edit)}]}]}));
+        return new Response(JSON.stringify({status:'completed',model:calls===1?STORY_MODEL:secondModel,usage:{output_tokens:tokenUse,input_tokens:1200},output:[{content:[{type:'output_text',text:JSON.stringify(calls===1?fixture:edit)}]}]}));
       }})});
   await handler({method:'POST',url:'/api/studio',headers:{host:'lineage.local',origin:'https://lineage.local'},
     body:{action:'plan',project,storyConsent:true,imageReferences}},
     {set statusCode(code){status=code;},setHeader(){},end(raw){output=JSON.parse(raw);}});
   return {status,output,calls,slots,requests,signals};
 }
+function screenplayCase() {
+  const project={id:'0e41df36-b68b-41f4-8e68-46b5fdca4568',title:'The low light',ancestor:'Nora Bell',duration:60,style:'Cinematic',factuality:'based-on-a-true-story',
+    sources:[{id:sourceId,name:'Family chronicle',type:'text/plain',text:prose.join(' ')},
+      {id:contextId,name:'Family note',type:'text/plain',text:'The family kept the lantern.'},
+      {id:'chart',name:'Pencil chart.png',type:'image/png',note:'Family chart'}]};
+  const draft=writerFixture(),images=[{sourceId:'chart',dataUrl:'data:image/png;base64,aGVsbG8='}];
+  Object.assign(draft.scenes[1].evidence[0],{sourceId:'chart',page:0});
+  function patch(i) {
+    const {evidence,turns,dramatization}=structuredClone(draft.scenes[i]);
+    return {scene:i,evidence,turns,dramatization};
+  }
+  return {project,draft,images,patch};
+}
+test('optically rechecks only the implicated original when the writer treated a standalone scan as extracted text',async()=>{
+  const {project,draft,images,patch}=screenplayCase();
+  const corrected=patch(1);
+  Object.assign(draft.scenes[1].evidence[0],{medium:'written',page:2,passage:'Two blue crosses'});
+  const result=await publicPlan(project,images,draft,{edit:{scenes:[corrected]},repairImages:1});
+  assert.equal(result.status,200,result.output.message);
+  assert.deepEqual(result.output.scenes[1].sourceIds,['chart']);
+  assert.deepEqual(result.slots,['story:fictional@example.invalid','story:fictional@example.invalid']);
+  assert.equal(result.signals[0],result.signals[1]);
+  const repair=result.requests[1],context=JSON.parse(repair.input[0].content[0].text);
+  assert.equal(repair.text.format.name,'film_screenplay_correction');
+  assert.deepEqual(context.issues,[{scene:1,field:'evidence',entry:0,code:'written-excerpt'}]);
+  assert.deepEqual(context.sourceData.map(s=>s.id),['chart']);
+  assert.equal(repair.input[0].content.find(p=>p.type==='input_image').image_url,images[0].dataUrl);
+  assert.equal(repair.model,result.requests[0].model);
+  assert.ok(repair.max_output_tokens<=4200);
+  assert.doesNotMatch(JSON.stringify(result.output),/screenDetail|written-excerpt|input_image/);
+  for (const [options,calls] of [[{limit:1},1],[{tokenUse:21_950},1],[{edit:{scenes:[]}},2],
+    [{edit:{scenes:[{...corrected,evidence:[]}]}},2],[{secondModel:STORY_MODEL+'-2026-01-01'},2]]) {
+    const rejected=await publicPlan(project,images,draft,{edit:{scenes:[corrected]},repairImages:1,...options});
+    assert.notEqual(rejected.status,200);assert.equal(rejected.calls,calls);assert.equal(rejected.output.scenes,undefined);
+  }
+});
+test('an unverified first-person quote cannot be passed off as dramatized speech or attributed by a shared surname',async()=>{
+  const {project,draft,images,patch}=screenplayCase();
+  project.sources[0].text+=' The grandson, Owen Bell, wrote this history.';
+  draft.scenes[3].turns[0].attribution='Owen Bell';
+  const fix=patch(3);
+  fix.turns[0].attribution='Nora wrote:';
+  const repaired=await publicPlan(project,images,draft,{edit:{scenes:[fix]}});
+  assert.equal(repaired.status,200,repaired.output.message);assert.equal(repaired.calls,2);
+  assert.match(repaired.output.scenes[3].dramatization,/Documented dialogue: Nora Bell/);
+  const laundered=patch(3);laundered.turns=[turn('nora','Hold the lantern low.')];
+  const declined=await publicPlan(project,images,draft,{edit:{scenes:[laundered]}});
+  assert.notEqual(declined.status,200);assert.equal(declined.calls,2);
+});
+test('a substantial one-minute ensemble gains two responsive exchanges in the ordinary studio and keeps verified cut audio, while a quiet brief stays quiet',async()=>{
+  const {project,draft,images,patch}=screenplayCase();
+  // Three actual source references reach the writer. The evidence can support
+  // several related beats, even though the initial draft contained two turns.
+  for(const id of ['landing','bridge']) {
+    project.sources.push({id,name:id+'.png',type:'image/png'});
+    images.push({sourceId:id,dataUrl:images[0].dataUrl});
+  }
+  const edits=draft.scenes.map((_,i)=>patch(i));
+  edits[0].turns=[turn('eli','The arm is stuck.'),turn('nora','Try it now.'),turn('eli','Still stuck.')];
+  edits[2].turns.push(turn('nora','Higher, Eli.'));
+  const fixed=await publicPlan(project,images,draft,{edit:{scenes:edits}});
+  assert.equal(fixed.status,200,fixed.output.message);assert.equal(fixed.calls,2);
+  assert.deepEqual(fixed.output.scenes.filter(s=>s.dialogue.includes('\n')).map(s=>s.title),['The signal','The broken cable']);
+  assert.ok(fixed.output.scenes.flatMap(s=>s.dialogue.split('\n').filter(Boolean)).length>=6);
+  const plan=planSeedanceShots(buildFilmManifest({...project,...fixed.output}).manifest);
+  assert.equal(plan.shots.reduce((sum,s)=>sum+s.targetDurationMs,0),60_000);
+  const words=falPlan(plan,'seedance').shots.map(s=>s.dialogue).filter(Boolean).join('\n');
+  assert.ok(words.includes('Eli Bell: Still stuck.'));assert.ok(words.includes('Nora Bell: Higher, Eli.'));
+  const unchanged=await publicPlan(project,images,draft,{edit:{scenes:draft.scenes.map((_,i)=>patch(i))}});
+  assert.equal(unchanged.calls,2);assert.notEqual(unchanged.status,200);
+  const over=structuredClone(edits);over[0].turns[0].words='Pull the lever before the tide turns. '.repeat(60);
+  const slow=await publicPlan(project,images,draft,{edit:{scenes:over}});
+  assert.equal(slow.calls,2);assert.equal(slow.status,422);
+  draft.speechConstraint='The family requests silence at the landing and one brief exchange when the cable snaps.';
+  const quiet=await publicPlan(project,images,draft);
+  assert.equal(quiet.calls,1);assert.equal(quiet.status,200);assert.equal(quiet.output.scenes[0].dialogue,'');
+});
 test('one sparse documentary note supports silent scenes and a reconstruction disclosure without inventing historical speech',async()=>{
   const project={id:'0e41df36-b68b-41f4-8e68-46b5fdca4568',title:'A lantern at Alder Reach',ancestor:'Nora Bell',duration:60,factuality:'documentary',
     sources:[{id:contextId,type:'text/plain',name:'Family note.txt',text:'Nora Bell set a red lantern beside the Alder Reach ferry landing.'}]};

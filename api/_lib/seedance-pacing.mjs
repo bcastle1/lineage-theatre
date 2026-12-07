@@ -1,4 +1,5 @@
 import { parsedAssemblyOverlays } from './film-overlays.mjs';
+import { stagedCutCount, stagedDialogueSlots } from './seedance-staging.mjs';
 
 // The original scene remains the continuity contract. Each new cut draws its
 // picture and spoken material from this scene, in the approved order.
@@ -64,15 +65,20 @@ export function seedanceCoverage(shot) {
   return { visualBeat, coverage };
 }
 
-function timedGroups(events, count, totalMs) {
+function timedGroups(events, count, totalMs, stageTurns, dialogueSlots) {
   const groups = Array.from({length:count}, () => ({ events:[], words:0 }));
   const totalWords = events.reduce((sum,event) => sum + countWords(event.text),0);
-  let consumed = 0;
-  for (const event of events) {
+  let consumed = 0, spokenIndex=0, priorIndex=0;
+  for (const [position,event] of events.entries()) {
     const words = countWords(event.text);
     // Place a whole line near its natural position in the scene. Speaker labels
     // identify performers and use no part of the speaking-time budget.
-    const index = Math.min(count - 1, Math.floor(consumed * count / totalWords));
+    // Allow dialogue to play on both sides of a cut when there is room for
+    // each intact turn. Dense and single-cut scenes follow their speech load.
+    const preferred = stageTurns && events.length>1 && events.length<=count && events.some(e=>e.kind==='dialogue')
+      ? Math.round(position*(count-1)/(events.length-1)) : Math.min(count - 1, Math.floor(consumed * count / totalWords));
+    const index=event.kind==='dialogue' && dialogueSlots ? Math.max(priorIndex,dialogueSlots[spokenIndex++]??preferred) : preferred;
+    priorIndex=index;
     groups[index].events.push(event);
     groups[index].words += words;
     consumed += words;
@@ -94,11 +100,12 @@ function timedGroups(events, count, totalMs) {
   return groups.map((group,index) => ({ events:group.events, ms:lengths[index]*1000 - (index===count-1 ? trimMs : 0) }));
 }
 
-export function paceSeedanceScene(scene) {
+export function paceSeedanceScene(scene, stageTurns = false, dialoguePositions = null) {
   const events = spokenEvents(scene), ms = scene.targetDurationMs;
-  const minimum = Math.ceil(ms / 30000), desired = Math.max(minimum,Math.round(ms / 7500));
+  const minimum = Math.ceil(ms / 30000), desired = Math.max(minimum,Math.round(ms / 7500),stageTurns ? stagedCutCount(scene) : 1);
   let groups;
-  for (let count=desired; count>=minimum && !groups; count--) groups=timedGroups(events,count,ms);
+  for (let count=desired; count>=minimum && !groups; count--)
+    groups=timedGroups(events,count,ms,stageTurns,dialoguePositions ? stagedDialogueSlots(scene,count,dialoguePositions) : null);
   if (!groups) {
     // Dense, otherwise executable speech can straddle a provider boundary.
     // Try each whole word in order only after all whole-line layouts fail.

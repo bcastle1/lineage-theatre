@@ -9,6 +9,7 @@ import { productionAuthorizationDiagnostic } from './_lib/production-authorizati
 import { productionJobPath } from './_lib/film-production.mjs';
 import { createFilmVisualReviewService, visualReviewBinding, visualReceiptPath, studioReviewRole, validStudioEditArtifact } from './_lib/film-visual-review.mjs';
 import { createStartFrameReviewService } from './_lib/film-start-frame-review.mjs';
+import { stagedDialogue } from './_lib/film-performance-review.mjs';
 import { accessStatusForUser, isOwner } from './_lib/access.mjs';
 import { requireFinishedFilmPayment } from './_lib/production-media.mjs';
 import { verifySeedanceCanaryGrant } from './_lib/seedance-operator-canary.mjs';
@@ -310,7 +311,8 @@ export function createProductionWorkerHandler({ env = process.env, paymentServic
           && job.assembledVisualReviewRecovery.shotId === body.shotId;
         if (!startFrame && assembled !== assembledTarget) return json(res, 400, { code: 'WORKER_REQUEST_INVALID' });
         if (!startFrame && body.frames.length > 4
-          && (!protocol || !(job?.visualEditorialRecovery?.policy === 'visual-editorial-recovery-v4'
+          && (!protocol || !(stagedDialogue(job?.manifest,job?.manifest?.shots?.find(shot=>shot.id===body.shotId))
+            || job?.visualEditorialRecovery?.policy === 'visual-editorial-recovery-v4'
             || job?.visualEvidenceRecovery?.policy === 'expanded-visual-evidence-v3'
               && job.visualEvidenceRecovery.shotId === body.shotId)))
           return json(res, 400, { code: 'WORKER_REQUEST_INVALID' });

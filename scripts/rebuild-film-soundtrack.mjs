@@ -151,9 +151,14 @@ function buildLocal(plan, directory, { python, ffmpeg, fluidsynth, modelDirector
   });
 }
 
-export async function synthesizePacedSoundtrack({ manifest, manifestHash, voices, directory, ffmpeg }) {
+export async function synthesizePacedSoundtrack({ manifest, manifestHash, voices, directory, ffmpeg, repairShots }) {
   requireValue(manifest?.productionPlan?.provider === 'seedance' && manifest.productionPlan.pacingVersion === 1, 'INPUT_INVALID');
   const plan = soundtrackPlan({ manifest, manifestHash, ...voices });
+  if (repairShots) {
+    requireValue(manifest.productionPlan.stagingVersion === 1 && repairShots instanceof Set && repairShots.size > 0
+      && [...repairShots].every(id => plan.scenes.some(scene => scene.shotId === id)), 'INPUT_INVALID');
+    for (const scene of plan.scenes) if (!repairShots.has(scene.shotId)) scene.turns = [];
+  }
   const output = await buildLocal(plan, directory, { pacedRepair: true, ffmpeg,
     python: process.env.LINEAGE_TTS_PYTHON || '/opt/soundtrack/bin/python',
     modelDirectory: process.env.LINEAGE_TTS_MODEL_DIR || '/opt/soundtrack/models/kokoro',

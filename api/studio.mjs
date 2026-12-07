@@ -260,7 +260,7 @@ export function createStudioHandler(overrides={}) {
       storyRequest=true;
       if(body.storyConsent!==true) return json(res,400,{message:"Confirm that Lineage Theatre may use your family materials for AI-assisted story development."});
       if(!(await limitAction(`story:${email}`,20,3600_000))) return json(res,429,{message:"Your hourly story-development limit is reached. Your current draft is saved."});
-      return json(res,200,customerStory(await generateStory(body,{claimTimingRevision:()=>limitAction(`story:${email}`,20,3600_000)}),body.action));
+      return json(res,200,customerStory(await generateStory(body,{claimStoryRevision:()=>limitAction(`story:${email}`,20,3600_000)}),body.action));
     }
     if(body.action==="generate") {
       // Never accept payment or invent a provider job before integration.

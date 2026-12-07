@@ -15,6 +15,7 @@ import { createHash } from 'node:crypto';
 import { partialCorrectionExecution } from './partial-film-correction.mjs';
 import { cutawayIdFor, cutawayInput, cutawayOperationIdentity } from './fal-policy-cutaway.mjs';
 import { seedanceCoverage, seedanceSpokenWords } from './seedance-pacing.mjs';
+import { stagedSeedance, validateStagedCoverage } from './seedance-staging.mjs';
 
 const HASH = /^[a-f0-9]{64}$/;
 export const FAL_RECIPE_VERSION = 'lineage-realistic-kling-o3-v1';
@@ -34,12 +35,14 @@ function productionPlan(manifest, model, validatePrompts = true) {
     || manifest.productionPlan.visualContinuityVersion !== 1 || manifest.productionPlan.characterBindingVersion !== undefined
     || ![undefined,1].includes(manifest.productionPlan.pacingVersion))) invalid();
   const paced = seedancePlan && manifest.productionPlan.pacingVersion === 1;
+  const staged=stagedSeedance(manifest);
   const characterBinding = hasKlingCharacterBinding(manifest);
   if (characterBinding && model !== 'kling') invalid();
   if (!['kling', 'seedance', 'wan'].includes(model) || !manifest || manifest.version !== 1
     || !Array.isArray(manifest.shots) || manifest.shots.length < 1 || manifest.shots.length > (model === 'kling' || seedancePlan ? 200 : 30)
     || !Array.isArray(manifest.screenplay?.characters) || manifest.screenplay.characters.length > 16) invalid();
   let position = 0;
+  validateStagedCoverage(manifest);
   const shots = manifest.shots.map(shot => {
     if (Object.hasOwn(shot, 'providerContext') && (!seedancePlan || !shot.providerContext
       || Object.keys(shot.providerContext).sort().join(',') !== 'filmContext,historicalBoundaries,version'
@@ -59,8 +62,10 @@ function productionPlan(manifest, model, validatePrompts = true) {
       if (!Number.isSafeInteger(shot.sceneIndex) || shot.sceneIndex<0 || typeof shot.narration!=='string' || typeof shot.dialogue!=='string'
         || ((shot.scenePart!==undefined || shot.sceneParts!==undefined) && (!Number.isSafeInteger(shot.scenePart) || !Number.isSafeInteger(shot.sceneParts)
           || shot.scenePart<1 || shot.scenePart>shot.sceneParts || shot.sceneParts>200))) invalid();
-      const coverage=seedanceCoverage(shot);
-      if (shot.visualBeat!==coverage.visualBeat || shot.coverage!==coverage.coverage) invalid();
+      if (!staged) {
+        const coverage=seedanceCoverage(shot);
+        if (shot.visualBeat!==coverage.visualBeat || shot.coverage!==coverage.coverage) invalid();
+      }
     } else if (shot.visualBeat!==undefined || shot.coverage!==undefined) invalid();
     const spokenWords=paced ? seedanceSpokenWords(shot) : speech(shot).split(/\s+/).filter(Boolean).length;
     if (spokenWords / (shot.targetDurationMs / 1000) > 3.2) invalid();
@@ -311,7 +316,15 @@ function seedancePrompt(manifest, shot, characters) {
       `Story context, silent: ${shot.providerContext?.filmContext ?? manifest.screenplay.logline}`,
       ...cast, ...(photoIndex ? [VISUAL_CONTINUITY_DIRECTION] : []),
       'Cast names identify performers. Use the same faces, age and scripted wardrobe throughout the scene.',
-      ...(shot.visualBeat!==shot.visual ? [`Full scene for wardrobe, setting and continuity only: ${clean(shot.visual)}`] : []),
+      ...(shot.staging ? [
+        ...(shot.staging.previousAction ? [`Preceding image, continuity reference only: ${clean(shot.staging.previousAction)}`] : []),
+        shot.staging.transition==='same-scene' ? 'Continue the same scene. Match blocking, wardrobe, screen direction and prop state across this edit.'
+          : shot.staging.transition==='scripted-cut' ? 'This is the explicit cut to the next setting within the scene. Start in the new setting from frame one. Carry only the recurring person, item or sound named in the screenplay; never blend the two locations.'
+          : shot.staging.transition==='new-scene' ? 'Enter the next scripted scene on its action. Connect a recurring person, gesture or object only where the screenplay carries it across.' : 'Begin on the first scripted action.',
+        ...(shot.staging.lightingCue ? [`Source lighting cue: ${clean(shot.staging.lightingCue)}. Let the named source motivate color and exposure across the action.`]
+          : ['Keep light direction and color consistent within this scene until the script changes place, source or time.']),
+        ...(shot.staging.audioCue ? [`Scripted sound cue for this cut (follow the production music setting): ${clean(shot.staging.audioCue)}`] : []),
+      ] : shot.visualBeat!==shot.visual ? [`Full scene for wardrobe, setting and continuity only: ${clean(shot.visual)}`] : []),
       `Action for this cut: ${clean(shot.visualBeat)}`, `Camera and performance: ${shot.coverage}`,
       ...(shot.scenePart>1 ? ['Pick up the action where the preceding cut left it. Do not restage its introduction.'] : []),
       'Start inside the action. Carry its movement and an observable change through the final frame. Respect any explicitly scripted still image; otherwise avoid posed portraits, repeated establishing views or a frozen end.',
@@ -454,6 +467,8 @@ export function createFalProductionAdapter({ model = 'seedance', recipe = falRec
         throw new Error('Film appearance and wardrobe checks are being updated. Please try again shortly.');
       if (paced && heartbeat.pacedSpeechVersion !== 1)
         throw new Error('Film dialogue checks are being updated. Please try again shortly.');
+      if (stagedSeedance(manifest) && heartbeat.stagingVersion!==1)
+        throw new Error('Film action checks are being updated. Please try again shortly.');
       if (bound && (![2, KLING_CHARACTER_BINDING_VERSION].includes(heartbeat.characterBindingVersion)
         || heartbeat.characterBindingVersion < klingCharacterBindingVersion(manifest)))
         throw new Error('Film character binding is being updated. Please try again shortly.');
