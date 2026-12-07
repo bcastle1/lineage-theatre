@@ -1,6 +1,7 @@
 import { list } from '@vercel/blob';
 import { digest, readRecord } from './auth.mjs';
-import { FAL_MEDIA_HOSTS } from './fal-client.mjs';
+import { FAL_MEDIA_HOSTS, FAL_MODELS, falMediaUrl, falRequestPath } from './fal-client.mjs';
+import { falPlan, falShotInput } from './fal-production.mjs';
 import { SEEDANCE_RECIPE_VERSION } from './fal-qualification.mjs';
 import { storedFinishingFailure } from './film-finishing-diagnostics.mjs';
 import { parsedAssemblyOverlays } from './film-overlays.mjs';
@@ -8,6 +9,8 @@ import { readPreRenderGrant } from './film-prerender.mjs';
 import { validateProviderOutput } from './film-production.mjs';
 import { verifiedVisualDecision, visualReceiptPath, visualSampleTimes, VISUAL_REVIEW_MODEL } from './film-visual-review.mjs';
 import { validatePrerenderCutaway } from './prerender-cutaway.mjs';
+import { validateStudioInsert } from './studio-insert.mjs';
+import { continuitySelectionPath, disjointContinuityCuts, wordlessContinuityCut, readContinuitySelection } from './film-continuity-selection.mjs';
 
 import { STILL_EDIT, MOTION_EDIT, studioEditPolicy } from './studio-edit-policy.mjs';
 export const STUDIO_REVIEW_EDIT_POLICY = STILL_EDIT;
@@ -18,9 +21,9 @@ const need = value => { if (!value) throw ineligible(); };
 const legacy = ['visualReviewRecovery', 'visualReviewPreclaimResumeHash', 'visualEvidenceRecovery', 'visualEditorialRecovery',
   'visualFinalEditorialRecovery', 'assembledVisualReviewRecovery'];
 const expectedRejections = new Set(['STUDIO_REVIEW_EDIT_INELIGIBLE', 'VISUAL_REVIEW_INVALID', 'PRERENDER_INVALID', 'PRERENDER_CUTAWAY_INVALID',
-  'OUTPUT_UNVERIFIED', 'PRODUCTION_REVIEW_REQUIRED']);
+  'OUTPUT_UNVERIFIED', 'PRODUCTION_REVIEW_REQUIRED', 'STUDIO_INSERT_INVALID']);
 
-function checkJob(email, id, job) {
+async function checkJob(email, id, job, read) {
   need(typeof email === 'string' && email === email.trim().toLowerCase() && UUID.test(id || '') && job?.id === id
     && job.ownerHash === digest(email) && job.mode === 'customer' && ['awaiting-assembly', 'completed'].includes(job.status)
     && job.provider?.id === 'fal' && job.provider.model === 'seedance' && job.provider.recipe === SEEDANCE_RECIPE_VERSION
@@ -30,8 +33,11 @@ function checkJob(email, id, job) {
     && job.shots.length === job.manifest.shots?.length && Array.isArray(job.manifest.screenplay?.characters));
   for (const [i, row] of job.shots.entries()) {
     need(row.id === job.manifest.shots[i].id && row.status === 'completed' && row.output);
-    validateProviderOutput(row.output, FAL_MEDIA_HOSTS);
+    if (row.output.kind === 'studio-insert' || row.studioInsert !== undefined) {
+      need(job.studioInsert?.shotId === row.id);
+    } else validateProviderOutput(row.output, FAL_MEDIA_HOSTS);
   }
+  if (job.studioInsert) await validateStudioInsert({ email, id, job, shotId:job.studioInsert.shotId }, { read });
 }
 
 function normalBinding(job, index, frameHashes) {
@@ -48,7 +54,7 @@ function normalBinding(job, index, frameHashes) {
   return binding;
 }
 
-function editSample(job, shot, prior) {
+function checkEditDecision(job, shot, prior) {
   const d = verifiedVisualDecision(prior.decision, true);
   need(!d.passed && d.wardrobe === 'mismatch' && d.sceneAction === 'consistent' && d.imageIntegrity === 'consistent'
     && ['consistent','unverifiable'].includes(d.appearance) && ['consistent','unverifiable'].includes(d.cast)
@@ -59,13 +65,17 @@ function editSample(job, shot, prior) {
   need(!unknown || characters.length === 0);
   need(!d.findings.includes('insufficient-visible-evidence') || unknown);
   const scene = job.manifest.screenplay.scenes?.[shot.sceneIndex];
-  need(scene && typeof shot.dialogue === 'string' && !shot.dialogue.trim() && !scene.dialogue?.length
+  need(scene && typeof shot.dialogue === 'string' && !shot.dialogue.trim()
+    && (!scene.dialogue?.length || wordlessContinuityCut(job,shot))
     && typeof shot.visual === 'string' && !parsedAssemblyOverlays(shot.visual).length && !parsedAssemblyOverlays(scene.visual).length
     && Array.isArray(shot.characterIds) && Array.isArray(shot.continuity?.characterIds)
     && sha(shot.characterIds) === sha(shot.continuity.characterIds)
     && shot.characterIds.every(id => characters.some(c => c.id === id && (c.referencePhotoId || c.description?.trim())))
     && !characters.some(c => !shot.characterIds.includes(c.id) && c.name?.trim() && shot.visual.toLowerCase().includes(c.name.trim().toLowerCase())));
-  if (prior.continuityEdit !== undefined || prior.continuityEditVersion !== undefined) {
+}
+
+function originalSample(job, shot, prior) {
+  if (Object.hasOwn(prior,'continuityEdit') || Object.hasOwn(prior,'continuityEditVersion')) {
     const index = ['first','middle','last'].indexOf(prior.continuityEdit);
     need(prior.continuityEditVersion === (studioEditPolicy(job.manifest) === MOTION_EDIT ? 2 : 1) && index >= 0);
     return index;
@@ -73,17 +83,19 @@ function editSample(job, shot, prior) {
   // Earlier reviews lack an editorial recommendation. The built-in, cast-free
   // reenactment has no scripted physical action and asks for gentle camera motion.
   const defaultVisual = `A respectful, photorealistic reenactment inspired by the supplied family material. Natural light, subtle camera movement. Period: ${job.manifest.era || 'use only confirmed period details'}.`;
-  need(studioEditPolicy(job.manifest) === STILL_EDIT && !characters.length && !shot.characterIds.length && shot.visual === defaultVisual && !shot.providerContext);
+  need(studioEditPolicy(job.manifest) === STILL_EDIT && !job.manifest.screenplay.characters.length && !shot.characterIds.length && shot.visual === defaultVisual && !shot.providerContext);
   return 0;
 }
 
-async function markerFor({ email, id, job, proof }, read) {
-  checkJob(email, id, job);
+async function editContext({ email, id, job, proof }, read) {
+  await checkJob(email, id, job, read);
   need(proof && proof.passed === false && proof.version === 1 && proof.reviewVersion === undefined
     && proof.manifestHash === job.manifestHash && HASH.test(proof.bindingHash || '')
     && proof.receiptPath === visualReceiptPath(job.ownerHash, id, proof.bindingHash));
   const index = job.manifest.shots.findIndex(s => s.id === proof.shotId), shot = job.manifest.shots[index];
-  need(shot && !job.shots[index].recovery && job.prerenderCutaway?.shotId !== shot.id);
+  need(shot && !job.shots[index].recovery && !job.shots[index].studioInsert && !job.shots[index].output.kind
+    && job.prerenderCutaway?.shotId !== shot.id
+    && (!job.studioInsert || disjointContinuityCuts(job,shot.id,job.studioInsert.shotId)));
   const [priorRecord, grant] = await Promise.all([read(proof.receiptPath), readPreRenderGrant({ email, id, job, read })]);
   const prior = priorRecord?.value;
   need(grant && job.authorization?.environment === 'production' && job.authorization.manifestHash === job.manifestHash
@@ -93,15 +105,66 @@ async function markerFor({ email, id, job, proof }, read) {
     && prior.binding?.version === 1 && prior.bindingHash === proof.bindingHash && sha(prior.binding) === proof.bindingHash);
   const originalBinding = normalBinding(job, index, prior.binding.frameHashes);
   need(sha(originalBinding) === prior.bindingHash);
-  const sampleIndex = editSample(job, shot, prior);
+  checkEditDecision(job,shot,prior);
   if (job.prerenderCutaway) {
     await validatePrerenderCutaway({ email, id, job, shotId: job.prerenderCutaway.shotId }, { read });
   } else need(!job.shots.some(s => s.recovery));
+  if (wordlessContinuityCut(job,shot)) await verifyNativeSource(job,shot,job.shots[index],read);
+  return {index, shot, prior, grant, originalBinding};
+}
+
+async function verifyNativeSource(job, shot, row, read) {
+  const key=digest([job.id,job.manifestHash,shot.id].join(':')), identity=digest([job.provider.recipe,'seedance',key].join(':'));
+  need(row.requestKey===key && row.providerJobId==='fal-'+identity);
+  const contract=falPlan(job.manifest,'seedance').shots.find(s=>s.id===shot.id);
+  const provider=(await read(falRequestPath(identity)))?.value, video=provider?.result?.video;
+  need(provider?.state==='completed' && provider.identity===identity && HASH.test(provider.inputHash||'')
+    && contract && provider.endpoint===contract.endpoint
+    && typeof provider.requestId==='string' && provider.requestId.length>0 && video?.url
+    && falMediaUrl(video.url)===row.output.url && row.output.contentType==='video/mp4'
+    && (!video.file_size || video.file_size===row.output.sizeBytes));
+  if (contract.endpoint===FAL_MODELS.seedanceText) need(provider.inputHash===sha(falShotInput(job.manifest,contract,'seedance',{})));
+}
+
+// The bounded supplementary review is restricted to a native wordless cut.
+// An original decision of "none" cannot open a second selection request.
+function checkMissingAdvice(job, {shot,prior}) {
+  need(!Object.hasOwn(prior,'continuityEdit') && !Object.hasOwn(prior,'continuityEditVersion')
+    && wordlessContinuityCut(job,shot) && prior.decision.findings.length===1
+    && prior.decision.findings[0]==='wardrobe-change' && prior.decision.cast==='consistent'
+    && prior.decision.appearance==='consistent');
+}
+
+export async function verifyContinuitySelectionCandidate(input,{read=readRecord}={}) {
+  const {job}=input;
+  if (job?.status!=='awaiting-assembly' || job.studioReviewEdit) return false;
+  const failure=storedFinishingFailure(job);
+  if (job.finishingFailure && (failure?.stage!=='visual-review' || failure.reason!=='VISUAL_CONTINUITY_MISMATCH')) return false;
+  try {
+    const context=await editContext(input,read);
+    checkMissingAdvice(job,context);
+    return true;
+  } catch(error) { if(expectedRejections.has(error?.code)) return false; throw error; }
+}
+
+async function markerFor(input, read) {
+  const {id,job}=input, context=await editContext(input,read);
+  const {shot,prior,grant,originalBinding}=context;
+  let sampleIndex, selectionReceiptHash;
+  if (!Object.hasOwn(prior,'continuityEdit') && !Object.hasOwn(prior,'continuityEditVersion') && wordlessContinuityCut(job,shot)) {
+    checkMissingAdvice(job,context);
+    const selection=await readContinuitySelection({job,shotId:shot.id,prior},{read});
+    sampleIndex=['first','middle','last'].indexOf(selection?.choice);
+    need(sampleIndex>=0 && HASH.test(selection.receiptHash||''));
+    selectionReceiptHash=selection.receiptHash;
+  } else sampleIndex=originalSample(job,shot,prior);
   return { version: 1, policy: studioEditPolicy(job.manifest), ownerHash: job.ownerHash, preparedId: id, manifestHash: job.manifestHash,
     shotId: shot.id, priorBindingHash: prior.bindingHash, priorReceiptHash: sha(prior), sourceOutputHash: originalBinding.outputHash,
     sourceFrameHashes: [...originalBinding.frameHashes], sampleIndex, sampleAtMs: visualSampleTimes(shot)[sampleIndex],
     sourceFrameHash: originalBinding.frameHashes[sampleIndex], originalGrantHash: sha(grant),
     shots: job.shots.map(row => ({shotId:row.id, outputHash:sha(row.output)})),
+    ...(job.studioInsert ? {studioInsertHash:sha(job.studioInsert)} : {}),
+    ...(selectionReceiptHash ? {selectionReceiptHash} : {}),
     ...(job.prerenderCutaway ? { cutawayHash: sha(job.prerenderCutaway) } : {}) };
 }
 
@@ -127,10 +190,10 @@ export async function verifyExactStudioReviewEdit({ email, id, job }, { read = r
 
 // Older finishing diagnostics did not include a shot ID. Search only this
 // owner's one film and require a single authentic failed normal review.
-export async function findStudioReviewEditProof({ email, id, job }, { read = readRecord, listBlobs = list } = {}) {
+async function failedReviewProof({ email, id, job }, { read = readRecord, listBlobs = list } = {}) {
   const failure = storedFinishingFailure(job);
   if (failure?.stage !== 'visual-review' || failure.state !== 'attention' || failure.reason !== 'VISUAL_CONTINUITY_MISMATCH' || job.studioReviewEdit) return null;
-  try { checkJob(email,id,job); } catch (error) { if (expectedRejections.has(error?.code)) return null; throw error; }
+  try { await checkJob(email,id,job,read); } catch (error) { if (expectedRejections.has(error?.code)) return null; throw error; }
   const prefix = `production/visual-reviews/${job.ownerHash}/${id}/`, paths = new Set(), cursors = new Set();
   let cursor, proof;
   do {
@@ -154,5 +217,17 @@ export async function findStudioReviewEditProof({ email, id, job }, { read = rea
     cursor = page.hasMore ? page.cursor : null;
     if (cursor) cursors.add(cursor);
   } while (cursor);
-  return proof && await planStudioReviewEdit({email,id,job,proof},{read}) ? proof : null;
+  return proof ?? null;
+}
+
+export async function findStudioReviewFailure(input,deps={}) {
+  const proof=await failedReviewProof(input,deps);
+  if (!proof || !await verifyContinuitySelectionCandidate({...input,proof},deps)) return null;
+  const read=deps.read || readRecord;
+  return await read(continuitySelectionPath(input.job)) ? null : proof;
+}
+
+export async function findStudioReviewEditProof(input,deps={}) {
+  const proof=await failedReviewProof(input,deps);
+  return proof && await planStudioReviewEdit({...input,proof},deps) ? proof : null;
 }

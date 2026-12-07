@@ -117,7 +117,7 @@ export function createWorkerAssembly({ adapter = unavailableMagicLightAdapter, f
   write = writeRecord, applyReviewEdit = applyStudioReviewEdit, checkInsert = validateStudioInsert,
   checkReviewEdit = async (input, deps) => (await import('../api/_lib/studio-review-edit.mjs')).verifyExactStudioReviewEdit(input, deps),
   ffmpeg = process.env.FFMPEG_PATH || "ffmpeg", ffprobe = process.env.FFPROBE_PATH, tempRoot = workerTempRoot } = {}) {
-  return async ({ email, id, job, stillOwned, onReviewedMismatch }) => {
+  return async ({ email, id, job, stillOwned, onReviewedMismatch, reviewRemainingOriginals, continuitySelectionShotId }) => {
     let stage = 'assembly';
     try {
     if (job.status !== "awaiting-assembly" || job.shots.length !== job.manifest.shots.length
@@ -127,7 +127,7 @@ export function createWorkerAssembly({ adapter = unavailableMagicLightAdapter, f
     const insertRows = job.shots.filter(row => row.output?.kind === 'studio-insert' || row.studioInsert !== undefined);
     if (insertRows.length !== Number(Boolean(job.studioInsert)) || job.studioInsert &&
       (!pacedSeedance(job.manifest) || !job.manifest.visualContinuity || insertRows[0].id !== job.studioInsert.shotId
-        || job.studioReviewEdit || job.visualReviewRecovery || job.assembledVisualReviewRecovery))
+        || job.studioReviewEdit?.shotId === job.studioInsert.shotId || job.visualReviewRecovery || job.assembledVisualReviewRecovery))
       throw finishingError('The studio insert requires its original grant and review.', 'VISUAL_REVIEW_REQUIRED');
     const checkStudioSource = async () => {
       if (!await stillOwned()) throw finishingError('The worker claim expired.', 'WORKER_CLAIM_EXPIRED');
@@ -235,22 +235,25 @@ export function createWorkerAssembly({ adapter = unavailableMagicLightAdapter, f
         stage = 'visual-review';
         if (!await stillOwned()) throw finishingError('The worker claim expired.', 'WORKER_CLAIM_EXPIRED');
         await prepareStudioEdit();
-        const reviewCurrent = () => reviewVisuals({ email, id, job, clips: workingClips, work, ffmpeg, stillOwned,
+        const reviewCurrent = () => reviewVisuals({ email, id, job, clips: workingClips, work, ffmpeg, stillOwned, reviewRemainingOriginals,
+          ...(!studioEditArtifact && continuitySelectionShotId ? { continuitySelectionShotId } : {}),
           ...(studioEditArtifact ? { studioEditArtifact } : {}),
           ...(assembledReview ? { assembled: { path: outputPath, sha256: report.sha256,
             sizeBytes: report.sizeBytes, durationSeconds: report.durationSeconds } } : {}) });
         try { visualReview = await reviewCurrent(); }
         catch (error) {
-          if (!seedance || studioEditArtifact || job.studioInsert || assembledReview || workingClips !== clips || !error?.reviewProof || typeof onReviewedMismatch !== 'function') throw error;
+          if (!seedance || studioEditArtifact || assembledReview || workingClips !== clips || !error?.reviewProof || typeof onReviewedMismatch !== 'function') throw error;
           const updated = await onReviewedMismatch(error.reviewProof);
           if (!updated) throw error;
           // Only an editorial authorization may change here. Retain the
           // downloaded bytes only when every source still belongs to this job.
           if (!updated.studioReviewEdit || updated.id !== job.id || updated.ownerHash !== job.ownerHash || updated.status !== 'awaiting-assembly'
             || updated.manifestHash !== job.manifestHash || digest(JSON.stringify(updated.manifest)) !== job.manifestHash
-            || digest(JSON.stringify(updated.shots)) !== digest(JSON.stringify(job.shots)))
+            || digest(JSON.stringify(updated.shots)) !== digest(JSON.stringify(job.shots))
+            || JSON.stringify(updated.studioInsert) !== JSON.stringify(job.studioInsert))
             throw finishingError('The studio edit belongs to different footage.', 'VISUAL_REVIEW_REQUIRED');
           job = updated;
+          if (job.studioInsert) await checkStudioSource();
           await prepareStudioEdit();
           visualReview = await reviewCurrent();
         }
