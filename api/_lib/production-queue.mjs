@@ -11,6 +11,7 @@ import { finishingFailure, sanitizeFinishingFailure, storedFinishingFailure } fr
 import { validateStoredProductionMedia, requireFinishedFilmPayment } from "./production-media.mjs";
 import { preRenderPresentation, readPreRenderGrant, PRERENDER_FLOW } from "./film-prerender.mjs";
 import { pendingPolicyOriginal, remainingInsertShot } from "./prerender-originals.mjs";
+import { stagedFilm } from "./film-performance-review.mjs";
 
 const prefix = "production/queue/";
 const automaticPrefix = "production/automatic-starts/";
@@ -57,7 +58,8 @@ export function productionQueueMessage({ progress, ticket, automaticPending = fa
 // owner's private records. A worker restarts from these entries after a crash.
 export function createProductionQueue({ read = readRecord, write = writeRecord, listBlobs = list,
   film = filmProduction, paymentService = payments, now = Date.now, uuid = randomUUID,
-  setIntervalImpl = setInterval, clearIntervalImpl = clearInterval, authorizeCutaway } = {}) {
+  setIntervalImpl = setInterval, clearIntervalImpl = clearInterval, authorizeCutaway,
+  findSelectionFailure = async (input, deps) => (await import('./studio-review-edit.mjs')).findStudioReviewFailure(input, deps) } = {}) {
   const progress = createProductionProgress({ read, write, now });
   async function currentAccount(email) {
     return approved((await read(userPath(email)))?.value, email);
@@ -196,9 +198,11 @@ export function createProductionQueue({ read = readRecord, write = writeRecord, 
       && !value.siblingRecoveryChecked && !value.lastFailure && ['REVIEW_REQUIRED', 'PROVIDER_FAILED'].includes(value.lastResult);
     const inspectStudioHold = value.state === 'attention' && value.authorizationKind === PRERENDER_FLOW
       && !value.studioEditChecked && value.lastFailure?.stage === 'visual-review' && value.lastFailure.reason === 'VISUAL_CONTINUITY_MISMATCH';
+    const inspectSelection = value.state === 'attention' && value.authorizationKind === PRERENDER_FLOW
+      && !value.continuitySelectionChecked && value.lastFailure?.stage === 'visual-review' && value.lastFailure.reason === 'VISUAL_CONTINUITY_MISMATCH';
     const inspectOriginals = value.state === 'attention' && value.authorizationKind === PRERENDER_FLOW
       && !value.originalRecoveryChecked && !value.lastFailure && value.lastResult === 'PRERENDER_SHOT_FAILED';
-    if (value.state !== 'pending' && !inspectStopped && !inspectStudioHold && !inspectOriginals) return null;
+    if (value.state !== 'pending' && !inspectStopped && !inspectStudioHold && !inspectOriginals && !inspectSelection) return null;
     if (path !== productionQueuePath(value.email, value.id) || !/^[a-f0-9]{64}$/.test(value.orderId || "") || !/^[a-f0-9]{64}$/.test(value.manifestHash || "")) throw blocked();
     if (inspectStopped || inspectOriginals) {
       const job = await film.getPrepared({ email: value.email, id: value.id });
@@ -209,9 +213,25 @@ export function createProductionQueue({ read = readRecord, write = writeRecord, 
         return null;
       }
     }
+    let selection;
+    if (inspectSelection) {
+      const job = await film.getPrepared({ email:value.email, id:value.id });
+      if (stagedFilm(job.manifest) && job.mode === 'customer' && !job.studioReviewEdit && job.status === 'awaiting-assembly'
+        && job.ownerHash === digest(value.email) && job.manifestHash === value.manifestHash) {
+        const proof = await findSelectionFailure({ email:value.email, id:value.id, job }, { read, listBlobs });
+        if (proof?.passed === false && proof.manifestHash === job.manifestHash && HEX.test(proof.bindingHash)
+          && job.manifest.shots.some(shot => shot.id === proof.shotId)) selection = { shotId:proof.shotId, bindingHash:proof.bindingHash };
+      }
+      if (!selection && !inspectStudioHold) {
+        try { await write(path, { ...value, continuitySelectionChecked:true }, old.etag); }
+        catch (error) { if (!conflict(error)) throw error; }
+        return null;
+      }
+    }
     const token = uuid();
     // Assembly is local CPU work. Expired claims never publish a completion.
     const next = { ...value, ...(inspectStopped ? { state: 'pending', siblingRecoveryChecked: true } : {}),
+      ...(inspectSelection ? { continuitySelectionChecked:true, ...(selection ? {state:'pending',continuitySelection:selection} : {}) } : {}),
       ...(inspectOriginals ? { state: 'pending', originalRecoveryChecked: true } : {}),
       ...(inspectStudioHold ? { state: 'pending', studioEditChecked: true } : {}),
       attempts: value.attempts + 1, lease: { token, expiresAt: now() + 30 * 60_000 } };
@@ -253,14 +273,17 @@ export function createProductionQueue({ read = readRecord, write = writeRecord, 
     const timer = setIntervalImpl(() => (renewal = renewal.then(() => renew(ticket)).catch(() => false)), 30_000);
     timer?.unref?.();
     const finishTicket = async (state, code, failure) => { clearIntervalImpl(timer); await renewal; return finish(ticket, state, code, failure, studioEditChecked); };
-    async function scheduleEdit(job, proof) {
-      if (ticket.value.authorizationKind !== PRERENDER_FLOW || job.studioReviewEdit || !await owns(ticket)) return null;
+    async function currentStudioGrant(job) {
+      if (ticket.value.authorizationKind !== PRERENDER_FLOW || !await owns(ticket)) return false;
       const grant = await readPreRenderGrant({ ...input, job, read });
-      if (!grant || grant.id !== ticket.value.preRenderGrantId || grant.orderId !== ticket.value.orderId) return null;
+      if (!grant || grant.id !== ticket.value.preRenderGrantId || grant.orderId !== ticket.value.orderId) return false;
       await currentAccount(input.email);
       const lock = (await read(`production/prerenders/${job.ownerHash}/active.json`))?.value;
-      if (lock?.ownerHash !== job.ownerHash || lock.preparedId !== job.id || lock.manifestHash !== job.manifestHash
-        || (await read(`payments/orders/${grant.orderId}.json`))?.value) return null;
+      return lock?.ownerHash === job.ownerHash && lock.preparedId === job.id && lock.manifestHash === job.manifestHash
+        && !(await read(`payments/orders/${grant.orderId}.json`))?.value;
+    }
+    async function scheduleEdit(job, proof) {
+      if (job.studioReviewEdit || !await currentStudioGrant(job)) return null;
       const updated = await film.scheduleStudioReviewEdit({ ...input, manifestHash: job.manifestHash, proof, listBlobs, stillOwned: () => owns(ticket) });
       studioEditChecked = true;
       return updated;
@@ -318,16 +341,21 @@ export function createProductionQueue({ read = readRecord, write = writeRecord, 
       if (job.status === "completed") { await finishTicket("completed", "COMPLETED"); return { state: "completed" }; }
       if (job.status === 'failed') return await recoverFailedFilm(job, actor);
       const held = storedFinishingFailure(job);
+      let continuitySelectionShotId;
       if (held?.state === "attention") {
         const updated = held.stage === 'visual-review' && held.reason === 'VISUAL_CONTINUITY_MISMATCH' ? await scheduleEdit(job) : null;
-        if (!updated) { await finishTicket("attention", "REVIEW_REQUIRED", held); return { state: "attention" }; }
-        job = updated;
+        if (updated) job = updated;
+        else if (held.stage === 'visual-review' && held.reason === 'VISUAL_CONTINUITY_MISMATCH' && !job.studioReviewEdit
+          && stagedFilm(job.manifest) && ticket.value.continuitySelection?.shotId && await currentStudioGrant(job)) {
+          continuitySelectionShotId = ticket.value.continuitySelection.shotId;
+        } else { await finishTicket("attention", "REVIEW_REQUIRED", held); return { state: "attention" }; }
       }
       if (job.status === "awaiting-assembly") {
         finishingManifestHash = job.manifestHash;
         finishingStage = 'assembly';
         if (typeof assemble !== "function") throw blocked();
         const artifact = await assemble({ ...input, job, stillOwned: () => owns(ticket),
+          ...(stagedFilm(job.manifest) && await currentStudioGrant(job) ? { reviewRemainingOriginals:true, continuitySelectionShotId } : {}),
           onReviewedMismatch: proof => scheduleEdit(job, proof) });
         if (!await owns(ticket)) return { state: "skipped" };
         finishingStage = 'stored-verification';

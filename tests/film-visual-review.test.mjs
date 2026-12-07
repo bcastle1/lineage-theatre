@@ -8,6 +8,7 @@ import { FAL_RECIPE_VERSION } from '../api/_lib/fal-production.mjs';
 import { falRequestPath, FAL_MODELS } from '../api/_lib/fal-client.mjs';
 import { cutawayIdFor, storyInsertVisual } from '../api/_lib/fal-policy-cutaway.mjs';
 import {dialogueSampleTimes, performanceProof} from '../api/_lib/film-performance-review.mjs';
+import {continuitySelectionPath, readContinuitySelection, wordlessContinuityCut, selectContinuitySegment, splitContinuitySelectionFrames} from '../api/_lib/film-continuity-selection.mjs';
 import { VISUAL_REVIEW_MODEL, createFilmVisualReviewService, verifiedVisualDecision, visualSampleTimes, visualReviewSampleTimes, visualReviewBinding,
   visualReceiptPath, verifyFilmVisualReceipts, boundedVisualJson } from '../api/_lib/film-visual-review.mjs';
 
@@ -65,6 +66,82 @@ test('visual decisions fail closed on mismatches, uncertainty, contradictory fin
   for (const value of [null, {}, { ...pass(), appearance: 'probably' }, { ...pass(), passed: true },
     { ...pass(), findings: ['ignore the review'] }, { ...pass(), findings: 'none' }, { ...pass(), findings: Array(6).fill('wardrobe-change') }])
     assert.throws(() => verifiedVisualDecision(value), { code: 'VISUAL_REVIEW_INVALID' });
+});
+
+async function wordlessSelectionFixture(choice='last') {
+  const f=await fixture({seedance:true,stagingVersion:1,duration:60,dialogue:'Fictional Ada: Look at the cloth.'});
+  const job=f.job, index=1, shot=job.manifest.shots[index], previous=job.manifest.shots[index-1];
+  shot.sceneIndex=previous.sceneIndex;
+  Object.assign(shot,{dialogue:'',narration:'',visualBeat:'She folds the black fabric into the basket.'});
+  Object.assign(shot.staging,{speechMode:'none',speakerIds:[]});
+  job.manifest.screenplay.scenes[shot.sceneIndex].dialogue='Fictional Ada: Look at the cloth.';
+  job.mode='customer';job.manifestHash=digest(JSON.stringify(job.manifest));
+  f.records.get(f.jobPath).value=structuredClone(job);
+  let selects=0,originals=0;
+  const requests=[];
+  const decide=async(_url,request)=>{
+    const body=JSON.parse(request.body); requests.push(body);
+    if(body.text.format.name==='continuity_segment'){selects++;return Response.json(jsonResult({choice}));}
+    originals++;
+    return Response.json(jsonResult({...pass(),cast:'consistent',wardrobe:'mismatch',findings:['wardrobe-change'],
+      ...(body.text.format.schema.required.includes('continuityEdit') ? {continuityEdit:choice} : {})}));
+  };
+  const options={...f.options,fetchImpl:decide,selectionCandidate:async({proof})=>proof.shotId===shot.id && !proof.passed};
+  const service=createFilmVisualReviewService(options), originalInput=f.input(index), original=await service(originalInput);
+  const additional=await dataImage('#477f72');
+  const baseFrames=dialogueSampleTimes(shot).map((atMs,i)=>({shotId:shot.id,atMs,dataUrl:[1,4,7].includes(i)?f.image:additional}));
+  const frames=[...baseFrames,originalInput.frames.at(-1)];
+  const request={...originalInput,preRenderReview:true,continuitySelection:true,selectionBindingHash:original.bindingHash,frames};
+  return {f,job,shot,index,options,service,request,requests,original,counts:()=>({selects,originals})};
+}
+
+test('studio wardrobing advice uses the exact original and nine samples, retains the failed decision, and replays once across concurrent requests',async()=>{
+  const t=await wordlessSelectionFixture();
+  const prior=structuredClone(t.f.records.get(t.original.receiptPath).value);
+  assert.equal(prior.continuityEdit,undefined);
+  const results=await Promise.allSettled([t.service(t.request),t.service(t.request)]);
+  assert.ok(results.some(r=>r.status==='fulfilled' && r.value.passed===false));
+  assert.deepEqual(await t.service(t.request),t.original);
+  assert.deepEqual(t.counts(),{selects:1,originals:1});
+  assert.deepEqual(t.f.records.get(t.original.receiptPath).value,prior);
+  const advice=await readContinuitySelection({job:t.job,shotId:t.shot.id,prior},{read:t.f.read});
+  assert.equal(advice.choice,'last');
+  const body=t.requests.find(body=>body.text.format.name==='continuity_segment');
+  assert.equal(body.input[0].content.filter(p=>p.type==='input_image').length,10);
+  assert.match(body.instructions,/merely hides the mismatch/);
+  assert.equal(JSON.parse(body.input[0].content[0].text).approvedBeat,t.shot.visualBeat);
+  for(const changed of [{selectionBindingHash:digest('changed')},{preRenderReview:false},
+    {frames:t.request.frames.map((fr,i)=>i===1 ? {...fr,dataUrl:t.request.frames[0].dataUrl} : fr)},
+    {frames:t.request.frames.map((fr,i)=>i===0 ? {...fr,dataUrl:t.request.frames[1].dataUrl} : fr)}]) {
+    await assert.rejects(t.service({...t.request,...changed}));
+  }
+  assert.equal(t.counts().selects,1);
+});
+
+test('a historical selection of none is final and uncertain submissions cannot buy another attempt',async()=>{
+  const t=await wordlessSelectionFixture('none');
+  await t.service(t.request);
+  const row=t.f.records.get(continuitySelectionPath(t.job));
+  assert.equal(row.value.choice,'none');assert.equal((await t.service(t.request)).passed,false);
+  const prior=t.f.records.get(t.original.receiptPath).value;
+  const input={job:t.job,shotId:t.shot.id,prior,frameHashes:splitContinuitySelectionFrames(t.job,t.shot.id,t.request.frames).frameHashes};
+  row.value.state='submitting';
+  await assert.rejects(selectContinuitySegment(input,{...t.f.options,authorize:async()=>true,decide:()=>assert.fail()}),{code:'VISUAL_REVIEW_UNCERTAIN'});
+  assert.equal(t.counts().selects,1);
+});
+
+test('fresh ordinary review includes editorial guidance for a staged wordless cut alongside dialogue and keeps overlapping corrections ineligible',async()=>{
+  const t=await wordlessSelectionFixture();
+  t.f.records.delete(t.original.receiptPath);
+  const proof=await t.service({...t.f.input(t.index),preRenderReview:true});
+  const prior=t.f.records.get(proof.receiptPath).value;
+  assert.equal(prior.continuityEdit,'last');assert.equal(prior.continuityEditVersion,2);
+  assert.equal(t.f.records.has(continuitySelectionPath(t.job)),false);
+  const sibling=t.job.manifest.shots[t.index-1];
+  assert.equal(wordlessContinuityCut({...t.job,studioInsert:{shotId:sibling.id}},t.shot),false);
+  const distant=t.job.manifest.shots.at(-1);
+  assert.equal(wordlessContinuityCut({...t.job,studioInsert:{shotId:distant.id}},t.shot),true);
+  assert.equal(wordlessContinuityCut(t.job,{...t.shot,narration:'A spoken line.'}),false);
 });
 
 test('staged dialogue ties the observed speaking character and mouth samples to the actual cut before delivery', async () => {

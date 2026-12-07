@@ -5,13 +5,14 @@ import { policyMemoryPath, seedancePolicyBinding } from '../../api/_lib/fal-poli
 import { fictionalOperatorProject } from '../../api/_lib/film-production.mjs';
 import { cutawayFixture } from './prerender-cutaway.mjs';
 
-export async function studioInsertFixture() {
+export async function studioInsertFixture(adjust = () => {}) {
   const project=fictionalOperatorProject();
   ['00:00–00:05 | The dress','00:05–00:10 | At chapel','00:10–00:15 | The harvest'].forEach((title,i)=>{project.scenes[i].title=title;});
   project.characters[0].name='Ada Reed';
   project.scenes[0].visual='Ada folds a black taffeta skirt and puts it in the basket.';
   project.scenes[1].visual='In a pew, Ada smooths the black skirt over her knees.';
   project.scenes[1].narration='';
+  adjust(project);
   const h=await cutawayFixture(project);
   await h.authorize();
   const {job,input}=h, first=job.shots[0], marker=job.prerenderCutaway;

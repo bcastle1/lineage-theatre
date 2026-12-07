@@ -6,6 +6,8 @@ import { createProductionQueue } from '../api/_lib/production-queue.mjs';
 import { markFinishingFailure } from '../api/_lib/film-finishing-diagnostics.mjs';
 import { studioReviewFixture } from './fixtures/studio-review-edit.mjs';
 import { bindStudioEditArtifact } from '../api/_lib/studio-review-edit-artifact.mjs';
+import { splitCutFixture } from './fixtures/wordless-continuity.mjs';
+import { selectContinuitySegment } from '../api/_lib/film-continuity-selection.mjs';
 
 const mismatch = { stage: 'visual-review', reason: 'VISUAL_CONTINUITY_MISMATCH' };
 
@@ -33,6 +35,37 @@ function assembled(f) {
   return { playable: true, manifestHash: f.job.manifestHash, pathname: `production/media/${f.job.ownerHash}/${f.id}/${sha256}.mp4`,
     sha256, contentType: 'video/mp4', sizeBytes: 1024, durationSeconds: f.job.manifest.targetDurationSeconds, width: 1920, height: 1080, frameRate: 24 };
 }
+
+test('a previously inspected wordless hold admits one anchored supplementary review without discarding its refusal or disjoint insert',async()=>{
+  const f=await splitCutFixture(), {email,id}=f.initial;
+  const saved=(await f.read(f.ticketPath)).value;
+  f.seed(f.ticketPath,{...saved,state:'attention',lastResult:'REVIEW_REQUIRED',lastFailure:mismatch,
+    attempts:1,nextAttemptAt:0,lease:null,studioEditChecked:true});
+  const write=async(...args)=>{
+    try{return await f.deps.write(...args);}
+    catch(error){if(error.message==='conditional conflict') error.status=412;throw error;}
+  };
+  const film=createFilmProductionService({readRecordImpl:f.read,writeRecordImpl:write,now:f.deps.now});
+  const queue=createProductionQueue({film,read:f.read,write,listBlobs:f.deps.listBlobs,now:f.deps.now});
+  let visits=0,advice=0;
+  const assemble=async({job,reviewRemainingOriginals,continuitySelectionShotId,onReviewedMismatch})=>{
+    visits++;assert.equal(reviewRemainingOriginals,true);assert.equal(continuitySelectionShotId,f.shot.id);
+    assert.deepEqual(job.studioInsert,f.job.studioInsert);assert.equal(job.finishingFailure.state,'attention');
+    const ticket=(await f.read(f.ticketPath)).value;
+    assert.deepEqual(ticket.continuitySelection,{shotId:f.shot.id,bindingHash:f.prior.bindingHash});
+    await selectContinuitySegment({job,prior:f.prior,shotId:f.shot.id,frameHashes:f.frameHashes},
+      {...f.deps,authorize:async()=>true,decide:async()=>{advice++;return 'none';}});
+    assert.equal(await onReviewedMismatch(f.proof),null);
+    throw markFinishingFailure(Object.assign(new Error('Confirmed garment mismatch'),{code:mismatch.reason}),mismatch.stage,mismatch.reason);
+  };
+  const results=await Promise.all([queue.runTicket(f.ticketPath,{assemble}),queue.runTicket(f.ticketPath,{assemble})]);
+  assert.deepEqual(results.map(r=>r.state).sort(),['attention','skipped']);
+  assert.equal(visits,1);assert.equal(advice,1);assert.deepEqual((await f.read(f.path)).value,f.prior);
+  const ticket=(await f.read(f.ticketPath)).value;assert.equal(ticket.continuitySelectionChecked,true);
+  f.seed(f.ticketPath,{...ticket,nextAttemptAt:0});
+  assert.equal((await queue.runTicket(f.ticketPath,{assemble})).state,'skipped');
+  assert.equal((await f.read(f.jobPath)).value.media,undefined);
+});
 
 test('existing holds and newly confirmed wardrobe failures edit in the same leased pass', async () => {
   for (const historical of [true, false]) {

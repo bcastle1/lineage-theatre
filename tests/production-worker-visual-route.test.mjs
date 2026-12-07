@@ -17,6 +17,9 @@ import { createFilmPreRenderService, preRenderPath, PRERENDER_FLOW } from '../ap
 import { planStudioReviewEdit } from '../api/_lib/studio-review-edit.mjs';
 import { bindStudioEditArtifact } from '../api/_lib/studio-review-edit-artifact.mjs';
 import { verifyFilmVisualReceipts } from '../api/_lib/film-visual-review.mjs';
+import {splitCutFixture} from './fixtures/wordless-continuity.mjs';
+import {dialogueSampleTimes} from '../api/_lib/film-performance-review.mjs';
+import {continuitySelectionPath} from '../api/_lib/film-continuity-selection.mjs';
 
 // Exercise the real route, reference lookup, JPEG validation, receipt writing,
 // and authorization callbacks. Only private storage/payment/model IO is fake.
@@ -175,6 +178,44 @@ test('visual route completes an owned paid film review and returns only the boun
   assert.ok(!JSON.stringify(f.writes).includes(f.env.OPENAI_API_KEY));
   const repeated = await f.invoke(); assert.equal(repeated.statusCode, 200); assert.deepEqual(repeated.body, result.body);
   assert.equal(f.counts().modelCalls, 1);
+});
+
+test('signed selection requires the current unpaid grant and lease-selected original failure, including after inference',async()=>{
+  for(const change of ['success','wrong-failure','invoice','lease-lost']) {
+    const h=await splitCutFixture(),job=h.job,{email,id}=h.initial,shot=h.shot;
+    const previous=job.manifest.shots[job.manifest.shots.findIndex(s=>s.id===shot.id)-1];
+    const times=dialogueSampleTimes(shot);
+    const bytes=await sharp({create:{width:96,height:96,channels:3,background:'#764728'}}).jpeg().toBuffer();
+    const dataUrl='data:image/jpeg;base64,'+bytes.toString('base64');
+    const frames=[...times.map(atMs=>({shotId:shot.id,atMs,dataUrl})),{shotId:previous.id,atMs:visualSampleTimes(previous)[2],dataUrl}];
+    const binding=visualReviewBinding(job,shot.id,[frames[1],frames[4],frames[7],frames[9]]);
+    const prior={...h.prior,binding:binding.binding,bindingHash:binding.bindingHash};
+    h.records.delete(h.path);const priorPath=visualReceiptPath(job.ownerHash,id,binding.bindingHash);h.seed(priorPath,prior);
+    const ticket=(await h.read(h.ticketPath)).value;
+    h.seed(h.ticketPath,{...ticket,state:'pending',continuitySelectionChecked:true,continuitySelection:{shotId:shot.id,
+      bindingHash:change==='wrong-failure' ? digest('other') : binding.bindingHash}});
+    if(change==='invoice') h.seed('payments/orders/'+ticket.orderId+'.json',{status:'awaiting-payment'});
+    let calls=0;
+    const handler=createProductionWorkerHandler({env:{LINEAGE_WORKER_SECRET:secret,OPENAI_API_KEY:'fixture'},read:h.read,now:h.deps.now,
+      limiter:async()=>true,preRenderService:{authorize:async(input,{spending})=>{
+        assert.equal(spending,false);return {allowed:true,manifestHash:input.manifestHash,environment:'production',expiresAt:new Date(h.deps.now()+60_000).toISOString()};
+      }},visualReviewFactory:options=>createFilmVisualReviewService({...options,write:h.deps.write,fetchImpl:async(_url,request)=>{
+        calls++;assert.equal(JSON.parse(request.body).text.format.name,'continuity_segment');
+        if(change==='lease-lost') h.seed(h.ticketPath,{...ticket,state:'attention',lease:null});
+        return Response.json({status:'completed',model:VISUAL_REVIEW_MODEL,output:[{content:[{type:'output_text',text:'{"choice":"none"}'}]}]});
+      }})});
+    const res={setHeader(){},end(value){this.body=JSON.parse(value);}};
+    await handler({method:'POST',headers:{authorization:`Bearer ${secret}`},body:{action:'review-film-visuals',workerProtocol:2,continuitySelection:true,
+      email,preparedId:id,shotId:shot.id,manifestHash:job.manifestHash,frames}},res);
+    assert.deepEqual((await h.read(priorPath)).value,prior);
+    if(change==='success') {
+      assert.equal(res.statusCode,200);assert.equal(res.body.passed,false);assert.equal(calls,1);
+      assert.equal((await h.read(continuitySelectionPath(job))).value.choice,'none');
+    } else {
+      assert.equal(res.statusCode,409);assert.equal(calls,change==='lease-lost'?1:0);
+      assert.notEqual((await h.read(continuitySelectionPath(job)))?.value.state,'reviewed');
+    }
+  }
 });
 
 test('studio pre-render visual review uses its exact funded grant and never requires or fabricates a customer sale', async () => {

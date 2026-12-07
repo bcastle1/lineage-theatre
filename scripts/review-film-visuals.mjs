@@ -3,6 +3,7 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { visualSampleTimes, visualReviewSampleTimes, boundedVisualJson, validStudioEditArtifact, studioReviewRole, visualReceiptPath } from '../api/_lib/film-visual-review.mjs';
 import { studioInsertReviewBinding } from '../api/_lib/studio-insert-review-binding.mjs';
+import { dialogueSampleTimes, stagedFilm } from '../api/_lib/film-performance-review.mjs';
 import { digest } from '../api/_lib/auth.mjs';
 import { markFinishingFailure } from '../api/_lib/film-finishing-diagnostics.mjs';
 
@@ -38,7 +39,7 @@ export function createRemoteVisualReview({ env = process.env, fetchImpl = fetch 
   };
 }
 export function createFilmVisualReviewer({ extract = extractVisualFrame, review = createRemoteVisualReview() } = {}) {
-  return async ({ email, id, job, clips, ffmpeg, stillOwned, work, assembled, studioEditArtifact }) => {
+  return async ({ email, id, job, clips, ffmpeg, stillOwned, work, assembled, studioEditArtifact, reviewRemainingOriginals, continuitySelectionShotId }) => {
     if (!job.manifest.visualContinuity) return null;
     const assembledRecovery = job.assembledVisualReviewRecovery;
     if (Boolean(job.studioReviewEdit) !== Boolean(studioEditArtifact)
@@ -49,12 +50,14 @@ export function createFilmVisualReviewer({ extract = extractVisualFrame, review 
       || assembled.sizeBytes < 16 || assembled.sizeBytes > 250 * 1024 * 1024
       || !Number.isFinite(assembled.durationSeconds) || assembled.durationSeconds <= 0 || assembled.durationSeconds > 600
       || Math.abs(assembled.durationSeconds - job.manifest.targetDurationSeconds) > 1)) throw failed('VISUAL_REVIEW_REQUIRED');
-    const proofs = [], previousFrames = new Map();
+    const allOriginals = reviewRemainingOriginals === true && job.mode === 'customer' && stagedFilm(job.manifest) && !assembledRecovery;
+    const selecting = shot => allOriginals && !studioEditArtifact && shot.id === continuitySelectionShotId;
+    const proofs = [], failures = [], previousFrames = new Map();
     const extractCurrent = async (index, shot, signal) => {
       const clip = clips[index]; if (clip?.shotId !== shot.id) throw failed('VISUAL_REVIEW_REQUIRED');
       const assembledTarget = assembledRecovery?.shotId === shot.id;
       const frames = [];
-      for (const localAtMs of visualReviewSampleTimes(job, shot)) {
+      for (const localAtMs of selecting(shot) ? dialogueSampleTimes(shot) : visualReviewSampleTimes(job, shot)) {
         signal?.throwIfAborted();
         const atMs = assembledTarget ? shot.startMs + localAtMs : localAtMs;
         frames.push({ shotId: shot.id, atMs, dataUrl: await extract({ path: assembledTarget ? assembled.path : clip.path,
@@ -79,14 +82,15 @@ export function createFilmVisualReviewer({ extract = extractVisualFrame, review 
       }
       if (!await stillOwned()) throw failed('WORKER_CLAIM_EXPIRED');
       const reviewCurrent = review({ email, preparedId: id, manifestHash: job.manifestHash, shotId: shot.id, frames,
+        ...(selecting(shot) ? { continuitySelection:true } : {}),
         ...(role ? { studioEditArtifact } : {}),
         ...(assembledTarget ? { assembledArtifact: { sha256: assembled.sha256, sizeBytes: assembled.sizeBytes,
           durationSeconds: assembled.durationSeconds } } : {}) });
-      // Keep one local decoder and one remote review in flight. Starting the next model
-      // review still requires a passing current cut and a fresh ownership check.
+      // Only a definitive, authenticated review can be collected alongside later
+      // cuts. A lost lease, malformed receipt or uncertain remote call stops work.
       const next = job.manifest.productionPlan?.provider === 'seedance' && job.manifest.shots[index + 1];
       const prefetch = new AbortController();
-      const checked = Promise.resolve(reviewCurrent).then(proof => { if (proof?.passed !== true) prefetch.abort(); return proof; },
+      const checked = Promise.resolve(reviewCurrent).then(proof => { if (!allOriginals && proof?.passed !== true) prefetch.abort(); return proof; },
         error => { prefetch.abort(); throw error; });
       const [reviewed, decoded] = await Promise.allSettled([checked, next ? extractCurrent(index + 1, next, prefetch.signal) : null]);
       nextFrames = next ? decoded : null;
@@ -109,9 +113,17 @@ export function createFilmVisualReviewer({ extract = extractVisualFrame, review 
           error.reviewProof = { version: 1, passed: false, manifestHash: job.manifestHash, shotId: shot.id,
             bindingHash: proof.bindingHash, receiptPath: proof.receiptPath, ...(proof.reviewVersion ? { reviewVersion: proof.reviewVersion } : {}) };
         }
-        throw error;
+        if (!allOriginals || !error.reviewProof || !['VISUAL_EVIDENCE_INSUFFICIENT','VISUAL_CONTINUITY_MISMATCH'].includes(proof.failureReason)) throw error;
+        failures.push(error);
+        continue;
       }
       proofs.push(proof);
+    }
+    if (failures.length) {
+      const [error] = failures;
+      // A one-cut editorial change cannot authorize several unresolved changes.
+      if (failures.length > 1) delete error.reviewProof;
+      throw error;
     }
     const result = { version: 1, manifestHash: job.manifestHash, passed: true,
       sampling: assembledRecovery ? 'assembled-ending-and-retained-scene-evidence'

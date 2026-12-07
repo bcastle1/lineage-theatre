@@ -141,6 +141,50 @@ test('insufficient evidence stays a distinct attention diagnostic and cannot pro
   await assert.rejects(mismatch(f.input), failureReason('VISUAL_CONTINUITY_MISMATCH'));
 });
 
+test('the leased studio review collects all twelve originals, preserving the original refusal and exact prior-location samples', async()=>{
+  const f=await fixture(), shots=Array.from({length:12},(_,i)=>({
+    id:'shot-'+String(i+1).padStart(3,'0'),sceneIndex:Math.floor(i/2),targetDurationMs:5000,dialogue:'',narration:'',
+    staging:{transition:i===5?'scripted-cut':'same-scene',speechMode:'none'}
+  }));
+  const manifest={...f.job.manifest,productionPlan:{provider:'seedance',pacingVersion:1,stagingVersion:1},shots};
+  const job={...f.job,mode:'customer',manifest,manifestHash:digest(JSON.stringify(manifest))};
+  const clips=shots.map(shot=>({shotId:shot.id,path:shot.id}));
+  const cached=new Map(), calls=[], charged=[];
+  const review=async input=>{
+    calls.push(input);
+    if (!cached.has(input.shotId)) {
+      charged.push(input.shotId);
+      cached.set(input.shotId,{...f.proof(input.shotId),manifestHash:job.manifestHash,
+        ...(input.shotId==='shot-006'?{passed:false,failureReason:'VISUAL_CONTINUITY_MISMATCH'}:{})});
+    }
+    return cached.get(input.shotId);
+  };
+  const reviewer=createFilmVisualReviewer({extract:async({path,atMs})=>path+':'+atMs,review});
+  const options={...f.input,job,clips,reviewRemainingOriginals:true}, firstErr=error=>error.reviewProof?.shotId==='shot-006';
+  await assert.rejects(reviewer(options),firstErr);
+  assert.deepEqual(charged,shots.map(s=>s.id));
+  const original=calls.find(c=>c.shotId==='shot-006');
+  assert.equal(original.frames.length,4); assert.equal(original.frames[3].shotId,'shot-005');
+  calls.length=0;
+  await assert.rejects(reviewer({...options,continuitySelectionShotId:'shot-006'}),firstErr);
+  assert.equal(charged.length,12);
+  const advised=calls.filter(c=>c.continuitySelection===true);
+  assert.equal(advised.length,1);assert.equal(advised[0].frames.length,10);
+  assert.deepEqual([1,4,7,9].map(i=>advised[0].frames[i]),original.frames);
+
+  const late=cached.get('shot-010');cached.set('shot-010',{...late,passed:false,failureReason:'VISUAL_EVIDENCE_INSUFFICIENT'});
+  calls.length=0;
+  await assert.rejects(reviewer(options),error=>!error.reviewProof && failureReason('VISUAL_CONTINUITY_MISMATCH')(error));
+  assert.equal(calls.at(-1).shotId,'shot-012');
+
+  const seen=[], interrupted=createFilmVisualReviewer({extract:async()=>f.image,review:async input=>{
+    seen.push(input.shotId); if(input.shotId==='shot-007') throw Error('Unknown remote outcome');
+    return cached.get(input.shotId);
+  }});
+  await assert.rejects(interrupted(options),/Unknown remote outcome/);
+  assert.equal(seen.at(-1),'shot-007');
+});
+
 test('editorial recovery samples every retained cut densely and preserves the explicit revision only on its target proof', async () => {
   const f = await fixture(), requests = [];
   f.job.visualEvidenceRecovery = { version: 1, policy: 'expanded-visual-evidence-v3', shotId: f.job.manifest.shots[0].id };

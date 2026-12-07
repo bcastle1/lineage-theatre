@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import { digest } from '../api/_lib/auth.mjs';
 import { preRenderPath } from '../api/_lib/film-prerender.mjs';
 import { visualReceiptPath, visualSampleTimes } from '../api/_lib/film-visual-review.mjs';
-import { findStudioReviewEditProof, planStudioReviewEdit, verifyExactStudioReviewEdit } from '../api/_lib/studio-review-edit.mjs';
+import { findStudioReviewEditProof, planStudioReviewEdit, verifyExactStudioReviewEdit, findStudioReviewFailure, verifyContinuitySelectionCandidate } from '../api/_lib/studio-review-edit.mjs';
+import { falRequestPath } from '../api/_lib/fal-client.mjs';
+import { continuitySelectionPath, selectContinuitySegment } from '../api/_lib/film-continuity-selection.mjs';
+import { splitCutFixture } from './fixtures/wordless-continuity.mjs';
 import { studioReviewFixture } from './fixtures/studio-review-edit.mjs';
 
 const sha = value => digest(JSON.stringify(value));
@@ -11,6 +14,50 @@ const plan = h => planStudioReviewEdit(h, h);
 const find = h => findStudioReviewEditProof(h, h);
 const verify = h => verifyExactStudioReviewEdit(h, h);
 const verifiedCast = { appearance: 'consistent', cast: 'consistent', findings: ['wardrobe-change'] };
+
+test('held wordless original after dialogue accepts only the separately authenticated exact selection and independently rechecks its disjoint insert',async()=>{
+  const h=await splitCutFixture(), priorHash=sha(h.prior), insertHash=sha(h.job.studioInsert);
+  assert.ok(await verifyContinuitySelectionCandidate(h.initial,h.deps));
+  assert.deepEqual(await findStudioReviewFailure(h.initial,h.deps),h.proof);
+  assert.equal(await planStudioReviewEdit(h.initial,h.deps),null);
+  const input={job:h.job,prior:h.prior,shotId:h.shot.id,frameHashes:h.frameHashes};
+  const selection=await selectContinuitySegment(input,{...h.deps,authorize:async()=>true,decide:async()=>'middle'});
+  const marker=await planStudioReviewEdit(h.initial,h.deps);
+  assert.equal(marker.sampleIndex,1);assert.equal(marker.policy,'studio-continuity-motion-v1');
+  assert.equal(marker.selectionReceiptHash,selection.receiptHash);
+  assert.equal(marker.studioInsertHash,insertHash);assert.equal(marker.priorReceiptHash,priorHash);
+  assert.deepEqual(await findStudioReviewEditProof(h.initial,h.deps),h.proof);
+  assert.equal(await findStudioReviewFailure(h.initial,h.deps),null);
+  h.job.studioReviewEdit=marker;h.job.status='completed';
+  assert.deepEqual(await verifyExactStudioReviewEdit(h.initial,h.deps),marker);
+  const source=await h.read(h.path);assert.equal(sha(source.value),priorHash);
+  h.job.studioInsert.sha256=digest('substituted local insert');
+  await assert.rejects(verifyExactStudioReviewEdit(h.initial,h.deps));
+});
+
+test('original or supplemental none, other source bytes and altered decisions cannot authorize retiming',async()=>{
+  for(const choice of ['none','first']){
+    const h=await splitCutFixture();
+    h.seed(h.path,{...h.prior,continuityEdit:choice,continuityEditVersion:2});
+    assert.equal(await verifyContinuitySelectionCandidate(h.initial,h.deps),false);
+    const marker=await planStudioReviewEdit(h.initial,h.deps);
+    if(choice==='none') assert.equal(marker,null);
+    else {assert.equal(marker.sampleIndex,0);assert.equal(marker.selectionReceiptHash,undefined);}
+  }
+  const h=await splitCutFixture();
+  await selectContinuitySegment({job:h.job,prior:h.prior,shotId:h.shot.id,frameHashes:h.frameHashes},
+    {...h.deps,authorize:async()=>true,decide:async()=>'none'});
+  assert.equal(await planStudioReviewEdit(h.initial,h.deps),null);
+  assert.equal(await findStudioReviewFailure(h.initial,h.deps),null);
+  h.records.delete(continuitySelectionPath(h.job));
+  h.seed(h.path,{...h.prior,decision:{...h.prior.decision,sceneAction:'unverifiable'}});
+  assert.equal(await verifyContinuitySelectionCandidate(h.initial,h.deps),false);
+  h.seed(h.path,h.prior);
+  const opPath=falRequestPath(h.row.providerJobId.slice(4)), op=(await h.read(opPath)).value;
+  h.seed(opPath,{...op,inputHash:digest('different scene payload')});
+  assert.equal(await verifyContinuitySelectionCandidate(h.initial,h.deps),false);
+});
+
 
 test('new productions require explicit advice for an excerpt with motion', async () => {
   const h=studioReviewFixture({pacingVersion:1,continuityEdit:'middle'});

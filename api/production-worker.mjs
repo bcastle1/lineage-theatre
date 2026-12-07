@@ -10,6 +10,7 @@ import { productionJobPath } from './_lib/film-production.mjs';
 import { createFilmVisualReviewService, visualReviewBinding, visualReceiptPath, studioReviewRole, validStudioEditArtifact } from './_lib/film-visual-review.mjs';
 import { createStartFrameReviewService } from './_lib/film-start-frame-review.mjs';
 import { stagedDialogue } from './_lib/film-performance-review.mjs';
+import {wordlessContinuityCut} from './_lib/film-continuity-selection.mjs';
 import { accessStatusForUser, isOwner } from './_lib/access.mjs';
 import { requireFinishedFilmPayment } from './_lib/production-media.mjs';
 import { verifySeedanceCanaryGrant } from './_lib/seedance-operator-canary.mjs';
@@ -283,11 +284,13 @@ export function createProductionWorkerHandler({ env = process.env, paymentServic
         const protocol = body.workerProtocol === 2;
         const assembled = Object.hasOwn(body, 'assembledArtifact');
         const edited = Object.hasOwn(body, 'studioEditArtifact');
+        const selection = Object.hasOwn(body,'continuitySelection');
         const keys = Object.keys(body).filter(key => key !== 'workerProtocol').sort().join(',');
         if ('workerProtocol' in body && !protocol) return json(res, 400, { code: 'WORKER_REQUEST_INVALID' });
         if (keys !== (startFrame
           ? 'action,email,manifestHash,preparedId,referenceIdentity,shotId'
-          : assembled ? 'action,assembledArtifact,email,frames,manifestHash,preparedId,shotId'
+          : selection ? 'action,continuitySelection,email,frames,manifestHash,preparedId,shotId'
+            : assembled ? 'action,assembledArtifact,email,frames,manifestHash,preparedId,shotId'
             : edited ? 'action,email,frames,manifestHash,preparedId,shotId,studioEditArtifact' : 'action,email,frames,manifestHash,preparedId,shotId')
           || typeof body.email !== 'string' || body.email !== body.email.toLowerCase().trim() || body.email.length > 254
           || !/^[^\s@/\\]+@[^\s@/\\]+\.[^\s@/\\]+$/.test(body.email)
@@ -304,6 +307,9 @@ export function createProductionWorkerHandler({ env = process.env, paymentServic
           || !Number.isFinite(body.assembledArtifact.durationSeconds) || body.assembledArtifact.durationSeconds <= 0
           || body.assembledArtifact.durationSeconds > 600)) return json(res, 400, { code: 'WORKER_REQUEST_INVALID' });
         const path = productionJobPath(body.email, body.preparedId), job = (await read(path))?.value;
+        if (selection && (!protocol || body.continuitySelection !== true || startFrame || edited || assembled
+          || job?.mode !== 'customer' || job.studioReviewEdit || !wordlessContinuityCut(job,job.manifest?.shots?.find(s=>s.id===body.shotId))
+          || body.frames.length < 9)) return json(res,400,{code:'WORKER_REQUEST_INVALID'});
         if (!startFrame && (edited !== Boolean(studioReviewRole(job, body.shotId)) || edited
           && (!protocol || assembled || !validStudioEditArtifact(body.studioEditArtifact, job?.studioReviewEdit))))
           return json(res, 400, { code: 'WORKER_REQUEST_INVALID' });
@@ -312,12 +318,13 @@ export function createProductionWorkerHandler({ env = process.env, paymentServic
         if (!startFrame && assembled !== assembledTarget) return json(res, 400, { code: 'WORKER_REQUEST_INVALID' });
         if (!startFrame && body.frames.length > 4
           && (!protocol || !(stagedDialogue(job?.manifest,job?.manifest?.shots?.find(shot=>shot.id===body.shotId))
-            || job?.studioInsert?.shotId === body.shotId
+            || selection || job?.studioInsert?.shotId === body.shotId
             || job?.visualEditorialRecovery?.policy === 'visual-editorial-recovery-v4'
             || job?.visualEvidenceRecovery?.policy === 'expanded-visual-evidence-v3'
               && job.visualEvidenceRecovery.shotId === body.shotId)))
           return json(res, 400, { code: 'WORKER_REQUEST_INVALID' });
         let paymentPermission = null, pinnedLease = null, pinnedGrant = null, pinnedReviewClaim = null, preRenderReview = false;
+        let selectionBindingHash;
         const authorize = async () => {
           const current = (await read(path))?.value, actor = (await read(userPath(body.email)))?.value;
           if (!current || current.id !== body.preparedId || current.ownerHash !== digest(body.email) || current.manifestHash !== body.manifestHash
@@ -338,9 +345,18 @@ export function createProductionWorkerHandler({ env = process.env, paymentServic
             || !(current.lease?.expiresAt > now()) || typeof current.lease.token !== 'string' || !current.lease.token)) return false;
           const preRenderTicket = current.mode === 'customer' ? (await read(productionQueuePath(body.email, body.preparedId)))?.value : null;
           const preRendering = preRenderTicket?.authorizationKind === PRERENDER_FLOW;
-          if ((job.studioReviewEdit || job.studioInsert) && !preRendering) return false;
+          if ((selection || job.studioReviewEdit || job.studioInsert) && !preRendering) return false;
           if (preRendering) {
             try {
+              if (selection) {
+                const pending=preRenderTicket.continuitySelection;
+                if (preRenderTicket.continuitySelectionChecked!==true || pending?.shotId!==body.shotId
+                  || !/^[a-f0-9]{64}$/.test(pending.bindingHash || '') || selectionBindingHash && pending.bindingHash!==selectionBindingHash) return false;
+                selectionBindingHash=pending.bindingHash;
+                const active=(await read(`production/prerenders/${current.ownerHash}/active.json`))?.value;
+                if(active?.ownerHash!==current.ownerHash || active.preparedId!==current.id || active.manifestHash!==current.manifestHash
+                  || await read(`payments/orders/${preRenderTicket.orderId}.json`)) return false;
+              }
               const grant = await readPreRenderGrant({ email: body.email, id: body.preparedId, job: current, read });
               const hash = digest(JSON.stringify(grant));
               if (!grant || grant.id !== preRenderTicket.preRenderGrantId || current.authorization?.environment !== 'production'
@@ -446,6 +462,7 @@ export function createProductionWorkerHandler({ env = process.env, paymentServic
         return json(res, 200, await review(startFrame
           ? { email: body.email, productionId: body.preparedId, manifestHash: body.manifestHash, shotId: body.shotId, referenceIdentity: body.referenceIdentity }
           : { email: body.email, id: body.preparedId, job, shotId: body.shotId, frames: body.frames,
+            ...(selection ? {continuitySelection:true,selectionBindingHash} : {}),
             ...(preRenderReview ? { preRenderReview: true } : {}), ...(edited ? { studioEditArtifact: body.studioEditArtifact } : {}),
             ...(assembled ? { assembledArtifact: body.assembledArtifact } : {}) }));
       }
