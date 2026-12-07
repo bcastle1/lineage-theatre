@@ -17,6 +17,8 @@ import { cutawayIdFor, cutawayInput, cutawayOperationIdentity } from './fal-poli
 import { seedanceCoverage, seedanceSpokenWords } from './seedance-pacing.mjs';
 import { cutCastIds, OBJECT_COVERAGE } from './seedance-cut-grounding.mjs';
 import { stagedSeedance, validateStagedCoverage } from './seedance-staging.mjs';
+import { trailerScoreWorkerSupports, usesTrailerScore } from './trailer-score.mjs';
+import { validateTrailerFormat } from './trailer-format.mjs';
 
 const HASH = /^[a-f0-9]{64}$/;
 export const FAL_RECIPE_VERSION = 'lineage-realistic-kling-o3-v1';
@@ -37,6 +39,8 @@ function productionPlan(manifest, model, validatePrompts = true) {
     || ![undefined,1].includes(manifest.productionPlan.pacingVersion))) invalid();
   const paced = seedancePlan && manifest.productionPlan.pacingVersion === 1;
   const staged=stagedSeedance(manifest);
+  usesTrailerScore(manifest);
+  validateTrailerFormat(manifest);
   const characterBinding = hasKlingCharacterBinding(manifest);
   if (characterBinding && model !== 'kling') invalid();
   if (!['kling', 'seedance', 'wan'].includes(model) || !manifest || manifest.version !== 1
@@ -309,6 +313,13 @@ function seedancePrompt(manifest, shot, characters) {
     return `${photo}${character.name}: ${realisticCreativeText(character.description)}`;
   });
   if (manifest.productionPlan.pacingVersion === 1) {
+    // Save authored effects such as a latch or running water for the native
+    // recording; instrumental cues belong to the single final score.
+    const scored = usesTrailerScore(manifest);
+    const cue = scored
+      ? (shot.staging?.audioCue || '').split(/(?<=[.!?])\s+/u).filter(line =>
+        !/\b(?:music|musical|score|underscore|melody|theme|motif|instrumental|orchestra\w*|strings|fiddle|violin|piano|cello|harp|sings?|singing)\b/iu.test(line)).join(' ')
+      : shot.staging?.audioCue;
     const clean = text => realisticCreativeText(text).replace(/\b(?:Small location caption|Caption|Display the following disclosure[^:]{0,120})\s*:\s*["“][^"”]*["”]/gi, '');
     const spoken = [];
     if (shot.narration) spoken.push(`Off-screen narrator (consistent natural voice): ${shot.narration}`);
@@ -329,7 +340,7 @@ function seedancePrompt(manifest, shot, characters) {
           : shot.staging.transition==='new-scene' ? 'Enter the next scripted scene on its action. Connect a recurring person, gesture or object only where the screenplay carries it across.' : 'Begin on the first scripted action.',
         ...(shot.staging.lightingCue ? [`Source lighting cue: ${clean(shot.staging.lightingCue)}. Let the named source motivate color and exposure across the action.`]
           : ['Keep light direction and color consistent within this scene until the script changes place, source or time.']),
-        ...(shot.staging.audioCue ? [`Scripted sound cue for this cut (follow the production music setting): ${clean(shot.staging.audioCue)}`] : []),
+        ...(cue ? [`Scripted sound cue for this cut (follow the production music setting): ${clean(cue)}`] : []),
       ] : shot.visualBeat!==shot.visual ? [`Full scene for wardrobe, setting and continuity only: ${clean(shot.visual)}`] : []),
       `Action for this cut: ${clean(shot.visualBeat)}`, 'Camera and performance: '+(grounding?.objectOnly ? OBJECT_COVERAGE : shot.coverage),
       ...(shot.scenePart>1 && (!grounding || shot.staging.transition==='same-scene') ? ['Pick up the action where the preceding cut left it. Do not restage its introduction.'] : []),
@@ -337,10 +348,12 @@ function seedancePrompt(manifest, shot, characters) {
       `Historical boundaries: ${shot.providerContext?.historicalBoundaries ?? (shot.dramatization || 'Do not add undocumented claims.')}`,
       ...(spoken.length ? [
         'Native audio. Perform only the text below, once in order. Labels before colons are silent. Give each named character a distinct consistent voice; synchronize only that character’s mouth. Off-screen narration has no visible speaker.',
+        ...(manifest.trailer && shot.startMs === 0 ? [`Opening: the off-screen narrator alone speaks the first sentence of the assigned narration. Start promptly. Reserve the opening ${(manifest.trailer.opening.durationMs/1000).toFixed(1)} seconds for this introduction, then continue the assigned screenplay in order. No voices overlap the introduction; never repeat its words.`] : []),
         ...(grounding && shot.dialogue ? ['Play the line during the scripted action and carry the movement to its written conclusion.'] : []),
         ...spoken, `Finish the assigned words before ${(shot.targetDurationMs/1000-0.2).toFixed(2)}s. Keep action and ambience moving afterward. Add no other speech.`,
       ] : ['Native ambience only. Nobody speaks, narrates, mouths words or repeats a previous line.']),
-      manifest.sound?.musicRequested ? 'Low instrumental score and scene ambience under the performance; no vocals.' : 'Use natural sound from the scripted action and setting; no music.',
+      scored ? 'Record only clean synchronized speech and natural sounds from the action and setting. No music, singing, or underscore; the studio scores the whole film after the edit.'
+        : manifest.sound?.musicRequested ? 'Low instrumental score and scene ambience under the performance; no vocals.' : 'Use natural sound from the scripted action and setting; no music.',
       'No embedded captions, titles, logos, watermarks or reference sheets.',
     ].join('\n');
   }
@@ -475,7 +488,9 @@ export function createFalProductionAdapter({ model = 'seedance', recipe = falRec
       if (paced && heartbeat.pacedSpeechVersion !== 1)
         throw new Error('Film dialogue checks are being updated. Please try again shortly.');
       if ((stagedSeedance(manifest) && heartbeat.stagingVersion!==1)
-        || (manifest.productionPlan?.cutGroundingVersion===2 && heartbeat.cutGroundingVersion!==2))
+        || (manifest.productionPlan?.cutGroundingVersion===2 && heartbeat.cutGroundingVersion!==2)
+        || (manifest.productionPlan?.trailerVersion===1 && heartbeat.trailerVersion!==1)
+        || !trailerScoreWorkerSupports(manifest,heartbeat))
         throw new Error('Film action checks are being updated. Please try again shortly.');
       if (bound && (![2, KLING_CHARACTER_BINDING_VERSION].includes(heartbeat.characterBindingVersion)
         || heartbeat.characterBindingVersion < klingCharacterBindingVersion(manifest)))

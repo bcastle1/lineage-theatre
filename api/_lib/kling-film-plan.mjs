@@ -1,6 +1,8 @@
 import { createVisualContinuity, validateVisualContinuity } from './film-visual-continuity.mjs';
 import { paceSeedanceScene } from './seedance-pacing.mjs';
 import { cutGrounding } from './seedance-cut-grounding.mjs';
+import { TRAILER_SCORE_VERSIONS, trailerScoreEligible, usesTrailerScore } from './trailer-score.mjs';
+import { applyTrailerFormat, trailerFormatEligible, validateTrailerFormat } from './trailer-format.mjs';
 import { authoredSceneWindows, stagedCoverage, sourceDialoguePositions, validateStagedCoverage } from './seedance-staging.mjs';
 import { hasKlingCharacterBinding, KLING_CHARACTER_BINDING_VERSION, KlingCharacterBindingError } from './kling-character-binding.mjs';
 
@@ -14,16 +16,24 @@ export function planKlingShots(manifest, { visualContinuity = true, characterBin
 
 export function savedSeedancePlanningOptions(manifest) {
   return { pacingVersion: manifest.productionPlan?.pacingVersion ?? 0, stagingVersion: manifest.productionPlan?.stagingVersion ?? 0,
-    ...(manifest.productionPlan?.stagingVersion === 1 ? { cutGroundingVersion: manifest.productionPlan.cutGroundingVersion ?? 0 } : {}) };
+    ...(manifest.productionPlan?.stagingVersion === 1 ? {cutGroundingVersion: manifest.productionPlan.cutGroundingVersion ?? 0,
+      trailerScoreVersion: manifest.productionPlan.trailerScoreVersion ?? 0, trailerVersion: manifest.productionPlan.trailerVersion ?? 0} : {}) };
 }
 
-export function planSeedanceShots(manifest, { pacingVersion = 1, stagingVersion = pacingVersion, cutGroundingVersion = stagingVersion ? 2 : 0, screenplayText } = {}) {
+export function planSeedanceShots(manifest, { pacingVersion = 1, stagingVersion = pacingVersion, cutGroundingVersion = stagingVersion ? 2 : 0,
+  trailerScoreVersion = 0, trailerVersion = 0, screenplayText } = {}) {
   if (![0,1].includes(pacingVersion) || ![0,1].includes(stagingVersion) || stagingVersion>pacingVersion || ![0,2].includes(cutGroundingVersion) || (cutGroundingVersion && !stagingVersion))
     throw new Error('Unsupported Seedance staging or pacing version.');
-  return planShots(manifest, 'seedance', { visualContinuity: true, characterBinding: false, pacingVersion, stagingVersion, cutGroundingVersion, screenplayText });
+  if (trailerScoreVersion !== 0 && (!TRAILER_SCORE_VERSIONS.includes(trailerScoreVersion) || !stagingVersion || !trailerScoreEligible(manifest)))
+    throw new Error('Unsupported trailer score plan.');
+  if (![0,1].includes(trailerVersion) || trailerVersion && (!stagingVersion || !trailerFormatEligible(manifest))) throw new Error('Unsupported trailer format.');
+  const source = trailerVersion && !manifest.productionPlan ? applyTrailerFormat(manifest) : manifest;
+  const planned = planShots(source, 'seedance', { visualContinuity: true, characterBinding: false, pacingVersion, stagingVersion, cutGroundingVersion, trailerScoreVersion, trailerVersion, screenplayText });
+  validateTrailerFormat(planned);
+  return planned;
 }
 
-function planShots(manifest, provider, { visualContinuity, characterBinding, characterBindingVersion, pacingVersion, stagingVersion, cutGroundingVersion, screenplayText }) {
+function planShots(manifest, provider, { visualContinuity, characterBinding, characterBindingVersion, pacingVersion, stagingVersion, cutGroundingVersion, trailerScoreVersion, trailerVersion, screenplayText }) {
   if (typeof visualContinuity !== 'boolean' || typeof characterBinding !== 'boolean') throw new KlingCharacterBindingError();
   // A prepared/paid plan is already an immutable contract. In particular, do
   // not upgrade a legacy plan or turn the cuts of one scene into new scenes.
@@ -34,6 +44,7 @@ function planShots(manifest, provider, { visualContinuity, characterBinding, cha
       || (manifest.productionPlan.stagingVersion!==undefined && !(provider==='seedance' && manifest.productionPlan.pacingVersion===1 && manifest.productionPlan.stagingVersion===1)))
       throw new Error('The saved production plan belongs to a different film recipe.');
     validateVisualContinuity(manifest);
+    usesTrailerScore(manifest);
     validateStagedCoverage(manifest);
     hasKlingCharacterBinding(manifest);
     return manifest;
@@ -99,6 +110,8 @@ function planShots(manifest, provider, { visualContinuity, characterBinding, cha
       ...(pacingVersion === 1 ? { pacingVersion } : {}),
       ...(stagingVersion === 1 ? { stagingVersion } : {}),
       ...(cutGroundingVersion ? {cutGroundingVersion} : {}),
+      ...(trailerScoreVersion ? {trailerScoreVersion} : {}),
+      ...(trailerVersion ? {trailerVersion} : {}),
       ...(characterBinding ? { characterBindingVersion } : {}) },
     shots: shots.map((shot, index) => ({ ...shot, id: `shot-${String(index + 1).padStart(3, "0")}`,
       continuity: { ...shot.continuity, precedingShotId: index ? `shot-${String(index).padStart(3, "0")}` : null } })) };

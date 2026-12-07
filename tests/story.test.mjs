@@ -121,6 +121,18 @@ test("positive treatment preserves known hardship and distinguishes reconstructi
   assert.match(instructions,/Do not erase documented hardship/);assert.match(instructions,/invented dialogue/);assert.match(instructions,/Some scenes, dialogue and supporting characters are dramatized/);
 });
 
+test("short screenplays introduce a source-backed subject before dialogue and reserve the final image for the trailer title",()=>{
+  const instructionsFor = duration => storyInstructions(prepareStory({project:{...project(),duration}}).family,"plan");
+  for (const duration of [15,60,119]) {
+    const instructions=instructionsFor(duration);
+    assert.match(instructions,/Name the film's subject/);
+    assert.match(instructions,/starting place and destination only when the sources establish both/);
+    assert.match(instructions,/narrator time to finish before the first character speaks/);
+    assert.match(instructions,/studio to overlay the film title and Full Film Coming Soon/);
+  }
+  assert.doesNotMatch(instructionsFor(120),/Full Film Coming Soon/);
+});
+
 test("unread uploads cannot substantiate documented cast or scene claims",()=>{
   const p=project();
   p.sources=[

@@ -52,7 +52,7 @@ test('retired public video handlers cannot submit with any previously configured
 test('checkout cannot obtain a quote with missing, stale, wrong-model or future worker health',async()=>{
  const now=Date.parse('2026-10-19T03:00:00Z'),manifest=planSeedanceShots(buildFilmManifest(fictionalOperatorProject()).manifest);
  const good={version:1,ready:true,model:'seedance',recipe:SEEDANCE_RECIPE_VERSION,deliveryChecksVersion:1,visualChecksVersion:1,
-   referencePhotoVersion:1,pacedSpeechVersion:1,stagingVersion:1,cutGroundingVersion:2,checkedAt:new Date(now).toISOString()};
+   referencePhotoVersion:1,pacedSpeechVersion:1,stagingVersion:1,cutGroundingVersion:2,trailerVersion:1,trailerScoreVersion:1,checkedAt:new Date(now).toISOString()};
  let pricingCalls=0;
  const validation = health => createFalProductionAdapter({key:'synthetic',qualification:testSeedanceQualification(),
    requireWorker:true,now:()=>now,read:async()=>({value:health}),pricing:async()=>{

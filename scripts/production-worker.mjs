@@ -13,6 +13,8 @@ import { createPaymentsService } from "../api/_lib/payments.mjs";
 import { createHostedCheckoutService } from "../api/_lib/hosted-checkout.mjs";
 import { assembleFilm } from "./assemble-film.mjs";
 import { verifyPacedFilmSoundtrack } from './paced-film-speech.mjs';
+import { hasTrailerScoreRuntime } from './trailer-score.mjs';
+import { TRAILER_SCORE_VERSIONS } from '../api/_lib/trailer-score.mjs';
 import { pacedSeedance, verifiedPacedSpeechReceipt } from '../api/_lib/paced-speech-receipt.mjs';
 import { falProductionAdapter } from "../api/_lib/fal-production.mjs";
 import { createRemoteProductionAuthorization } from "../api/_lib/remote-production-authorization.mjs";
@@ -335,8 +337,9 @@ async function main() {
   const worker = createProductionWorker();
   const readiness = worker.readiness();
   await readPackagedStudioInsert();
+  const scoreCapability = {trailerVersion:1,...(await hasTrailerScoreRuntime() ? {trailerScoreVersion:1,trailerScoreVersions:TRAILER_SCORE_VERSIONS} : {})};
   if (args[0] === "--check") {
-    process.stdout.write(`${JSON.stringify({ available: readiness.available, provider: readiness.adapter, model: falProductionAdapter.model,
+    process.stdout.write(`${JSON.stringify({ available: readiness.available, provider: readiness.adapter, model: falProductionAdapter.model,...scoreCapability,
       recipe: falProductionAdapter.modelVersion, workerProtocol: 2, preRenderAuthorizationVersion: 1, studioReviewEditVersion: 1, studioInsertVersion: 1, pacedSpeechVersion: 1, stagingVersion: 1, cutGroundingVersion: 2,
       storageConfigured: Boolean(process.env.BLOB_READ_WRITE_TOKEN), gaps: readiness.gaps })}\n`);
     return;
@@ -347,7 +350,7 @@ async function main() {
   const heartbeat=async()=>{
     const old=await readRecord(healthPath);
     await writeRecord(healthPath, {
-      version: 1, ready: true, workerProtocol: 2, preRenderAuthorizationVersion: 1, partialCorrectionVersion: 1, partialCorrectionRetryVersion: 1, narrationSuccessorVersion: 1, sceneContextSuccessorVersion: 1, model: falProductionAdapter.model, recipe: falProductionAdapter.modelVersion,
+      version: 1, ready: true, workerProtocol: 2,...scoreCapability, preRenderAuthorizationVersion: 1, partialCorrectionVersion: 1, partialCorrectionRetryVersion: 1, narrationSuccessorVersion: 1, sceneContextSuccessorVersion: 1, model: falProductionAdapter.model, recipe: falProductionAdapter.modelVersion,
       referencePhotoVersion: 1, deliveryChecksVersion: 1, visualChecksVersion: 1, studioReviewEditVersion: 1, studioInsertVersion: 1, pacedSpeechVersion: 1, stagingVersion: 1, cutGroundingVersion: 2, checkedAt: new Date().toISOString(),
     }, old?.etag);
   };

@@ -1,4 +1,5 @@
 import { digest, readRecord, writeRecord, userPath } from './auth.mjs';
+import { trailerScoreWorkerSupports } from './trailer-score.mjs';
 import { isUnwrittenOutline, outlineMessage } from './screenplay-readiness.mjs';
 import { accessStatusForUser, isOwner } from './access.mjs';
 import { readPricingSettings } from './admin.mjs';
@@ -137,6 +138,8 @@ export function createFilmPreRenderService({ read = readRecord, write = writeRec
       if (!heartbeatSupports(health, grant.model, grant.recipe) || health.preRenderAuthorizationVersion !== 1
         || (stagedFilm(job.manifest) && (health.stagingVersion !== 1 || health.pacedSpeechVersion !== 1))
         || (job.manifest.productionPlan?.cutGroundingVersion === 2 && health.cutGroundingVersion !== 2)
+        || !trailerScoreWorkerSupports(job.manifest,health)
+        || (job.manifest.productionPlan?.trailerVersion === 1 && health.trailerVersion !== 1)
         || health.deliveryChecksVersion !== 1 || !Number.isFinite(checkedAt) || checkedAt > now() || now() - checkedAt > 180_000)
         throw fail('PRERENDER_WORKER_REQUIRED', 'The film worker is being prepared. Your saved film and price remain available.');
       await reserve(email, grant);
