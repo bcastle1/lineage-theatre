@@ -8,6 +8,7 @@ import { FilmProductionError } from './film-production.mjs';
 import { head } from '@vercel/blob';
 import { heartbeatSupports } from './worker-models.mjs';
 import { stagedFilm } from './film-performance-review.mjs';
+import { pendingPolicyOriginal } from './prerender-originals.mjs';
 
 export const PRERENDER_FLOW = 'render-before-payment-v1';
 const HASH = /^[a-f0-9]{64}$/, UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -148,19 +149,23 @@ export function createFilmPreRenderService({ read = readRecord, write = writeRec
       || ticket.email !== email || ticket.id !== id || ticket.manifestHash !== job.manifestHash || ticket.orderId !== grant.orderId)) throw fail();
     return preRenderPresentation({ email, id, job: await service.getPrepared({ email, id }), read, now });
   }
-  async function authorize({ email, preparedId: id, manifestHash, orderId }) {
+  async function authorize({ email, preparedId: id, manifestHash, orderId, originalShotId, ticketLeaseToken }) {
     await account(email);
     const { service, job, grant } = await context(email, id);
-    if (!grant || grant.manifestHash !== manifestHash || grant.orderId !== orderId || !['prepared', 'processing', 'uncertain', 'awaiting-assembly'].includes(job.status)) throw fail();
+    const continuing = originalShotId && ticketLeaseToken && pendingPolicyOriginal(job, originalShotId);
+    if (!grant || grant.manifestHash !== manifestHash || grant.orderId !== orderId
+      || (originalShotId ? !continuing : !['prepared', 'processing', 'uncertain', 'awaiting-assembly'].includes(job.status))) throw fail();
     const order = (await read(`payments/orders/${grant.orderId}.json`))?.value;
-    if (order && order.deliveryFlow !== PRERENDER_FLOW) throw fail();
+    if (order && (continuing || order.deliveryFlow !== PRERENDER_FLOW)) throw fail();
     const lock = (await read(`production/prerenders/${digest(email)}/active.json`))?.value;
     if (lock?.preparedId !== id || lock.manifestHash !== manifestHash || lock.ownerHash !== digest(email)) throw fail();
     const ticket = (await read(`production/queue/${digest(email)}/${id}.json`))?.value;
     if (ticket?.authorizationKind !== PRERENDER_FLOW || ticket.preRenderGrantId !== grant.id || ticket.state !== 'pending'
       || ticket.email !== email || ticket.id !== id || ticket.orderId !== orderId || ticket.manifestHash !== manifestHash
-      || typeof ticket.lease?.token !== 'string' || !ticket.lease.token || !(ticket.lease.expiresAt > now())) throw fail();
-    const fresh = await service.quoteForProductionBudget({ email, preparedId: id, manifestHash, environment: 'production', budgetCents: grant.maximumCostCents });
+      || typeof ticket.lease?.token !== 'string' || !ticket.lease.token || !(ticket.lease.expiresAt > now())
+      || (continuing && ticket.lease.token !== ticketLeaseToken)) throw fail();
+    const fresh = await service.quoteForProductionBudget({ email, preparedId: id, manifestHash, environment: 'production', budgetCents: grant.maximumCostCents,
+      ...(continuing ? { originalShotId } : {}) });
     if (fresh.maximumCostCents > grant.maximumCostCents || fresh.providerCostCents > grant.maximumCostCents || fresh.manifestHash !== manifestHash
       || fresh.environment !== 'production' || !Number.isFinite(Date.parse(fresh.expiresAt)) || Date.parse(fresh.expiresAt) <= now()) throw fail();
     if (typeof funding.verifyReservation !== 'function' || await funding.verifyReservation(fundingInput(email, grant)) !== true) throw fail();
@@ -205,5 +210,6 @@ export async function authorizeFilmProduction(input, { paymentService, preRender
       throw fail();
     return preRenderService.authorize(input, { spending });
   }
+  if (input.originalShotId) throw fail();
   return paymentService.authorizeProduction(input);
 }

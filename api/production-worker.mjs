@@ -312,6 +312,7 @@ export function createProductionWorkerHandler({ env = process.env, paymentServic
         if (!startFrame && assembled !== assembledTarget) return json(res, 400, { code: 'WORKER_REQUEST_INVALID' });
         if (!startFrame && body.frames.length > 4
           && (!protocol || !(stagedDialogue(job?.manifest,job?.manifest?.shots?.find(shot=>shot.id===body.shotId))
+            || job?.studioInsert?.shotId === body.shotId
             || job?.visualEditorialRecovery?.policy === 'visual-editorial-recovery-v4'
             || job?.visualEvidenceRecovery?.policy === 'expanded-visual-evidence-v3'
               && job.visualEvidenceRecovery.shotId === body.shotId)))
@@ -328,6 +329,7 @@ export function createProductionWorkerHandler({ env = process.env, paymentServic
               && current.manifest.productionPlan?.provider === 'seedance' && current.manifest.productionPlan.version === 1)
             || digest(JSON.stringify(current.shots)) !== digest(JSON.stringify(job?.shots))
             || digest(JSON.stringify(current.studioReviewEdit || null)) !== digest(JSON.stringify(job.studioReviewEdit || null))
+            || digest(JSON.stringify(current.studioInsert || null)) !== digest(JSON.stringify(job.studioInsert || null))
             || digest(JSON.stringify(current.provider)) !== digest(JSON.stringify(job.provider)) || current.mode !== job.mode
             || digest(JSON.stringify(current.authorization || null)) !== digest(JSON.stringify(job.authorization || null))
             || accessStatusForUser(actor) !== 'approved' || actor.email !== body.email || actor.mustChangePassword) return false;
@@ -336,7 +338,7 @@ export function createProductionWorkerHandler({ env = process.env, paymentServic
             || !(current.lease?.expiresAt > now()) || typeof current.lease.token !== 'string' || !current.lease.token)) return false;
           const preRenderTicket = current.mode === 'customer' ? (await read(productionQueuePath(body.email, body.preparedId)))?.value : null;
           const preRendering = preRenderTicket?.authorizationKind === PRERENDER_FLOW;
-          if (job.studioReviewEdit && !preRendering) return false;
+          if ((job.studioReviewEdit || job.studioInsert) && !preRendering) return false;
           if (preRendering) {
             try {
               const grant = await readPreRenderGrant({ email: body.email, id: body.preparedId, job: current, read });
@@ -460,11 +462,15 @@ export function createProductionWorkerHandler({ env = process.env, paymentServic
           ...('model' in body ? { model: body.model } : {}),
           ...('previousArtifactSha256' in body ? { previousArtifactSha256: body.previousArtifactSha256 } : {}) }));
       }
+      const originalFields = ['originalShotId','ticketLeaseToken'];
+      const continuation = body && originalFields.some(field => Object.hasOwn(body, field));
+      if (continuation && (!/^shot-\d{3}$/.test(body.originalShotId || '') || typeof body.ticketLeaseToken !== 'string'
+        || !body.ticketLeaseToken || body.ticketLeaseToken.length > 128)) return json(res,400,{code:'WORKER_REQUEST_INVALID'});
       if (!body || !['email,manifestHash,model,orderId,preparedId,recipe,workerProtocol',
         'email,manifestHash,model,orderId,partialCorrectionVersion,preparedId,recipe,workerProtocol',
         'email,manifestHash,model,orderId,partialCorrectionRetryVersion,partialCorrectionVersion,preparedId,recipe,workerProtocol',
         'email,manifestHash,model,narrationSuccessorVersion,orderId,partialCorrectionRetryVersion,partialCorrectionVersion,preparedId,recipe,workerProtocol',
-        'email,manifestHash,model,narrationSuccessorVersion,orderId,partialCorrectionRetryVersion,partialCorrectionVersion,preparedId,recipe,sceneContextSuccessorVersion,workerProtocol'].includes(Object.keys(body).sort().join(','))
+        'email,manifestHash,model,narrationSuccessorVersion,orderId,partialCorrectionRetryVersion,partialCorrectionVersion,preparedId,recipe,sceneContextSuccessorVersion,workerProtocol'].includes(Object.keys(body).filter(field => !originalFields.includes(field)).sort().join(','))
         || ('partialCorrectionVersion' in body && body.partialCorrectionVersion !== 1)
         || ('partialCorrectionRetryVersion' in body && body.partialCorrectionRetryVersion !== 1)
         || ('narrationSuccessorVersion' in body && body.narrationSuccessorVersion !== 1)
@@ -476,7 +482,8 @@ export function createProductionWorkerHandler({ env = process.env, paymentServic
         return json(res, 400, { code: 'WORKER_REQUEST_INVALID' });
       const ticket = (await read(productionQueuePath(body.email, body.preparedId)))?.value;
       if (ticket?.state !== 'pending' || ticket.email !== body.email || ticket.id !== body.preparedId
-        || ticket.orderId !== body.orderId || ticket.manifestHash !== body.manifestHash || !(ticket.lease?.expiresAt > now()))
+        || ticket.orderId !== body.orderId || ticket.manifestHash !== body.manifestHash || !(ticket.lease?.expiresAt > now())
+        || (continuation && (ticket.authorizationKind !== PRERENDER_FLOW || ticket.lease.token !== body.ticketLeaseToken)))
         return json(res, 409, { code: 'WORKER_QUEUE_REQUIRED' });
       const job = (await read(productionJobPath(body.email, body.preparedId)))?.value;
       if (job?.partialCorrection && body.partialCorrectionVersion !== 1)
@@ -494,7 +501,8 @@ export function createProductionWorkerHandler({ env = process.env, paymentServic
         return json(res, 409, { code: 'WORKER_MODEL_MISMATCH' });
       if (!await limiter('production-worker:authorize', 120, 60_000)) return json(res, 429, { code: 'WORKER_RATE_LIMITED' });
       const { email, preparedId, manifestHash, orderId } = body;
-      return json(res, 200, await authorizeFilmProduction({ email, preparedId, manifestHash, orderId }, { paymentService, preRenderService, read }));
+      return json(res, 200, await authorizeFilmProduction({ email, preparedId, manifestHash, orderId,
+        ...(continuation ? { originalShotId:body.originalShotId, ticketLeaseToken:body.ticketLeaseToken } : {}) }, { paymentService, preRenderService, read }));
     } catch (error) {
       if (['VISUAL_REVIEW_UNCERTAIN', 'VISUAL_REVIEW_REQUIRED', 'VISUAL_REVIEW_INVALID', 'VISUAL_REVIEW_AUTH_REQUIRED', 'VISUAL_REVIEW_UNAVAILABLE', 'VISUAL_REVIEW_RATE_LIMITED'].includes(error?.code))
         return json(res, error.code === 'VISUAL_REVIEW_RATE_LIMITED' ? 429 : error.code === 'VISUAL_REVIEW_UNAVAILABLE' ? 503 : 409, { code: error.code });

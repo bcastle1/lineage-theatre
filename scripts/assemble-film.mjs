@@ -236,7 +236,7 @@ export async function assembleFilm({ manifest, manifestHash, clips, outputPath, 
   const sizeBytes = (await stat(output)).size, sha256 = await mediaFileHash(output);
   const report = { manifestHash, playable: true, technicalSample, verification: "FFmpeg fully decoded every source and the assembled output", ...info, contentType: "video/mp4", sizeBytes, sha256, outputPath: output };
   await writeFile(`${output}.vtt`, filmCaptions(manifest), { flag: "wx" });
-  if (seedance) report.audioReview = { passed: true, source: 'seedance-native', verification: 'audio-decode-and-duration', transcriptVerified: false };
+  if (seedance) report.audioReview = { passed: true, source: clips.some(clip => clip.studioInsert) ? 'seedance-and-studio' : 'seedance-native', verification: 'audio-decode-and-duration', transcriptVerified: false };
   await writeFile(`${output}.verification.json`, JSON.stringify(report, null, 2), { flag: "wx" });
   return report;
 }

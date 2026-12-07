@@ -33,5 +33,8 @@
 !scripts/inspect-film-soundtrack-fit.mjs
 !deploy/
 !deploy/worker/
+!scripts/studio-insert-clip.mjs
+!deploy/worker/assets/
+!deploy/worker/assets/black-taffeta-chapel-light-v1.mp4
 !deploy/worker/Dockerfile.soundtrack
 !deploy/worker/Dockerfile.soundtrack.dockerignore

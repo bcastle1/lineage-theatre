@@ -7,6 +7,9 @@ import { verifiedMediaProfile } from "./media-profile.mjs";
 import { createProductionProgress, productionTimingProfile } from "./production-progress.mjs";
 import { falProductionAdapter, falAdapterForSavedProvider } from "./fal-production.mjs";
 import { cutawayIdFor } from "./fal-policy-cutaway.mjs";
+import { falRequestPath } from "./fal-client.mjs";
+import { pendingPolicyOriginal, remainingInsertShot } from "./prerender-originals.mjs";
+import { heartbeatSupports } from "./worker-models.mjs";
 import { isUnwrittenOutline, outlineMessage } from "./screenplay-readiness.mjs";
 import { planKlingShots, planSeedanceShots, savedSeedancePlanningOptions } from "./kling-film-plan.mjs";
 import { savedKlingPlanningOptions, klingCharacterBindingVersion } from "./kling-character-binding.mjs";
@@ -304,7 +307,7 @@ export function createFilmProductionService(dependencies = {}) {
       quoteReference: quote.quoteReference, currency: "USD", providerCostCents: quote.providerCostCents, expiresAt: quote.expiresAt,
       environment: adapter.environment, apiVerified: true, qualityVerified: true, commercialTermsVerified: true };
   }
-  async function quoteForProductionBudget({ email, preparedId, manifestHash, environment, budgetCents }) {
+  async function quoteForProductionBudget({ email, preparedId, manifestHash, environment, budgetCents, originalShotId }) {
     checkAdapter(adapter);
     email = owner(email);
     if (environment !== adapter.environment || typeof manifestHash !== "string" || !HASH.test(manifestHash)
@@ -318,7 +321,8 @@ export function createFilmProductionService(dependencies = {}) {
     // An ongoing film may outlive a pricing snapshot. Refresh only that
     // exact execution: no provider migration, larger budget or new plan identity.
     // Public checkout repricing still rejects every already-started film.
-    if (started && (!["processing", "uncertain", "awaiting-assembly"].includes(job.status)
+    const continuingOriginal = originalShotId && pendingPolicyOriginal(job, originalShotId);
+    if (started && ((!continuingOriginal && !["processing", "uncertain", "awaiting-assembly"].includes(job.status))
       || adapter.id !== "fal" || !["kling", "seedance"].includes(adapter.model) || !adapter.modelVersion
       || job.provider?.id !== adapter.id || job.provider.model !== adapter.model || job.provider.recipe !== adapter.modelVersion
       || job.authorization?.environment !== environment || job.authorization.manifestHash !== manifestHash
@@ -364,7 +368,7 @@ export function createFilmProductionService(dependencies = {}) {
   async function save(path, job, etag) { await write(path, { ...job, revision: job.revision + 1, updatedAt: stamp() }, etag); }
   // One external operation per invocation. A scheduler/owner can resume safely.
   // No request-supplied payment, quality, or provider-ready flags are accepted.
-  async function advance({ email, id, authorizationReference, actor }) {
+  async function advance({ email, id, authorizationReference, actor }, continuation) {
     email = owner(email);
     let record = await get(email, id);
     let job = clone(record.value);
@@ -382,7 +386,9 @@ export function createFilmProductionService(dependencies = {}) {
       catch { throw new FilmProductionError("This film's saved provider could not be reconciled.", 409, "PRODUCTION_PROVIDER_MISMATCH"); }
     } else checkAdapter(adapter);
     await requireProductionContext(job, actor, email);
-    if (["completed", "failed", "awaiting-assembly"].includes(job.status)) return customerJob(job);
+    const original = continuation && pendingPolicyOriginal(job);
+    if (continuation && (!original || !await continuation.stillOwned())) return customerJob(job);
+    if (!original && ["completed", "failed", "awaiting-assembly"].includes(job.status)) return customerJob(job);
     if (job.lease && job.lease.expiresAt > now()) return customerJob(job);
     const inflight = job.shots.filter(s => ['queued', 'processing', 'submitting', 'uncertain'].includes(s.status));
     const legacyRun = runAdapter !== adapter;
@@ -390,10 +396,11 @@ export function createFilmProductionService(dependencies = {}) {
     const retiredError = () => new FilmProductionError('This saved character binding cannot start new provider requests and needs review.', 409, 'FILM_CHARACTER_BINDING_RETIRED');
     const concurrent = Number.isSafeInteger(runAdapter.maxConcurrentShots) && runAdapter.maxConcurrentShots > 1
       ? Math.min(4, runAdapter.maxConcurrentShots) : 1;
-    const shot = concurrent === 1 && !retiredBinding ? job.shots.find(s => s.status !== 'completed')
+    if (original && (legacyRun || inflight.length >= concurrent || original.id !== continuation.shotId)) return customerJob(job);
+    const shot = original || (concurrent === 1 && !retiredBinding ? job.shots.find(s => s.status !== 'completed')
       : inflight.find(s => ['submitting', 'uncertain'].includes(s.status))
         || (!legacyRun && !retiredBinding && inflight.length < concurrent && job.shots.find(s => s.status === 'prepared'))
-        || [...inflight].sort((a,b) => Date.parse(a.lastCheckedAt || a.submittedAt) - Date.parse(b.lastCheckedAt || b.submittedAt))[0];
+        || [...inflight].sort((a,b) => Date.parse(a.lastCheckedAt || a.submittedAt) - Date.parse(b.lastCheckedAt || b.submittedAt))[0]);
     if (!shot) {
       if (retiredBinding && job.shots.some(s => s.status === 'prepared')) throw retiredError();
       if (legacyRun && job.shots.some(s => s.status === "prepared")) throw new FilmProductionError("This earlier production has unstarted scenes that need review.", 409, "PRODUCTION_PROVIDER_MISMATCH");
@@ -401,9 +408,11 @@ export function createFilmProductionService(dependencies = {}) {
     }
     if (legacyRun && shot.status === "prepared") throw new FilmProductionError("This earlier film needs review before starting a new scene.", 409, "PRODUCTION_PROVIDER_MISMATCH");
     const previousStatus = shot.status;
+    const authorizationInput = { email, id, manifestHash: job.manifestHash, mode: job.mode, authorizationReference,
+      ...(original ? { originalShotId: original.id, ticketLeaseToken: continuation.ticketLeaseToken } : {}) };
     let grant = job.authorization;
     if (previousStatus === "prepared") {
-      grant = await authorize({ email, id, manifestHash: job.manifestHash, mode: job.mode, authorizationReference });
+      grant = await authorize(authorizationInput);
       if (grant?.allowed !== true || grant.manifestHash !== job.manifestHash || grant.environment !== adapter.environment
         || !Number.isSafeInteger(grant.budgetCents) || grant.budgetCents < 0 || Date.parse(grant.expiresAt) <= now() || !Number.isFinite(Date.parse(grant.expiresAt))
         || (job.mode === "operator-test" && grant.fictionalOnly !== true)
@@ -429,7 +438,7 @@ export function createFilmProductionService(dependencies = {}) {
       // must not move its estimate backwards during a customer's session.
       job.timingBaseline ||= await progress.calibrate(job);
     }
-    job.status = shot.status === "uncertain" || previousStatus === "submitting" ? "uncertain" : "processing";
+    if (!original) job.status = shot.status === "uncertain" || previousStatus === "submitting" ? "uncertain" : "processing";
     try { await save(productionJobPath(email, id), job, record.etag); }
     catch (error) { if (conflict(error)) return customerJob((await get(email, id)).value); throw error; }
     async function releaseUnsubmittedClaim() {
@@ -457,9 +466,9 @@ export function createFilmProductionService(dependencies = {}) {
       // A provider pipeline may need reference images before the scene render.
       // Each new paid operation obtains a current grant; status GETs do not.
       authorizeSpend: async () => {
-        if (legacyRun || retiredBinding) return false;
-        const current = Date.parse(grant.expiresAt) > now() ? grant
-          : await authorize({ email, id, manifestHash: job.manifestHash, mode: job.mode, authorizationReference });
+        if (legacyRun || retiredBinding || (original && !await continuation.stillOwned())) return false;
+        const current = !original && Date.parse(grant.expiresAt) > now() ? grant
+          : await authorize(authorizationInput);
         return current?.allowed === true && current.manifestHash === job.manifestHash && current.environment === adapter.environment
           && current.quoteReference === job.authorization?.quoteReference && current.budgetCents === job.authorization?.budgetCents
           && Number.isFinite(Date.parse(current.expiresAt)) && Date.parse(current.expiresAt) > now();
@@ -487,12 +496,35 @@ export function createFilmProductionService(dependencies = {}) {
     if (current.status === "completed") current.completedAt ||= stamp();
     if (["uncertain", "failed"].includes(current.status)) job.timingDisrupted = true;
     delete job.lease;
-    job.status = current.status === "failed" ? "failed" : current.status === "uncertain" ? "uncertain" : job.shots.every(s => s.status === "completed") ? "awaiting-assembly" : "processing";
+    job.status = job.shots.some(s => s.status === "failed") ? "failed" : current.status === "uncertain" ? "uncertain" : job.shots.every(s => s.status === "completed") ? "awaiting-assembly" : "processing";
     if (job.status === "awaiting-assembly") job.finishingStartedAt ||= stamp();
     try { await save(productionJobPath(email, id), job, record.etag); }
     catch (error) { if (!conflict(error)) throw error; }
     if (bindingRetirement) throw retiredError();
     return customerJob((await get(email, id)).value);
+  }
+  async function advanceUnsubmittedOriginal({ email, id, manifestHash, actor, authorizationReference, ticketLeaseToken, stillOwned }) {
+    const { value: job } = await get(email, id);
+    const shot = pendingPolicyOriginal(job);
+    if (!shot || !ticketLeaseToken || job.manifestHash !== manifestHash || hash(job.manifest) !== manifestHash
+      || job.ownerHash !== digest(email) || adapter.id !== 'fal' || adapter.model !== 'seedance'
+      || job.provider.recipe !== adapter.modelVersion || typeof adapter.classifyPolicyShot !== 'function') return 'ineligible';
+    if (job.lease?.expiresAt > now() || !await stillOwned()) return 'busy';
+    const active = job.shots.filter(row => ['queued','processing'].includes(row.status)).length
+      + (job.prerenderCutaway?.state === 'processing' ? 1 : 0);
+    if (active >= Math.min(4, adapter.maxConcurrentShots || 1)) return 'busy';
+    for (const failed of job.shots.filter(row => row.status === 'failed')) {
+      const identity = failed.providerJobId.slice(4);
+      const proof = await adapter.classifyPolicyShot({ email, productionId:id, manifestHash, manifest:job.manifest,
+        shot:job.manifest.shots.find(row => row.id === failed.id), idempotencyKey:failed.requestKey, providerJobId:failed.providerJobId });
+      if (proof?.failureType !== 'content_policy_violation' || proof.operationIdentity !== identity) return 'ineligible';
+    }
+    // A historical operation without a matching row is for reconciliation only.
+    // The provider's normal atomic claim still guards a concurrent first submission.
+    const identity = digest(`${job.provider.recipe}:seedance:${shot.requestKey}`);
+    if (await read(falRequestPath(identity))) return 'ineligible';
+    await advance({ email, id, actor, authorizationReference }, { shotId:shot.id, ticketLeaseToken, stillOwned });
+    return 'progress';
   }
   // The leased pre-render worker may collect an accepted operation after another
   // cut fails. This path has no submission method or spending authorization.
@@ -535,6 +567,31 @@ export function createFilmProductionService(dependencies = {}) {
     if (job.prerenderCutaway?.state !== 'completed' || job.shots.some(row => !['prepared', 'completed'].includes(row.status))) return;
     job.status = job.shots.every(row => row.status === 'completed') ? 'awaiting-assembly' : 'processing';
     if (job.status === 'awaiting-assembly') job.finishingStartedAt ||= stamp();
+  }
+  async function bindStudioInsert({ email, id, manifestHash, ticketLeaseToken, stillOwned }) {
+    const record = await get(email,id), job = clone(record.value), shot = remainingInsertShot(job);
+    if (!shot || job.manifestHash !== manifestHash || job.ownerHash !== digest(email) || job.media || job.partialCorrection
+      || job.provider?.id !== 'fal' || job.provider.model !== 'seedance' || job.provider.recipe !== adapter.modelVersion
+      || job.lease?.expiresAt > now() || !await stillOwned()) return 'ineligible';
+    async function ready() {
+      const worker = (await read('production/worker-health.json'))?.value, age = now() - Date.parse(worker?.checkedAt);
+      return heartbeatSupports(worker,job.provider.model,job.provider.recipe) && worker.studioInsertVersion === 1
+        && worker.stagingVersion === 1 && worker.pacedSpeechVersion === 1 && Number.isFinite(age) && age >= 0 && age <= 180_000;
+    }
+    if (!await ready()) return 'ineligible';
+    const plan = dependencies.planStudioInsert || (await import('./studio-insert.mjs')).planStudioInsert;
+    const binding = await plan({ email, id, job, shotId:shot.id, leaseToken:ticketLeaseToken }, { read, now });
+    if (!binding || !await ready() || !await stillOwned()) return 'ineligible';
+    job.studioInsert = binding.marker;
+    shot.studioInsert = binding.shotBinding;
+    shot.output = binding.output;
+    shot.status = 'completed';
+    shot.completedAt = shot.lastCheckedAt = job.lastCheckedAt = stamp();
+    delete shot.failureCode;
+    resumeAfterCutaway(job);
+    try { await save(productionJobPath(email,id), job, record.etag); }
+    catch (error) { if (!conflict(error)) throw error; return 'busy'; }
+    return 'progress';
   }
   async function advancePreRenderCutaway({ email, id, manifestHash, stillOwned, authorizeReplacement }) {
     const record = await get(email, id), job = clone(record.value);
@@ -676,7 +733,8 @@ export function createFilmProductionService(dependencies = {}) {
     return customerJob(job);
   }
   return {
-    prepare, prepareOperatorTest, quoteForPayment, quoteForProductionBudget, advance, collectSubmittedSiblings, advancePreRenderCutaway,
+    prepare, prepareOperatorTest, quoteForPayment, quoteForProductionBudget, advance, advanceUnsubmittedOriginal,
+    collectSubmittedSiblings, advancePreRenderCutaway, bindStudioInsert,
     acceptAssembly, scheduleStudioReviewEdit, recordFinishingFailure,
     status: async ({ email, id }) => customerJob((await get(email, id)).value),
     manifest: async ({ email, id }) => { const job = (await get(email, id)).value; return { id: job.id, manifestHash: job.manifestHash, manifest: clone(job.manifest) }; },
@@ -694,8 +752,8 @@ export const filmProduction = createFilmProductionService({
   adapter: falProductionAdapter,
   // Lazy import avoids a construction-time cycle with payment quotes. The
   // payment service verifies the saved account, plan, order and merchant grant.
-  authorize: async ({ email, id, manifestHash, authorizationReference }) =>
-    (await import("./film-prerender.mjs")).authorizeFilmProduction({ email, preparedId: id, manifestHash, orderId: authorizationReference },
+  authorize: async ({ email, id, manifestHash, authorizationReference, originalShotId, ticketLeaseToken }) =>
+    (await import("./film-prerender.mjs")).authorizeFilmProduction({ email, preparedId: id, manifestHash, orderId: authorizationReference, originalShotId, ticketLeaseToken },
       { paymentService: (await import("./payments.mjs")).payments }),
 });
 export const quoteForPayment = (...args) => filmProduction.quoteForPayment(...args);

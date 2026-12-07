@@ -9,6 +9,7 @@ import { SEEDANCE_RECIPE_VERSION } from '../api/_lib/fal-production.mjs';
 import { createProductionWorkerHandler } from '../api/production-worker.mjs';
 import { createFalFunding, FAL_FUNDING_PATH } from '../api/_lib/fal-funding.mjs';
 import { nativeSpeechReceipt } from './fixtures/paced-speech.mjs';
+import { falRequestPath } from '../api/_lib/fal-client.mjs';
 
 const email = 'customer@example.invalid', id = '12345678-1234-5678-9876-123456789012', otherId = '22345678-1234-5678-9876-123456789012';
 const actor = { email, role: 'customer', status: 'active', approvedAt: '2026-11-01T00:00:00Z', approvedBy: 'owner@example.invalid' };
@@ -366,6 +367,104 @@ async function interruptedFilm({ historical = false, rejection = true, replaceme
   return { h, plan, queue, run, saved, calls, original, ticketPath, jobPath };
 }
 
+async function remainingOriginalsFixture({ ambiguous, unconfirmed = false, revoke = false, planStudioInsert } = {}) {
+  const h = fixture(), submits = [], holds = [], checks = [];
+  let time = now, service;
+  const original = h.job, shots = Array.from({length:12}, (_,i) => ({id:'shot-' + String(i+1).padStart(3,'0'), targetDurationMs:5000}));
+  const manifest = { ...original.manifest, targetDurationSeconds:60, productionPlan:{provider:'seedance'}, shots };
+  const manifestHash = digest(JSON.stringify(manifest)), recipe = original.provider.recipe;
+  const rows = shots.map(shot => ({id:shot.id,status:'prepared',requestKey:digest(`${id}:${manifestHash}:${shot.id}`)}));
+  const key = row => digest(`${recipe}:seedance:${row.requestKey}`);
+  const output = i => ({url:'https://media.example.invalid/'+i+'.mp4',contentType:'video/mp4',sizeBytes:100,durationSeconds:5});
+  h.seed(h.jobPath(id), { ...original, manifest, manifestHash, shots:rows });
+  const adapter = { id:'fal',model:'seedance',modelVersion:recipe,available:true,environment:'production',maxConcurrentShots:4,
+    outputHosts:['media.example.invalid'], evidence:{apiVerified:true,qualityVerified:true,commercialTermsVerified:true,reconciliationVerified:true},
+    validateManifest:async()=>({ready:true,maximumCostCents:7200}),
+    quote:async()=>({manifestHash,currency:'USD',providerCostCents:7200,quoteReference:'established-price',expiresAt:new Date(time+60000).toISOString()}),
+    classifyPolicyShot:async({providerJobId})=>unconfirmed ? null : {failureType:'content_policy_violation',operationIdentity:providerJobId.slice(4)},
+    submitShot:async input=>{
+      assert.ok(await input.authorizeSpend()); assert.equal(input.budgetCents,7200);
+      assert.ok(!submits.includes(input.shot.id)); submits.push(input.shot.id);
+      return {status:'queued',providerJobId:'fal-'+digest(`${recipe}:seedance:${input.idempotencyKey}`)};
+    },
+    pollAcceptedShot:async({shot,providerJobId})=>({status:'completed',providerJobId,output:output(shot.id)}),
+    runApprovedCutaway:async()=>assert.fail('No further video replacements'),
+    pollShot:async()=>assert.fail('Only the bound GET collection is needed'), reconcileShot:async()=>assert.fail('No resubmissions')
+  };
+  const film=createFilmProductionService({readRecordImpl:h.read,writeRecordImpl:h.write,now:()=>time,adapter,planStudioInsert,
+    authorize:({email,id,manifestHash,authorizationReference,originalShotId,ticketLeaseToken})=>
+      service.authorize({email,preparedId:id,manifestHash,orderId:authorizationReference,originalShotId,ticketLeaseToken})});
+  service=createFilmPreRenderService({...h,film,now:()=>time,funding:{
+    reserve:async input=>{holds.push(structuredClone(input));return {recheck:async()=>true}},
+    verifyReservation:async input=>{checks.push(input);assert.deepEqual(input,holds[0]);return !revoke}
+  }});
+  await service.start(actor,{preparedId:id,productionConsent:true,acceptedPriceCents:10800});
+  const grant=(await h.read(preRenderPath(email,id))).value, path='production/queue/'+digest(email)+'/'+id+'.json';
+  for (let i=0;i<4;i++) {
+    const row=rows[i]; row.providerJobId='fal-'+key(row);
+    if (i===0 || i===3) { row.status='failed';row.failureCode='FAL_CONTENT_POLICY_VIOLATION'; }
+    else {row.status='completed';row.output=output(row.id);}
+  }
+  if (ambiguous==='unknown') rows[5].status='uncertain';
+  if (ambiguous==='operation') h.seed(falRequestPath(key(rows[4])),{state:'submitting',identity:key(rows[4])});
+  const saved={...original,status:'failed',manifest,manifestHash,shots:rows,
+    authorization:{environment:'production',manifestHash,budgetCents:7200,quoteReference:grant.quoteReference}};
+  h.seed(h.jobPath(id),saved);
+  h.seed(path,{...(await h.read(path)).value,state:'attention',lastResult:'PRERENDER_SHOT_FAILED'});
+  const queue=createProductionQueue({read:h.read,write:h.write,film,now:()=>time});
+  const run=()=>{time+=400000;return queue.runTicket(path,{assemble:async()=>assert.fail('Failed originals cannot reach assembly')})};
+  return {h,originalRows:structuredClone(rows),run,service,film,path,submits,holds,checks};
+}
+
+test('an old attention ticket submits eight remaining original cuts once under its unchanged studio grant',async()=>{
+  const f=await remainingOriginalsFixture();
+  const racers=await Promise.all([f.run(),f.run()]);assert.ok(racers.some(result=>result.state==='skipped'));
+  for(let i=0;i<20;i++) if((await f.run()).state==='skipped') break;
+  const saved=await f.film.getPrepared({email,id}), ticket=(await f.h.read(f.path)).value;
+  assert.deepEqual(f.submits,f.originalRows.slice(4).map(row=>row.id));
+  assert.deepEqual(saved.shots.slice(0,4),f.originalRows.slice(0,4));
+  assert.equal(saved.shots.filter(row=>row.status==='completed').length,10);
+  assert.equal(saved.status,'failed'); assert.equal(ticket.state,'attention'); assert.equal(f.holds.length,1);
+  assert.ok(f.checks.length>=16); assert.equal(ticket.originalRecoveryChecked,true);
+  assert.equal([...f.h.records.keys()].some(path=>path.startsWith('payments/')),false);
+});
+
+test('ambiguous existing operations, missing policy proof or absent original funding prevent new submissions',async()=>{
+  for(const options of [{ambiguous:'unknown'},{ambiguous:'operation'},{unconfirmed:true},{revoke:true}]) {
+    const f=await remainingOriginalsFixture(options);
+    for(let i=0;i<3;i++) if((await f.run()).state==='skipped') break;
+    assert.deepEqual(f.submits,[]);assert.equal(f.holds.length,1);
+    assert.deepEqual((await f.film.getPrepared({email,id})).shots,f.originalRows);
+  }
+});
+
+test('only a live insert-capable worker can bind the separately proven local asset and resume the original manifest',async()=>{
+  const plans=[];
+  const f=await remainingOriginalsFixture({planStudioInsert:async input=>{
+    plans.push(input);
+    const marker={originalShot:structuredClone(input.job.shots[3])};
+    return {marker,output:{kind:'studio-insert',assetId:'fictional-interior',sha256:digest('fixture asset'),sizeBytes:80,
+      contentType:'video/mp4',durationSeconds:5},shotBinding:digest(JSON.stringify(marker))};
+  }});
+  const job=await f.film.getPrepared({email,id}), original4=structuredClone(job.shots[3]);
+  job.prerenderCutaway={state:'completed',shotId:job.shots[0].id};
+  job.shots[0]={...job.shots[0],status:'completed',recovery:{originalShot:f.originalRows[0]},output:job.shots[1].output};
+  delete job.shots[0].failureCode;
+  f.h.seed(f.h.jobPath(id),job);
+  const input={email,id,manifestHash:job.manifestHash,ticketLeaseToken:'exact-queue-lease',stillOwned:async()=>true};
+  assert.equal(await f.film.bindStudioInsert(input),'ineligible'); assert.equal(plans.length,0);
+  const health=(await f.h.read('production/worker-health.json')).value;
+  f.h.seed('production/worker-health.json',{...health,pacedSpeechVersion:1,stagingVersion:1,studioInsertVersion:1});
+  assert.equal(await f.film.bindStudioInsert({...input,stillOwned:async()=>false}),'ineligible');
+  assert.equal(await f.film.bindStudioInsert(input),'progress');
+  const saved=await f.film.getPrepared({email,id});
+  assert.equal(saved.status,'processing'); assert.equal(saved.shots[3].status,'completed');
+  assert.equal(saved.shots[3].providerJobId,original4.providerJobId); assert.deepEqual(saved.studioInsert.originalShot,original4);
+  assert.equal(saved.shots[3].recovery,undefined); assert.deepEqual(saved.shots[0],job.shots[0]);
+  assert.equal(saved.manifestHash,job.manifestHash); assert.deepEqual(f.submits,[]); assert.deepEqual(f.checks,[]);
+  assert.equal(await f.film.bindStudioInsert(input),'ineligible'); assert.equal(plans.length,1);
+});
+
 test('new and previously stopped unpaid films collect accepted siblings and assemble exactly one confirmed alternative', async () => {
   for (const historical of [false, true]) {
     const f = await interruptedFilm({ historical });
@@ -468,11 +567,16 @@ test('worker web authorization requires the matching new queue lease and preserv
     adapter:{model:'seedance',modelVersion:SEEDANCE_RECIPE_VERSION,available:true},limiter:async()=>true,
     preRenderService:{authorize:async input=>{studioCalls++;assert.equal(input.orderId,orderId);return{allowed:true,manifestHash:job.manifestHash};}},
     paymentService:{authorizeProduction:async()=>{paymentCalls++;return{allowed:false};}}});
-  const invoke=async()=>{const res={setHeader(){},end(value){this.body=JSON.parse(value);}};
+  const invoke=async(extra={})=>{const res={setHeader(){},end(value){this.body=JSON.parse(value);}};
     await handler({method:'POST',headers:{authorization:`Bearer ${'a'.repeat(64)}`},body:{email,preparedId:id,manifestHash:job.manifestHash,orderId,
-      model:'seedance',recipe:SEEDANCE_RECIPE_VERSION,workerProtocol:2}},res);return res;};
+      model:'seedance',recipe:SEEDANCE_RECIPE_VERSION,workerProtocol:2,...extra}},res);return res;};
   assert.equal((await invoke()).body.allowed,true);assert.equal(studioCalls,1);assert.equal(paymentCalls,0);
+  assert.equal((await invoke({originalShotId:'shot-005'})).statusCode,400);
+  assert.equal((await invoke({originalShotId:'shot-005',ticketLeaseToken:'wrong-lease'})).statusCode,409);
   const ticket=(await h.read(ticketPath)).value;h.seed(ticketPath,{...ticket,lease:{...ticket.lease,expiresAt:now-1}});
   assert.equal((await invoke()).statusCode,409);assert.equal(studioCalls,1);
   h.seed(ticketPath,{...ticket,authorizationKind:undefined});assert.equal((await invoke()).body.allowed,false);assert.equal(paymentCalls,1);
+  assert.equal((await invoke({originalShotId:'shot-005',ticketLeaseToken:ticket.lease.token})).statusCode,409);
+  h.seed(ticketPath,ticket);
+  assert.equal((await invoke({originalShotId:'shot-005',ticketLeaseToken:ticket.lease.token})).body.allowed,true);
 });

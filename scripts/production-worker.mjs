@@ -24,6 +24,8 @@ import { readVisualReviewRecovery } from '../api/_lib/film-visual-review-recover
 import { applyFilmTextCorrections } from './apply-film-text-correction.mjs';
 import { applyStudioReviewEdit, studioEditFileHash } from './apply-studio-review-edit.mjs';
 import { bindStudioEditArtifact, verifyStudioEditArtifact } from '../api/_lib/studio-review-edit-artifact.mjs';
+import { validateStudioInsert } from '../api/_lib/studio-insert.mjs';
+import { readPackagedStudioInsert, verifyStudioInsertRow } from './studio-insert-clip.mjs';
 
 const MAX_BYTES = 250 * 1024 * 1024;
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
@@ -82,8 +84,8 @@ export async function downloadProductionAudio(output, allowedHosts, { fetchImpl 
   return downloadProductionMedia(validateProviderAudio(output, allowedHosts), fetchImpl);
 }
 
-function checkedSeedanceAudio(report) {
-  return report?.audioReview?.passed === true && report.audioReview.source === 'seedance-native'
+function checkedSeedanceAudio(report, hasInsert = false) {
+  return report?.audioReview?.passed === true && report.audioReview.source === (hasInsert ? 'seedance-and-studio' : 'seedance-native')
     && report.audioReview.verification === 'audio-decode-and-duration' && report.audioReview.transcriptVerified === false;
 }
 
@@ -112,7 +114,7 @@ export async function verifyPublishedFilm({ email, id, manifestHash, artifact, m
 export function createWorkerAssembly({ adapter = unavailableMagicLightAdapter, fetchImpl = fetch, putBlob = put,
   assemble = assembleFilm, reviewVisuals = createFilmVisualReviewer(), prepareClips,
   read = readRecord, recoveryFor = readVisualReviewRecovery, applyTextCorrections = applyFilmTextCorrections,
-  write = writeRecord, applyReviewEdit = applyStudioReviewEdit,
+  write = writeRecord, applyReviewEdit = applyStudioReviewEdit, checkInsert = validateStudioInsert,
   checkReviewEdit = async (input, deps) => (await import('../api/_lib/studio-review-edit.mjs')).verifyExactStudioReviewEdit(input, deps),
   ffmpeg = process.env.FFMPEG_PATH || "ffmpeg", ffprobe = process.env.FFPROBE_PATH, tempRoot = workerTempRoot } = {}) {
   return async ({ email, id, job, stillOwned, onReviewedMismatch }) => {
@@ -122,6 +124,17 @@ export function createWorkerAssembly({ adapter = unavailableMagicLightAdapter, f
       || job.shots.some(shot => shot.status !== "completed") || adapter.available !== true) throw finishingError("The film is not ready for assembly.", "ASSEMBLY_NOT_READY");
     if (prepareClips !== undefined) throw finishingError('This worker uses the provider soundtrack.', 'NATIVE_AUDIO_REQUIRED');
     const seedance = job.manifest.productionPlan?.provider === 'seedance';
+    const insertRows = job.shots.filter(row => row.output?.kind === 'studio-insert' || row.studioInsert !== undefined);
+    if (insertRows.length !== Number(Boolean(job.studioInsert)) || job.studioInsert &&
+      (!pacedSeedance(job.manifest) || !job.manifest.visualContinuity || insertRows[0].id !== job.studioInsert.shotId
+        || job.studioReviewEdit || job.visualReviewRecovery || job.assembledVisualReviewRecovery))
+      throw finishingError('The studio insert requires its original grant and review.', 'VISUAL_REVIEW_REQUIRED');
+    const checkStudioSource = async () => {
+      if (!await stillOwned()) throw finishingError('The worker claim expired.', 'WORKER_CLAIM_EXPIRED');
+      const marker = await checkInsert({email,id,job,shotId:job.studioInsert.shotId}, {read});
+      verifyStudioInsertRow(job, insertRows[0], marker);
+    };
+    if (job.studioInsert) await checkStudioSource();
     if (job.studioReviewEdit && (!seedance || !job.manifest.visualContinuity || job.assembledVisualReviewRecovery || job.visualReviewRecovery))
       throw finishingError('The approved studio edit requires ordinary visual review.', 'VISUAL_REVIEW_REQUIRED');
     const root = resolve(tempRoot);
@@ -135,12 +148,13 @@ export function createWorkerAssembly({ adapter = unavailableMagicLightAdapter, f
         if (!await stillOwned()) throw finishingError("The worker claim expired.", "WORKER_CLAIM_EXPIRED");
         if (seedance && shot.output?.audio !== undefined)
           throw finishingError('Seedance scenes require embedded provider audio.', 'NATIVE_AUDIO_REQUIRED');
-        const bytes = await downloadProductionClip(shot.output, adapter.outputHosts, { fetchImpl });
+        const local = job.studioInsert?.shotId === shot.id;
+        const bytes = local ? await readPackagedStudioInsert() : await downloadProductionClip(shot.output, adapter.outputHosts, { fetchImpl });
         if (shot.output.sha256 && sha256(bytes) !== shot.output.sha256)
           throw finishingError('The preserved scene checksum changed.', 'STORED_CHECKSUM_MISMATCH');
         const path = join(work, `clip-${index}.${shot.output.contentType === "video/mp4" ? "mp4" : "webm"}`);
         await writeFile(path, bytes, { flag: "wx" });
-        const clip = { shotId: shot.id, path };
+        const clip = { shotId: shot.id, path, ...(local ? {studioInsert: shot.studioInsert} : {}) };
         if (shot.output.audio !== undefined) {
           if (!await stillOwned()) throw finishingError("The worker claim expired.", "WORKER_CLAIM_EXPIRED");
           const audio = validateProviderAudio(shot.output.audio, adapter.outputHosts);
@@ -177,6 +191,12 @@ export function createWorkerAssembly({ adapter = unavailableMagicLightAdapter, f
         workingClips = edited.clips;
       }
       async function confirmStudioBytes() {
+        if (job.studioInsert) {
+          await checkStudioSource();
+          const clip = workingClips.find(clip => clip.shotId === job.studioInsert.shotId);
+          if (clip?.studioInsert !== insertRows[0].studioInsert || await studioEditFileHash(clip.path) !== job.studioInsert.sha256)
+            throw finishingError('The reviewed studio insert changed.', 'STORED_CHECKSUM_MISMATCH');
+        }
         if (!studioEditArtifact) return;
         const i = job.shots.findIndex(s => s.id === studioEditArtifact.shotId);
         if (i < 0 || workingClips[i]?.shotId !== job.shots[i].id || !await stillOwned()
@@ -197,7 +217,7 @@ export function createWorkerAssembly({ adapter = unavailableMagicLightAdapter, f
         if (size > MAX_BYTES || report.sizeBytes !== size || report.sha256 !== await studioEditFileHash(outputPath)
           || report.manifestHash !== job.manifestHash || !Number.isFinite(report.durationSeconds)
           || Math.abs(report.durationSeconds - job.manifest.targetDurationSeconds) > 1
-          || seedance && !checkedSeedanceAudio(report)
+          || seedance && !checkedSeedanceAudio(report, Boolean(job.studioInsert))
           || report.hasAudio !== true || report.playable !== true || report.technicalSample !== false)
           throw finishingError('Assembly verification failed.', 'ASSEMBLY_REPORT_INVALID');
         if (pacedSeedance(job.manifest)) {
@@ -221,7 +241,7 @@ export function createWorkerAssembly({ adapter = unavailableMagicLightAdapter, f
             sizeBytes: report.sizeBytes, durationSeconds: report.durationSeconds } } : {}) });
         try { visualReview = await reviewCurrent(); }
         catch (error) {
-          if (!seedance || studioEditArtifact || assembledReview || workingClips !== clips || !error?.reviewProof || typeof onReviewedMismatch !== 'function') throw error;
+          if (!seedance || studioEditArtifact || job.studioInsert || assembledReview || workingClips !== clips || !error?.reviewProof || typeof onReviewedMismatch !== 'function') throw error;
           const updated = await onReviewedMismatch(error.reviewProof);
           if (!updated) throw error;
           // Only an editorial authorization may change here. Retain the
@@ -295,7 +315,9 @@ export function createProductionWorker({ adapter = falProductionAdapter, payment
   film = createFilmProductionService({ ...dependencies, adapter,
     readRecordImpl: read,
     writeRecordImpl: write,
-    authorize: ({ email, id, manifestHash, authorizationReference }) => authorizer.authorizeProduction({ email, preparedId: id, manifestHash, orderId: authorizationReference }),
+    authorize: ({ email, id, manifestHash, authorizationReference, originalShotId, ticketLeaseToken }) =>
+      authorizer.authorizeProduction({ email, preparedId: id, manifestHash, orderId: authorizationReference,
+        ...(originalShotId ? { originalShotId, ticketLeaseToken } : {}) }),
     verifyAssembledMedia: value => verifyPublishedFilm(value, dependencies) });
   const queue = createProductionQueue({ ...dependencies, read, write, film, paymentService: authorizer,
     authorizeCutaway: dependencies.authorizeCutaway || baseAuthorizer.authorizeCutaway });
@@ -309,9 +331,10 @@ async function main() {
     throw new Error("Usage: node scripts/production-worker.mjs --check | --once");
   const worker = createProductionWorker();
   const readiness = worker.readiness();
+  await readPackagedStudioInsert();
   if (args[0] === "--check") {
     process.stdout.write(`${JSON.stringify({ available: readiness.available, provider: readiness.adapter, model: falProductionAdapter.model,
-      recipe: falProductionAdapter.modelVersion, workerProtocol: 2, preRenderAuthorizationVersion: 1, studioReviewEditVersion: 1, pacedSpeechVersion: 1, stagingVersion: 1,
+      recipe: falProductionAdapter.modelVersion, workerProtocol: 2, preRenderAuthorizationVersion: 1, studioReviewEditVersion: 1, studioInsertVersion: 1, pacedSpeechVersion: 1, stagingVersion: 1,
       storageConfigured: Boolean(process.env.BLOB_READ_WRITE_TOKEN), gaps: readiness.gaps })}\n`);
     return;
   }
@@ -322,7 +345,7 @@ async function main() {
     const old=await readRecord(healthPath);
     await writeRecord(healthPath, {
       version: 1, ready: true, workerProtocol: 2, preRenderAuthorizationVersion: 1, partialCorrectionVersion: 1, partialCorrectionRetryVersion: 1, narrationSuccessorVersion: 1, sceneContextSuccessorVersion: 1, model: falProductionAdapter.model, recipe: falProductionAdapter.modelVersion,
-      referencePhotoVersion: 1, deliveryChecksVersion: 1, visualChecksVersion: 1, studioReviewEditVersion: 1, pacedSpeechVersion: 1, stagingVersion: 1, checkedAt: new Date().toISOString(),
+      referencePhotoVersion: 1, deliveryChecksVersion: 1, visualChecksVersion: 1, studioReviewEditVersion: 1, studioInsertVersion: 1, pacedSpeechVersion: 1, stagingVersion: 1, checkedAt: new Date().toISOString(),
     }, old?.etag);
   };
   await heartbeat();

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { intendedSpeechText, repairCardinalSpan } from '../../shared/film-speech-words.mjs';
 import { verifiedDialoguePerformance } from './dialogue-performance.mjs';
+import { STUDIO_INSERT_ASSET } from './studio-insert-asset.mjs';
 
 const jsonHash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export const speechWordHash = word => createHash('sha256').update(word).digest('hex');
@@ -63,9 +64,17 @@ export function verifiedPacedSpeechReceipt(report, manifest) {
     || !review || !isHash(report.sha256) || report.manifestHash !== jsonHash(manifest) || review.version !== 1 || review.passed !== true
     || review.verification !== pacedSpeechMethod || review.transcriptVerified !== true || review.recognizer !== 'faster-whisper'
     || review.manifestHash !== report.manifestHash || review.artifactSha256 !== report.sha256
-    || !isHash(review.originalArtifactSha256) || !['seedance-native', 'local-authored'].includes(review.source)
+    || !isHash(review.originalArtifactSha256) || !['seedance-native', 'seedance-and-studio', 'local-authored'].includes(review.source)
     || review.providerGenerationCalls !== 0 || !Array.isArray(review.cuts) || review.cuts.length !== manifest.shots.length) return false;
-  if (review.source === 'seedance-native' ? review.repair !== null || review.originalArtifactSha256 !== report.sha256
+  const inserted = report.visualReview?.shots?.filter(shot => shot.studioInsert?.role === 'current') || [];
+  if (inserted.length || review.source === 'seedance-and-studio') {
+    const proof = inserted[0], shot = manifest.shots.find(shot => shot.id === proof?.shotId);
+    if (inserted.length !== 1 || !shot || proof.passed !== true || proof.studioInsert.shotId !== shot.id
+      || proof.studioInsert.assetId !== STUDIO_INSERT_ASSET.id || proof.studioInsert.sha256 !== STUDIO_INSERT_ASSET.sha256
+      || !isHash(proof.studioInsert.grantHash) || shot.dialogue !== '' || shot.narration !== ''
+      || shot.targetDurationMs !== STUDIO_INSERT_ASSET.durationMs || review.source === 'seedance-native') return false;
+  }
+  if (review.source !== 'local-authored' ? review.repair !== null || review.originalArtifactSha256 !== report.sha256
     : !review.repair || review.repair.attempts !== 1 || !isHash(review.repair.provenanceSha256)
       || !isHash(review.repair.voiceAssignmentsSha256) || !isHash(review.repair.videoStreamSha256)
       || review.originalArtifactSha256 === report.sha256) return false;
