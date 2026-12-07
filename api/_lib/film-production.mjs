@@ -42,7 +42,7 @@ function textField(value, label, max = 20_000) {
   return value;
 }
 function select(value, fields) { return Object.fromEntries(fields.map(field => [field, value?.[field]])); }
-function conflict(error) { return /precondition|already exists|etag|if.?match/i.test(`${error?.name} ${error?.message}`); }
+function conflict(error) { return error?.status === 412 || /precondition|already exists|etag|if.?match/i.test(`${error?.name} ${error?.message}`); }
 export const productionJobPath = (email, id) => `production/jobs/${digest(owner(email))}/${reference(id)}.json`;
 
 function savedText(value, label) {
@@ -599,6 +599,27 @@ export function createFilmProductionService(dependencies = {}) {
     catch (error) { if (!conflict(error)) throw error; return 'busy'; }
     return marker.state;
   }
+  async function scheduleStudioReviewEdit({ email, id, manifestHash, proof, stillOwned, listBlobs }) {
+    const record = await get(email, id), job = clone(record.value);
+    if (job.status !== 'awaiting-assembly' || job.media || job.studioReviewEdit || job.manifestHash !== manifestHash
+      || job.id !== id || job.mode !== 'customer' || hash(job.manifest) !== manifestHash || !await stillOwned()) return null;
+    const { findStudioReviewEditProof, planStudioReviewEdit } = await import('./studio-review-edit.mjs');
+    const source = proof ?? await findStudioReviewEditProof({ email, id, job }, { read, listBlobs });
+    if (!source) return null;
+    const edit = await planStudioReviewEdit({ email, id, job, proof: source }, { read });
+    if (!edit || !await stillOwned()) return null;
+    job.studioReviewEdit = edit;
+    delete job.finishingFailure;
+    job.timingDisrupted = true;
+    job.lastCheckedAt = stamp();
+    // Editing and inference may start only after the approved correction can
+    // be read back from the owner's job with the same live worker claim.
+    try { await save(productionJobPath(email, id), job, record.etag); }
+    catch (error) { if (!conflict(error)) throw error; }
+    const current = (await get(email, id)).value;
+    return current.status === 'awaiting-assembly' && hash(current.studioReviewEdit ?? null) === hash(edit)
+      && !current.finishingFailure && await stillOwned() ? clone(current) : null;
+  }
   async function recordFinishingFailure({ email, id, manifestHash, failure, needsAttention, stillOwned }) {
     const diagnostic = sanitizeFinishingFailure(failure);
     if (!diagnostic || typeof needsAttention !== "boolean" || typeof stillOwned !== "function") return false;
@@ -639,6 +660,11 @@ export function createFilmProductionService(dependencies = {}) {
     if(verified.speechReview?.passed===true)job.speechReview=verified.speechReview;
     if(verified.audioReview?.passed===true)job.audioReview=verified.audioReview;
     if(verified.visualReview?.passed===true)job.visualReview=verified.visualReview;
+    if (job.studioReviewEdit) {
+      const { verifyStudioEditArtifact } = await import('./studio-review-edit-artifact.mjs');
+      job.studioEditArtifact = await verifyStudioEditArtifact({ email, id, job, studioEditArtifact: verified.studioEditArtifact }, { read });
+      if (!await stillOwned()) throw new FilmProductionError("The assembly claim expired.", 409, "ASSEMBLY_CLAIM_EXPIRED");
+    }
     delete job.finishingFailure;
     job.status = "completed";
     job.completedAt = stamp();
@@ -647,7 +673,8 @@ export function createFilmProductionService(dependencies = {}) {
     return customerJob(job);
   }
   return {
-    prepare, prepareOperatorTest, quoteForPayment, quoteForProductionBudget, advance, collectSubmittedSiblings, advancePreRenderCutaway, acceptAssembly, recordFinishingFailure,
+    prepare, prepareOperatorTest, quoteForPayment, quoteForProductionBudget, advance, collectSubmittedSiblings, advancePreRenderCutaway,
+    acceptAssembly, scheduleStudioReviewEdit, recordFinishingFailure,
     status: async ({ email, id }) => customerJob((await get(email, id)).value),
     manifest: async ({ email, id }) => { const job = (await get(email, id)).value; return { id: job.id, manifestHash: job.manifestHash, manifest: clone(job.manifest) }; },
     getPrepared: async ({ email, id }) => clone((await get(email, id)).value),

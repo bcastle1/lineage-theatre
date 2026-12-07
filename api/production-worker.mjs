@@ -7,7 +7,7 @@ import { productionQueuePath } from './_lib/production-queue.mjs';
 import { falReviewedDelivery } from './_lib/fal-reviewed-delivery.mjs';
 import { productionAuthorizationDiagnostic } from './_lib/production-authorization-diagnostics.mjs';
 import { productionJobPath } from './_lib/film-production.mjs';
-import { createFilmVisualReviewService, visualReviewBinding, visualReceiptPath } from './_lib/film-visual-review.mjs';
+import { createFilmVisualReviewService, visualReviewBinding, visualReceiptPath, studioReviewRole, validStudioEditArtifact } from './_lib/film-visual-review.mjs';
 import { createStartFrameReviewService } from './_lib/film-start-frame-review.mjs';
 import { accessStatusForUser, isOwner } from './_lib/access.mjs';
 import { requireFinishedFilmPayment } from './_lib/production-media.mjs';
@@ -281,11 +281,13 @@ export function createProductionWorkerHandler({ env = process.env, paymentServic
         const startFrame = body.action === 'review-start-frame';
         const protocol = body.workerProtocol === 2;
         const assembled = Object.hasOwn(body, 'assembledArtifact');
+        const edited = Object.hasOwn(body, 'studioEditArtifact');
         const keys = Object.keys(body).filter(key => key !== 'workerProtocol').sort().join(',');
         if ('workerProtocol' in body && !protocol) return json(res, 400, { code: 'WORKER_REQUEST_INVALID' });
         if (keys !== (startFrame
           ? 'action,email,manifestHash,preparedId,referenceIdentity,shotId'
-          : assembled ? 'action,assembledArtifact,email,frames,manifestHash,preparedId,shotId' : 'action,email,frames,manifestHash,preparedId,shotId')
+          : assembled ? 'action,assembledArtifact,email,frames,manifestHash,preparedId,shotId'
+            : edited ? 'action,email,frames,manifestHash,preparedId,shotId,studioEditArtifact' : 'action,email,frames,manifestHash,preparedId,shotId')
           || typeof body.email !== 'string' || body.email !== body.email.toLowerCase().trim() || body.email.length > 254
           || !/^[^\s@/\\]+@[^\s@/\\]+\.[^\s@/\\]+$/.test(body.email)
           || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(body.preparedId || '')
@@ -301,6 +303,9 @@ export function createProductionWorkerHandler({ env = process.env, paymentServic
           || !Number.isFinite(body.assembledArtifact.durationSeconds) || body.assembledArtifact.durationSeconds <= 0
           || body.assembledArtifact.durationSeconds > 600)) return json(res, 400, { code: 'WORKER_REQUEST_INVALID' });
         const path = productionJobPath(body.email, body.preparedId), job = (await read(path))?.value;
+        if (!startFrame && (edited !== Boolean(studioReviewRole(job, body.shotId)) || edited
+          && (!protocol || assembled || !validStudioEditArtifact(body.studioEditArtifact, job?.studioReviewEdit))))
+          return json(res, 400, { code: 'WORKER_REQUEST_INVALID' });
         const assembledTarget = job?.assembledVisualReviewRecovery?.policy === 'assembled-ending-review-v6'
           && job.assembledVisualReviewRecovery.shotId === body.shotId;
         if (!startFrame && assembled !== assembledTarget) return json(res, 400, { code: 'WORKER_REQUEST_INVALID' });
@@ -309,7 +314,7 @@ export function createProductionWorkerHandler({ env = process.env, paymentServic
             || job?.visualEvidenceRecovery?.policy === 'expanded-visual-evidence-v3'
               && job.visualEvidenceRecovery.shotId === body.shotId)))
           return json(res, 400, { code: 'WORKER_REQUEST_INVALID' });
-        let paymentPermission = null, pinnedLease = null, pinnedGrant = null, pinnedReviewClaim = null;
+        let paymentPermission = null, pinnedLease = null, pinnedGrant = null, pinnedReviewClaim = null, preRenderReview = false;
         const authorize = async () => {
           const current = (await read(path))?.value, actor = (await read(userPath(body.email)))?.value;
           if (!current || current.id !== body.preparedId || current.ownerHash !== digest(body.email) || current.manifestHash !== body.manifestHash
@@ -320,6 +325,7 @@ export function createProductionWorkerHandler({ env = process.env, paymentServic
               || protocol && !startFrame && current.provider.model === 'seedance' && current.provider.recipe === SEEDANCE_RECIPE_VERSION
               && current.manifest.productionPlan?.provider === 'seedance' && current.manifest.productionPlan.version === 1)
             || digest(JSON.stringify(current.shots)) !== digest(JSON.stringify(job?.shots))
+            || digest(JSON.stringify(current.studioReviewEdit || null)) !== digest(JSON.stringify(job.studioReviewEdit || null))
             || digest(JSON.stringify(current.provider)) !== digest(JSON.stringify(job.provider)) || current.mode !== job.mode
             || digest(JSON.stringify(current.authorization || null)) !== digest(JSON.stringify(job.authorization || null))
             || accessStatusForUser(actor) !== 'approved' || actor.email !== body.email || actor.mustChangePassword) return false;
@@ -328,6 +334,7 @@ export function createProductionWorkerHandler({ env = process.env, paymentServic
             || !(current.lease?.expiresAt > now()) || typeof current.lease.token !== 'string' || !current.lease.token)) return false;
           const preRenderTicket = current.mode === 'customer' ? (await read(productionQueuePath(body.email, body.preparedId)))?.value : null;
           const preRendering = preRenderTicket?.authorizationKind === PRERENDER_FLOW;
+          if (job.studioReviewEdit && !preRendering) return false;
           if (preRendering) {
             try {
               const grant = await readPreRenderGrant({ email: body.email, id: body.preparedId, job: current, read });
@@ -419,6 +426,7 @@ export function createProductionWorkerHandler({ env = process.env, paymentServic
             }
             if (!usable) return false;
           }
+          preRenderReview = preRendering;
           return true;
         };
         if (!await authorize()) return json(res, 409, { code: 'VISUAL_REVIEW_AUTH_REQUIRED' });
@@ -434,6 +442,7 @@ export function createProductionWorkerHandler({ env = process.env, paymentServic
         return json(res, 200, await review(startFrame
           ? { email: body.email, productionId: body.preparedId, manifestHash: body.manifestHash, shotId: body.shotId, referenceIdentity: body.referenceIdentity }
           : { email: body.email, id: body.preparedId, job, shotId: body.shotId, frames: body.frames,
+            ...(preRenderReview ? { preRenderReview: true } : {}), ...(edited ? { studioEditArtifact: body.studioEditArtifact } : {}),
             ...(assembled ? { assembledArtifact: body.assembledArtifact } : {}) }));
       }
       if (body?.action === 'authorize-failed-shot-recovery')

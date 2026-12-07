@@ -1,17 +1,18 @@
 import { spawn } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { visualSampleTimes, visualReviewSampleTimes, boundedVisualJson } from '../api/_lib/film-visual-review.mjs';
+import { visualSampleTimes, visualReviewSampleTimes, boundedVisualJson, validStudioEditArtifact, studioReviewRole, visualReceiptPath } from '../api/_lib/film-visual-review.mjs';
+import { digest } from '../api/_lib/auth.mjs';
 import { markFinishingFailure } from '../api/_lib/film-finishing-diagnostics.mjs';
 
 const failed = reason => markFinishingFailure(Object.assign(new Error('Visual continuity needs review before delivery.'), { code: reason }), 'visual-review', reason);
-export async function extractVisualFrame({ path, atMs, maxAtMs = 30_000, ffmpeg = process.env.FFMPEG_PATH || 'ffmpeg', spawnImpl = spawn }) {
+export async function extractVisualFrame({ path, atMs, maxAtMs = 30_000, ffmpeg = process.env.FFMPEG_PATH || 'ffmpeg', spawnImpl = spawn, signal }) {
   if (typeof path !== 'string' || !path || !Number.isSafeInteger(atMs) || atMs < 0
     || !Number.isSafeInteger(maxAtMs) || maxAtMs < 1 || maxAtMs > 600_000 || atMs > maxAtMs) throw failed('VISUAL_REVIEW_REQUIRED');
   return new Promise((resolve, reject) => {
     const child = spawnImpl(ffmpeg, ['-v', 'error', '-nostdin', '-ss', (atMs / 1000).toFixed(3),
       '-protocol_whitelist', 'file,pipe', '-i', path, '-frames:v', '1', '-vf', 'scale=768:768:force_original_aspect_ratio=decrease',
-      '-q:v', '3', '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1'], { windowsHide: true, shell: false, stdio: ['ignore', 'pipe', 'ignore'] });
+      '-q:v', '3', '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1'], { windowsHide: true, shell: false, stdio: ['ignore', 'pipe', 'ignore'], ...(signal ? { signal } : {}) });
     const chunks = []; let size = 0, over = false;
     const timer = setTimeout(() => { child.kill(); reject(failed('VISUAL_REVIEW_UNAVAILABLE')); }, 30_000);
     child.stdout.on('data', bytes => { size += bytes.length; if (size > 250_000) { over = true; child.kill(); } else chunks.push(bytes); });
@@ -36,9 +37,11 @@ export function createRemoteVisualReview({ env = process.env, fetchImpl = fetch 
   };
 }
 export function createFilmVisualReviewer({ extract = extractVisualFrame, review = createRemoteVisualReview() } = {}) {
-  return async ({ email, id, job, clips, ffmpeg, stillOwned, work, assembled }) => {
+  return async ({ email, id, job, clips, ffmpeg, stillOwned, work, assembled, studioEditArtifact }) => {
     if (!job.manifest.visualContinuity) return null;
     const assembledRecovery = job.assembledVisualReviewRecovery;
+    if (Boolean(job.studioReviewEdit) !== Boolean(studioEditArtifact)
+      || studioEditArtifact && !validStudioEditArtifact(studioEditArtifact, job.studioReviewEdit)) throw failed('VISUAL_REVIEW_REQUIRED');
     if (assembledRecovery && (assembledRecovery.policy !== 'assembled-ending-review-v6'
       || !assembled || typeof assembled.path !== 'string' || !assembled.path
       || !/^[a-f0-9]{64}$/.test(assembled.sha256 || '') || !Number.isSafeInteger(assembled.sizeBytes)
@@ -46,17 +49,25 @@ export function createFilmVisualReviewer({ extract = extractVisualFrame, review 
       || !Number.isFinite(assembled.durationSeconds) || assembled.durationSeconds <= 0 || assembled.durationSeconds > 600
       || Math.abs(assembled.durationSeconds - job.manifest.targetDurationSeconds) > 1)) throw failed('VISUAL_REVIEW_REQUIRED');
     const proofs = [], previousFrames = new Map();
-    for (const [index, shot] of job.manifest.shots.entries()) {
-      if (!await stillOwned()) throw failed('WORKER_CLAIM_EXPIRED');
+    const extractCurrent = async (index, shot, signal) => {
       const clip = clips[index]; if (clip?.shotId !== shot.id) throw failed('VISUAL_REVIEW_REQUIRED');
       const assembledTarget = assembledRecovery?.shotId === shot.id;
-      const previous = job.manifest.shots[index - 1];
       const frames = [];
       for (const localAtMs of visualReviewSampleTimes(job, shot)) {
+        signal?.throwIfAborted();
         const atMs = assembledTarget ? shot.startMs + localAtMs : localAtMs;
         frames.push({ shotId: shot.id, atMs, dataUrl: await extract({ path: assembledTarget ? assembled.path : clip.path,
-          atMs, ffmpeg, ...(assembledTarget ? { maxAtMs: Math.ceil(assembled.durationSeconds * 1000) } : {}) }) });
+          atMs, ffmpeg, ...(signal ? { signal } : {}), ...(assembledTarget ? { maxAtMs: Math.ceil(assembled.durationSeconds * 1000) } : {}) }) });
       }
+      return frames;
+    };
+    let nextFrames;
+    for (const [index, shot] of job.manifest.shots.entries()) {
+      if (!await stillOwned()) throw failed('WORKER_CLAIM_EXPIRED');
+      if (nextFrames?.status === 'rejected') throw nextFrames.reason;
+      const frames = nextFrames ? nextFrames.value : await extractCurrent(index, shot);
+      const assembledTarget = assembledRecovery?.shotId === shot.id;
+      const previous = job.manifest.shots[index - 1], role = studioReviewRole(job, shot.id);
       previousFrames.set(shot.id, frames.find(frame => frame.atMs === visualSampleTimes(shot)[2]));
       if (previous && previous.sceneIndex === shot.sceneIndex) {
         if (assembledTarget) {
@@ -66,17 +77,38 @@ export function createFilmVisualReviewer({ extract = extractVisualFrame, review 
         } else frames.push(previousFrames.get(previous.id));
       }
       if (!await stillOwned()) throw failed('WORKER_CLAIM_EXPIRED');
-      const proof = await review({ email, preparedId: id, manifestHash: job.manifestHash, shotId: shot.id, frames,
+      const reviewCurrent = review({ email, preparedId: id, manifestHash: job.manifestHash, shotId: shot.id, frames,
+        ...(role ? { studioEditArtifact } : {}),
         ...(assembledTarget ? { assembledArtifact: { sha256: assembled.sha256, sizeBytes: assembled.sizeBytes,
           durationSeconds: assembled.durationSeconds } } : {}) });
+      // Keep one local decoder and one remote review in flight. Starting the next model
+      // review still requires a passing current cut and a fresh ownership check.
+      const next = job.manifest.productionPlan?.provider === 'seedance' && job.manifest.shots[index + 1];
+      const prefetch = new AbortController();
+      const checked = Promise.resolve(reviewCurrent).then(proof => { if (proof?.passed !== true) prefetch.abort(); return proof; },
+        error => { prefetch.abort(); throw error; });
+      const [reviewed, decoded] = await Promise.allSettled([checked, next ? extractCurrent(index + 1, next, prefetch.signal) : null]);
+      nextFrames = next ? decoded : null;
+      if (reviewed.status === 'rejected') throw reviewed.reason;
+      const proof = reviewed.value;
       if (!await stillOwned()) throw failed('WORKER_CLAIM_EXPIRED');
       if (proof?.version !== 1 || proof.manifestHash !== job.manifestHash || proof.shotId !== shot.id
         || !/^[a-f0-9]{64}$/.test(proof.bindingHash || '') || typeof proof.receiptPath !== 'string') throw failed('VISUAL_REVIEW_REQUIRED');
       if (assembledTarget && (proof.reviewVersion !== 6 || proof.assembledArtifact?.sha256 !== assembled.sha256
         || proof.assembledArtifact?.sizeBytes !== assembled.sizeBytes
         || proof.assembledArtifact?.durationSeconds !== assembled.durationSeconds)) throw failed('VISUAL_REVIEW_REQUIRED');
-      if (proof.passed !== true) throw failed(proof.failureReason === 'VISUAL_EVIDENCE_INSUFFICIENT'
-        ? 'VISUAL_EVIDENCE_INSUFFICIENT' : 'VISUAL_CONTINUITY_MISMATCH');
+      if (role && (proof.reviewVersion !== 7 || !validStudioEditArtifact(proof.studioEditArtifact, job.studioReviewEdit)
+        || proof.studioEditArtifact.sha256 !== studioEditArtifact.sha256 || proof.studioEditArtifact.sourceSha256 !== studioEditArtifact.sourceSha256)
+        || !role && (proof.studioEditArtifact || proof.reviewVersion === 7)) throw failed('VISUAL_REVIEW_REQUIRED');
+      if (proof.passed !== true) {
+        const error = failed(proof.failureReason === 'VISUAL_EVIDENCE_INSUFFICIENT'
+          ? 'VISUAL_EVIDENCE_INSUFFICIENT' : 'VISUAL_CONTINUITY_MISMATCH');
+        if (proof.passed === false && proof.receiptPath === visualReceiptPath(digest(email), id, proof.bindingHash)) {
+          error.reviewProof = { version: 1, passed: false, manifestHash: job.manifestHash, shotId: shot.id,
+            bindingHash: proof.bindingHash, receiptPath: proof.receiptPath, ...(proof.reviewVersion ? { reviewVersion: proof.reviewVersion } : {}) };
+        }
+        throw error;
+      }
       proofs.push(proof);
     }
     const result = { version: 1, manifestHash: job.manifestHash, passed: true,

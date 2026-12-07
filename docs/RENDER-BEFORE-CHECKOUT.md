@@ -20,6 +20,12 @@ For a confirmed Seedance content-policy rejection, the worker can start a replac
 
 The studio records an account-specific fingerprint of the rejected provider input. A later matching submission skips that input. The replacement uses a separate request and includes no material from the rejected shot. An ambiguous submission is reconciled against its existing receipt. A second rejection, inadequate funding or failed delivery checks holds the film for studio review.
 
+## Automatic studio review
+
+The worker starts visual review once the clips are ready. If a wardrobe change breaks continuity and a single composition can still satisfy the screenplay, the reviewer can select a frame during that same check. The worker gives the frame gentle camera movement, preserves the source audio and running time, and reviews the edited footage against the original direction. It keeps the clips already downloaded for this pass. An eligible older hold can resume from its saved review receipt.
+
+This local correction consumes no additional video generation. The studio pays for visual review. The customer's price stays fixed. An inconclusive review, an unsuitable edit or a second failed check keeps the verified progress visible for studio attention. Purchase opens after the actual film passes its delivery checks.
+
 ## Existing orders
 
 Existing saved orders retain their original pay-then-render workflow, including unattempted invoice recovery, awaiting-payment invoices, captured orders, and production already in progress. No stored order is rewritten to the new contract. Pre-render creation rejects a plan with an existing payment order. The new-order invoice guard is enforced on the server even for an old client or a direct API caller.

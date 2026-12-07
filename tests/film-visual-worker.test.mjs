@@ -207,6 +207,41 @@ test('lost worker ownership before extraction or after model review prevents a p
   assert.equal(requests, 1);
 });
 
+test('the reviewer samples the edited clip and same-scene boundary and returns only a canonical failed receipt to the queue', async () => {
+  const f = await fixture();
+  f.job.manifest.productionPlan = { provider:'seedance' };
+  f.job.manifestHash = digest(JSON.stringify(f.job.manifest));
+  const policy = 'studio-continuity-still-v1', shotId = f.job.manifest.shots[0].id;
+  f.job.studioReviewEdit = {policy, shotId};
+  const studioEditArtifact = {policy,shotId,sha256:digest('edited'),sourceSha256:digest('original')};
+  const input = {...f.input, studioEditArtifact};
+  let calls = 0, activeDecoders = 0, firstPending = false, releaseFirst;
+  const first = new Promise(resolve => { releaseFirst = resolve; });
+  const reviewer = createFilmVisualReviewer({extract: async ({path}) => {
+    assert.equal(++activeDecoders, 1);
+    await Promise.resolve();
+    if (path === f.clips[1].path && firstPending) releaseFirst();
+    activeDecoders--; return f.image;
+  }, review: async body => {
+    const n = calls++;
+    if (n === 0) { firstPending = true; await first; firstPending = false; }
+    assert.deepEqual(body.studioEditArtifact, n < 2 ? studioEditArtifact : undefined);
+    if (n === 1) assert.deepEqual(body.frames.at(-1), {shotId, atMs:8500, dataUrl:f.image});
+    const proof = f.proof(body.shotId);
+    return n < 2 ? {...proof,reviewVersion:7,studioEditArtifact} : {...proof,passed:false,failureReason:'VISUAL_CONTINUITY_MISMATCH'};
+  } });
+  await assert.rejects(reviewer(input), error => {
+    const expected = f.proof(f.job.manifest.shots[2].id);
+    assert.deepEqual(error.reviewProof, { version:1, passed:false, manifestHash:f.job.manifestHash, shotId:expected.shotId,
+      bindingHash:expected.bindingHash,receiptPath:expected.receiptPath });
+    return true;
+  });
+  assert.equal(calls,3);
+  const noProof = createFilmVisualReviewer({extract:async () => f.image, review:async ({shotId}) => ({...f.proof(shotId),passed:false,
+    reviewVersion:7,studioEditArtifact,receiptPath:'production/another-job/private.json'})});
+  await assert.rejects(noProof(input), error => error.reviewProof === undefined);
+});
+
 test('ownership lost during extraction is rechecked before requesting paid visual inference', async () => {
   const f = await fixture(); let owned = true, requests = 0;
   const reviewer = createFilmVisualReviewer({ extract: async () => { owned = false; return f.image; },

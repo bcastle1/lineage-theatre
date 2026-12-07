@@ -20,6 +20,8 @@ import { verifyFilmVisualReceipts } from '../api/_lib/film-visual-review.mjs';
 import { authorizeFilmProduction, createFilmPreRenderService } from '../api/_lib/film-prerender.mjs';
 import { readVisualReviewRecovery } from '../api/_lib/film-visual-review-recovery.mjs';
 import { applyFilmTextCorrections } from './apply-film-text-correction.mjs';
+import { applyStudioReviewEdit, studioEditFileHash } from './apply-studio-review-edit.mjs';
+import { bindStudioEditArtifact, verifyStudioEditArtifact } from '../api/_lib/studio-review-edit-artifact.mjs';
 
 const MAX_BYTES = 250 * 1024 * 1024;
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
@@ -107,14 +109,18 @@ export async function verifyPublishedFilm({ email, id, manifestHash, artifact, m
 export function createWorkerAssembly({ adapter = unavailableMagicLightAdapter, fetchImpl = fetch, putBlob = put,
   assemble = assembleFilm, reviewVisuals = createFilmVisualReviewer(), prepareClips,
   read = readRecord, recoveryFor = readVisualReviewRecovery, applyTextCorrections = applyFilmTextCorrections,
-  ffmpeg = process.env.FFMPEG_PATH || "ffmpeg", tempRoot = workerTempRoot } = {}) {
-  return async ({ email, id, job, stillOwned }) => {
+  write = writeRecord, applyReviewEdit = applyStudioReviewEdit,
+  checkReviewEdit = async (input, deps) => (await import('../api/_lib/studio-review-edit.mjs')).verifyExactStudioReviewEdit(input, deps),
+  ffmpeg = process.env.FFMPEG_PATH || "ffmpeg", ffprobe = process.env.FFPROBE_PATH, tempRoot = workerTempRoot } = {}) {
+  return async ({ email, id, job, stillOwned, onReviewedMismatch }) => {
     let stage = 'assembly';
     try {
     if (job.status !== "awaiting-assembly" || job.shots.length !== job.manifest.shots.length
       || job.shots.some(shot => shot.status !== "completed") || adapter.available !== true) throw finishingError("The film is not ready for assembly.", "ASSEMBLY_NOT_READY");
     if (prepareClips !== undefined) throw finishingError('This worker uses the provider soundtrack.', 'NATIVE_AUDIO_REQUIRED');
     const seedance = job.manifest.productionPlan?.provider === 'seedance';
+    if (job.studioReviewEdit && (!seedance || !job.manifest.visualContinuity || job.assembledVisualReviewRecovery || job.visualReviewRecovery))
+      throw finishingError('The approved studio edit requires ordinary visual review.', 'VISUAL_REVIEW_REQUIRED');
     const root = resolve(tempRoot);
     await mkdir(root, { recursive: true });
     const work = await mkdtemp(join(root, "lineage-worker-"));
@@ -155,10 +161,33 @@ export function createWorkerAssembly({ adapter = unavailableMagicLightAdapter, f
       const assembledReview = job.assembledVisualReviewRecovery?.policy === 'assembled-ending-review-v6';
       if (job.assembledVisualReviewRecovery && (!assembledReview || !job.manifest.visualContinuity))
         throw finishingError('The assembled-film review requires verification.', 'VISUAL_REVIEW_REQUIRED');
-      let report, bytes, visualReview = null;
+      let report, bytes, visualReview = null, studioEditArtifact;
+      async function prepareStudioEdit() {
+        if (!job.studioReviewEdit) return;
+        if (!seedance || !job.manifest.visualContinuity || assembledReview || workingClips !== clips
+          || !await stillOwned() || !await checkReviewEdit({ email, id, job }, { read }))
+          throw finishingError('The approved studio edit changed.', 'VISUAL_REVIEW_REQUIRED');
+        const edited = await applyReviewEdit({ job, clips, work, ffmpeg, ffprobe });
+        if (!await stillOwned() || !await checkReviewEdit({ email, id, job }, { read }))
+          throw finishingError('The approved studio edit changed.', 'VISUAL_REVIEW_REQUIRED');
+        studioEditArtifact = await bindStudioEditArtifact({ email, id, job, studioEditArtifact: edited.studioEditArtifact }, { read, write });
+        workingClips = edited.clips;
+      }
+      async function confirmStudioBytes() {
+        if (!studioEditArtifact) return;
+        const i = job.shots.findIndex(s => s.id === studioEditArtifact.shotId);
+        if (i < 0 || workingClips[i]?.shotId !== job.shots[i].id || !await stillOwned()
+          || !await checkReviewEdit({ email, id, job }, { read }))
+          throw finishingError('The approved studio edit changed.', 'VISUAL_REVIEW_REQUIRED');
+        const [sourceHash, correctedHash] = await Promise.all([studioEditFileHash(clips[i].path), studioEditFileHash(workingClips[i].path)]);
+        if (sourceHash !== studioEditArtifact.sourceSha256 || correctedHash !== studioEditArtifact.sha256)
+          throw finishingError('The reviewed clip changed.', 'STORED_CHECKSUM_MISMATCH');
+        await verifyStudioEditArtifact({ email, id, job, studioEditArtifact }, { read });
+      }
       const assembleAndVerify = async () => {
         stage = 'assembly';
         if (!await stillOwned()) throw finishingError('The worker claim expired.', 'WORKER_CLAIM_EXPIRED');
+        await confirmStudioBytes();
         report = await assemble({ manifest: job.manifest, manifestHash: job.manifestHash, clips: workingClips, outputPath, ffmpeg, technicalSample: false });
         verifiedMediaProfile(report);
         bytes = await readFile(outputPath);
@@ -175,9 +204,26 @@ export function createWorkerAssembly({ adapter = unavailableMagicLightAdapter, f
       if (job.manifest.visualContinuity) {
         stage = 'visual-review';
         if (!await stillOwned()) throw finishingError('The worker claim expired.', 'WORKER_CLAIM_EXPIRED');
-        visualReview = await reviewVisuals({ email, id, job, clips: workingClips, work, ffmpeg, stillOwned,
+        await prepareStudioEdit();
+        const reviewCurrent = () => reviewVisuals({ email, id, job, clips: workingClips, work, ffmpeg, stillOwned,
+          ...(studioEditArtifact ? { studioEditArtifact } : {}),
           ...(assembledReview ? { assembled: { path: outputPath, sha256: report.sha256,
             sizeBytes: report.sizeBytes, durationSeconds: report.durationSeconds } } : {}) });
+        try { visualReview = await reviewCurrent(); }
+        catch (error) {
+          if (studioEditArtifact || assembledReview || workingClips !== clips || !error?.reviewProof || typeof onReviewedMismatch !== 'function') throw error;
+          const updated = await onReviewedMismatch(error.reviewProof);
+          if (!updated) throw error;
+          // Only an editorial authorization may change here. Retain the
+          // downloaded bytes only when every source still belongs to this job.
+          if (!updated.studioReviewEdit || updated.id !== job.id || updated.ownerHash !== job.ownerHash || updated.status !== 'awaiting-assembly'
+            || updated.manifestHash !== job.manifestHash || digest(JSON.stringify(updated.manifest)) !== job.manifestHash
+            || digest(JSON.stringify(updated.shots)) !== digest(JSON.stringify(job.shots)))
+            throw finishingError('The studio edit belongs to different footage.', 'VISUAL_REVIEW_REQUIRED');
+          job = updated;
+          await prepareStudioEdit();
+          visualReview = await reviewCurrent();
+        }
         if (visualReview?.passed !== true) throw finishingError('Film continuity was not verified.', 'VISUAL_REVIEW_REQUIRED');
         if (assembledReview) {
           // Read again after inference and publish this exact immutable buffer.
@@ -189,6 +235,7 @@ export function createWorkerAssembly({ adapter = unavailableMagicLightAdapter, f
         }
       }
       if (!assembledReview) await assembleAndVerify();
+      await confirmStudioBytes();
       if (!await stillOwned()) throw finishingError("The worker claim expired.", "WORKER_CLAIM_EXPIRED");
       const pathname = `production/media/${digest(email)}/${id}/${report.sha256}.mp4`;
       // Immutable, content-addressed publication: retrying a lost response never
@@ -198,7 +245,7 @@ export function createWorkerAssembly({ adapter = unavailableMagicLightAdapter, f
         await putBlob(pathname, bytes, { access: "private", addRandomSuffix: false, allowOverwrite: false,
           contentType: "video/mp4", cacheControlMaxAge: 60 });
       } catch { /* A complete matching private readback is the only success signal. */ }
-      const artifact = { ...report, pathname, ...(visualReview ? { visualReview } : {}) };
+      const artifact = { ...report, pathname, ...(visualReview ? { visualReview } : {}), ...(studioEditArtifact ? { studioEditArtifact } : {}) };
       // acceptAssembly verifies the private readback before marking completion,
       // including a lost upload response. Avoid downloading the same film twice.
       // Retain captions privately; failed caption publication cannot claim success.
@@ -237,7 +284,7 @@ export function createProductionWorker({ adapter = falProductionAdapter, payment
     verifyAssembledMedia: value => verifyPublishedFilm(value, dependencies) });
   const queue = createProductionQueue({ ...dependencies, read, write, film, paymentService: authorizer,
     authorizeCutaway: dependencies.authorizeCutaway || baseAuthorizer.authorizeCutaway });
-  const assemble = createWorkerAssembly({ ...dependencies, adapter, read });
+  const assemble = createWorkerAssembly({ ...dependencies, adapter, read, write });
   return { runBatch: options => queue.runBatch({ ...options, assemble }), readiness: film.readiness };
 }
 
@@ -249,7 +296,7 @@ async function main() {
   const readiness = worker.readiness();
   if (args[0] === "--check") {
     process.stdout.write(`${JSON.stringify({ available: readiness.available, provider: readiness.adapter, model: falProductionAdapter.model,
-      recipe: falProductionAdapter.modelVersion, workerProtocol: 2, preRenderAuthorizationVersion: 1,
+      recipe: falProductionAdapter.modelVersion, workerProtocol: 2, preRenderAuthorizationVersion: 1, studioReviewEditVersion: 1,
       storageConfigured: Boolean(process.env.BLOB_READ_WRITE_TOKEN), gaps: readiness.gaps })}\n`);
     return;
   }
@@ -260,7 +307,7 @@ async function main() {
     const old=await readRecord(healthPath);
     await writeRecord(healthPath, {
       version: 1, ready: true, workerProtocol: 2, preRenderAuthorizationVersion: 1, partialCorrectionVersion: 1, partialCorrectionRetryVersion: 1, narrationSuccessorVersion: 1, sceneContextSuccessorVersion: 1, model: falProductionAdapter.model, recipe: falProductionAdapter.modelVersion,
-      referencePhotoVersion: 1, deliveryChecksVersion: 1, visualChecksVersion: 1, checkedAt: new Date().toISOString(),
+      referencePhotoVersion: 1, deliveryChecksVersion: 1, visualChecksVersion: 1, studioReviewEditVersion: 1, checkedAt: new Date().toISOString(),
     }, old?.etag);
   };
   await heartbeat();
