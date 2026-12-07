@@ -176,3 +176,17 @@ test("persistence confirms the full list before returning and preserves existing
     assert.throws(() => persistCreatedDraft(storage, "current-account", current, { ...draft, ...patch }));
   }
 });
+
+test("a new version of a frozen documentary keeps the verified source screenplay and starts cinematic", async () => {
+  const { detail } = fixture();
+  detail.manifest.style = "Documentary"; detail.manifest.factuality = "documentary";
+  detail.entry.manifestHash = hash(detail.manifest);
+  const before = structuredClone(detail);
+  const draft = await createDerivedFilmDraft(detail);
+  assert.equal(draft.style, "Cinematic");
+  assert.equal(draft.factuality, "based-on-a-true-story");
+  assert.equal(draft.scenes[0].dialogue, detail.manifest.screenplay.scenes[0].dialogue);
+  assert.equal(draft.paymentReference, undefined);
+  assert.equal(JSON.parse(draft.sources[0].text).originalPlan.manifestHash, detail.entry.manifestHash);
+  assert.deepEqual(detail, before);
+});

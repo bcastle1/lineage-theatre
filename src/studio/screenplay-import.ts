@@ -1,16 +1,9 @@
-import type { Film, Theme } from "./model";
+import { cinematicTreatment, editableScreenplayDraft, type Film, type Theme } from "./model";
+export { editableScreenplayDraft };
 
 export const maximumScreenplayFileBytes = 4 * 1024 * 1024;
 const invalid = () => new Error("Choose a valid Lineage project JSON with a complete screenplay.");
 const sourceMismatch = () => new Error("The source IDs in this screenplay must match this draft’s sources.");
-
-export function editableScreenplayDraft(film: Film): boolean {
-  return !film.productionPreparation && !film.paymentReference && !film.job && !film.outputId
-    && !film.outputAt && !film.outputType && !film.archivedAt && !film.trashedAt
-    && !film.localVideoJobId && !film.localVideoRequestId && !film.aiVideoJobId && !film.aiVideoRequestId
-    && !film.ltxFilmJobId && !film.ltxFilmRequestId && !film.ltxFilmSubmission
-    && Array.isArray(film.scenes) && film.scenes.every(scene => !scene.shot);
-}
 
 function record(value: unknown): Record<string, unknown> {
   if (value === null || typeof value !== "object" || Array.isArray(value)) throw invalid();
@@ -91,7 +84,7 @@ export function importScreenplay(draft: Film, json: string): Film {
     id: id(row.id), description: text(row.description, 20_000, true), reason: text(row.reason),
   }));
   const screenplay = { title: text(input.title, 200, true), ancestor: text(input.ancestor, 150, true), era: text(input.era, 200), script,
-    style, duration, factuality, music: input.music, logline: text(input.logline), themes: themes(input.themes, 40),
+    ...cinematicTreatment, duration, music: input.music, logline: text(input.logline), themes: themes(input.themes, 40),
     selectedThemes: themes(input.selectedThemes, 3), characters, scenes, assumptions } satisfies Partial<Film>;
   if (new TextEncoder().encode(JSON.stringify(screenplay)).byteLength > 1_500_000) throw invalid();
   return { ...draft, ...screenplay, sourceCoverage: undefined, generatedBy: "Imported screenplay", updatedAt: new Date().toISOString() };

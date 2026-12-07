@@ -5,13 +5,15 @@ import ts from "typescript";
 import { buildFilmManifest } from "../api/_lib/film-production.mjs";
 import { planSeedanceShots } from "../api/_lib/kling-film-plan.mjs";
 
-async function load(name) {
+async function compiledUrl(name, modelUrl) {
   const source = await readFile(new URL(`../src/studio/${name}.ts`, import.meta.url), "utf8");
   const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 } });
-  return import(`data:text/javascript;base64,${Buffer.from(outputText).toString("base64")}`);
+  const code = modelUrl ? outputText.replace('from "./model"', `from "${modelUrl}"`) : outputText;
+  return `data:text/javascript;base64,${Buffer.from(code).toString("base64")}`;
 }
-const { newFilm, productionPreparationInput } = await load("model");
-const { importScreenplay, editableScreenplayDraft } = await load("screenplay-import");
+const modelUrl = await compiledUrl("model");
+const { newFilm, productionPreparationInput } = await import(modelUrl);
+const { importScreenplay, editableScreenplayDraft } = await import(await compiledUrl("screenplay-import", modelUrl));
 function fixture() {
   const sources = Array.from({ length: 6 }, (_, i) => ({ id: crypto.randomUUID(), name: `Letter ${i + 1}.txt`, type: "text/plain", size: 10, text: "Original." }));
   const draft = { ...newFilm(), title: "Separate draft", sources, sourceCoverage: { readSources: 6 } };
@@ -68,4 +70,20 @@ test("prepared, paid, submitted, completed, archived and trashed local drafts ar
     assert.throws(() => importScreenplay(protectedDraft, JSON.stringify(input)), /separate editable draft/);
   }
   assert.throws(() => importScreenplay({ ...draft, scenes: [{ ...input.scenes[0], shot: {} }] }, JSON.stringify(input)));
+});
+
+test("an imported historical documentary screenplay keeps its sources and wording in a cinematic draft", () => {
+  const { draft, input } = fixture();
+  input.style = "Documentary"; input.factuality = "documentary";
+  input.script += " Quote the family's words exactly.";
+  const before = structuredClone(input);
+  const result = importScreenplay(draft, JSON.stringify(input));
+  assert.equal(result.style, "Cinematic");
+  assert.equal(result.factuality, "based-on-a-true-story");
+  assert.equal(result.id, draft.id);
+  assert.equal(result.script, input.script);
+  assert.deepEqual(result.scenes, input.scenes);
+  assert.deepEqual(result.assumptions, input.assumptions);
+  assert.deepEqual(result.sources, draft.sources);
+  assert.deepEqual(input, before);
 });

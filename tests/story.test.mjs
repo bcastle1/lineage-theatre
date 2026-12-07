@@ -51,7 +51,7 @@ test("a one-minute script uses the selected evidence, names each speaker once pe
     d=>{d.scenes[1].dramatization="";},
     d=>{d.scenes.forEach(s=>{s.visual="Same respectful reenactment";s.evidence=[];s.turns=[];});d.speechConstraint="No dialogue.";},
   ]) {const invalid=structuredClone(draft); mutate(invalid); await assert.rejects(runWriter(p,invalid),/matched to its sources/);}
-  await assert.rejects(runWriter({...p,factuality:"documentary"},draft),/matched to its sources/);
+  await assert.rejects(runWriter({...p,factuality:"documentary"},draft),{code:'CINEMATIC_FILM_REQUIRED'});
 });
 test("a supplied scan can ground a beat only on its submitted page and cannot authenticate a verbatim quote",async()=>{
   const image="data:image/png;base64,aGVsbG8=", p={...project(),script:"",sources:[{id:"source-one",name:"Scan.pdf",type:"application/pdf",note:""}]}, draft=writtenPlan();

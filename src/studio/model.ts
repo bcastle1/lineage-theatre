@@ -173,13 +173,28 @@ export async function productionInputHash(input: string) {
   const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input)));
   return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
 }
+export const cinematicTreatment = { style: "Cinematic", factuality: "based-on-a-true-story" } as const;
+
+export function editableScreenplayDraft(film: Film): boolean {
+  return !film.productionPreparation && !film.paymentReference && !film.job && !film.outputId
+    && !film.outputAt && !film.outputType && !film.archivedAt && !film.trashedAt
+    && !film.localVideoJobId && !film.localVideoRequestId && !film.aiVideoJobId && !film.aiVideoRequestId
+    && !film.ltxFilmJobId && !film.ltxFilmRequestId && !film.ltxFilmSubmission
+    && Array.isArray(film.scenes) && film.scenes.every(scene => !scene.shot);
+}
+
+export function migrateEditableTreatment(film: Film): Film {
+  if (!editableScreenplayDraft(film) || (film.style === cinematicTreatment.style && film.factuality === cinematicTreatment.factuality)) return film;
+  return { ...film, ...cinematicTreatment };
+}
+
 export const newFilm = (): Film => ({
   id: crypto.randomUUID(),
   title: "",
   ancestor: "",
   script: "",
   era: "",
-  style: "Cinematic",
+  style: cinematicTreatment.style,
   duration: 120,
   providerId: "lineage-theatre",
   sources: [],
@@ -188,7 +203,7 @@ export const newFilm = (): Film => ({
   scenes: [],
   characters: [],
   assumptions: [],
-  factuality: "based-on-a-true-story",
+  factuality: cinematicTreatment.factuality,
   quality: "highest",
   logline: "",
   updatedAt: new Date().toISOString(),
@@ -202,7 +217,7 @@ export function createCheckoutDraft(film: Film): Film {
     ...newFilm(),
     ...structuredClone({
       title: film.title, ancestor: film.ancestor, script: film.script, era: film.era,
-      style: film.style, duration: film.duration, factuality: film.factuality, music: film.music,
+      duration: film.duration, music: film.music,
       sources: film.sources, themes: film.themes, selectedThemes: film.selectedThemes,
       characters: film.characters, assumptions: film.assumptions, logline: film.logline,
       generatedBy: film.generatedBy, sourceCoverage: film.sourceCoverage,
@@ -268,7 +283,7 @@ export function normalizeFilm(raw: Partial<Film>): Film {
     raw.duration ??
     { trailer: 60, short: 300, featurette: 600, feature: 600 }[raw.runtime || ""] ??
     120;
-  return {
+  return migrateEditableTreatment({
     ...newFilm(),
     ...fields,
     ...(productionPreparation ? { productionPreparation } : {}),
@@ -296,7 +311,7 @@ export function normalizeFilm(raw: Partial<Film>): Film {
           dramatization: scene.dramatization || "",
         }))
       : [],
-  };
+  });
 }
 export const steps = [
   "Add your story",

@@ -7,7 +7,7 @@ const source = await readFile(new URL("../src/studio/model.ts", import.meta.url)
 const compiled = ts.transpileModule(source, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 },
 }).outputText;
-const { customerProjectBackup, editorialPlan, newFilm, normalizeFilm, productionStatusMessage } =
+const { customerProjectBackup, createCheckoutDraft, editorialPlan, newFilm, normalizeFilm, productionStatusMessage } =
   await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
 
 const internalAttribution = /magiclight|gpt-6|astra|openai|quickbooks|legacy-vendor/i;
@@ -151,4 +151,31 @@ test("production status copy covers each recorded state without echoing diagnost
   assert.match(productionStatusMessage("completed"), /ready to watch/);
   assert.match(productionStatusMessage("failed"), /could not finish/);
   assert.match(productionStatusMessage("uncertain"), /unconfirmed/);
+});
+
+test("only editable documentary projects adopt the cinematic treatment when browser drafts are restored", () => {
+  const original = { ...fixture(), style: "Documentary", factuality: "documentary" };
+  delete original.job; original.scenes = original.scenes.map(({ shot, ...scene }) => scene);
+  delete original.outputId; delete original.outputAt; delete original.outputType; delete original.archivedAt;
+  const fresh = normalizeFilm(original);
+  assert.equal(fresh.style, "Cinematic"); assert.equal(fresh.factuality, "based-on-a-true-story");
+  assert.equal(fresh.id, original.id); assert.equal(fresh.script, original.script);
+  assert.deepEqual(fresh.scenes, original.scenes); assert.deepEqual(fresh.assumptions, original.assumptions);
+  assert.deepEqual(fresh.sources, original.sources);
+  assert.equal(normalizeFilm(fresh).factuality, fresh.factuality);
+  const saved = { id: crypto.randomUUID(), requestId: crypto.randomUUID(), manifestHash: "a".repeat(64), inputHash: "b".repeat(64),
+    status: "prepared", sceneCount: 1, shotCount: 1, durationSeconds: 30, createdAt: new Date().toISOString(), issues: [] };
+  const pay = { preparedId: saved.id, manifestHash: saved.manifestHash, quoteId: "c".repeat(64), orderId: "d".repeat(64),
+    checkoutKey: "xxxxxxxxxxxxxxxx", submittedAt: saved.createdAt, sandbox: false };
+  for (const fields of [{ archivedAt: saved.createdAt }, { trashedAt: saved.createdAt }, { outputId: "finished-movie" },
+    { localVideoRequestId: crypto.randomUUID() }, { aiVideoJobId: crypto.randomUUID() }, { ltxFilmSubmission: {} },
+    { productionPreparation: saved }, { paymentReference: pay }, { scenes: [{ ...original.scenes[0], shot: { id: "old", provider: "lineage-theatre", status: "completed" } }] }]) {
+    const previous = { ...original, ...fields };
+    const restored = normalizeFilm(previous);
+    assert.equal(restored.style, "Documentary"); assert.equal(restored.factuality, "documentary"); assert.equal(restored.id, previous.id);
+    const next = createCheckoutDraft(restored);
+    assert.equal(next.style, "Cinematic"); assert.equal(next.factuality, "based-on-a-true-story");
+    assert.notEqual(next.id, previous.id); assert.equal(next.paymentReference, undefined); assert.equal(next.productionPreparation, undefined);
+    assert.equal(next.scenes[0].dialogue, previous.scenes[0].dialogue);
+  }
 });
