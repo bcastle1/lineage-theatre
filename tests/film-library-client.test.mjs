@@ -31,7 +31,24 @@ const correctionUrl = moduleUrl(compile(await readFile(new URL("../src/admin/pro
 const { productionCorrectionRequest, verifyProductionCorrection } = await import(correctionUrl);
 const generationStatusUrl = moduleUrl("export default function FilmGenerationStatus() { return null; }");
 const ltxLibraryUrl = moduleUrl("export default function LtxFilmLibrary() { return null; }");
-const savedPurchaseUrl = moduleUrl("export default function SavedFilmPurchase() { return null; }");
+async function checkoutModule(path, dependencies = {}) {
+  let source = compile(await readFile(new URL(`../src/${path}`, import.meta.url), "utf8"));
+  for (const [name, url] of Object.entries(dependencies)) {
+    for (const quote of ['"', "'"]) source = source.replaceAll(`from ${quote}${name}${quote}`, `from ${JSON.stringify(url)}`);
+  }
+  return moduleUrl(source);
+}
+const reactImports = Object.fromEntries(["react", "react/jsx-runtime"].map(name => [name, pathToFileURL(require.resolve(name)).href]));
+const preRenderUrl = await checkoutModule("studio/film-prerender.ts");
+const savedPurchaseUrl = await checkoutModule("studio/SavedFilmPurchase.tsx", {
+  ...reactImports, "./model": modelUrl, "./film-prerender": preRenderUrl,
+  "./checkout-payment": await checkoutModule("studio/checkout-payment.ts", { "./checkout-contract": contractUrl }),
+  "./payment-window": await checkoutModule("studio/payment-window.ts", { "./checkout-contract": contractUrl }),
+  "./saved-film-purchase": await checkoutModule("studio/saved-film-purchase.ts", {
+    "./checkout-contract": contractUrl, "./film-prerender": preRenderUrl, "./film-library": helperUrl }),
+  "../lib/captcha": await checkoutModule("lib/captcha.ts", { "../studio/model": modelUrl }),
+  "../CaptchaNotice": await checkoutModule("CaptchaNotice.tsx", reactImports),
+});
 const progressHelperUrl = moduleUrl(compile(await readFile(new URL("../src/studio/film-production-progress.ts", import.meta.url), "utf8")));
 const fulfillmentUrl = moduleUrl(compile(await readFile(new URL("../src/studio/film-fulfillment.ts", import.meta.url), "utf8"))
   .replaceAll('from "./film-production-progress"', `from "${progressHelperUrl}"`));
@@ -256,6 +273,42 @@ test('finished locked library status offers purchase without claiming payment or
   const review = renderToStaticMarkup(React.createElement(LibraryFilmStatus, { entry: { ...value, payments: entry().payments } }));
   assert.match(review, /Ready to purchase/);
   assert.doesNotMatch(review, /Ready to watch|Your payment covers/);
+});
+
+test('the ready account card presents the exact pay button above progress; the attached detail points to the same checkout', async () => {
+  const { LibraryFilmStatus } = await libraryComponents();
+  const film = lockedFilm(); film.production.price.amountCents = 5760;
+  const value = helpers.normalizeLibraryEntry(film), checkoutId = `library-checkout-${value.id}`;
+  const card = React.createElement(LibraryFilmStatus, { entry: value });
+  const attached = React.createElement(LibraryFilmStatus, { entry: value, checkoutOnCard: true });
+  const html = renderToStaticMarkup(React.createElement(React.Fragment, null, card, attached));
+  assert.equal(html.split("Pay $57.60 to unlock film").length - 1, 1);
+  assert.equal(html.split('aria-label="Unlock this finished film"').length - 1, 1);
+  assert.equal(html.split(`id="${checkoutId}"`).length - 1, 1);
+  assert.match(html, new RegExp(`aria-controls="${checkoutId}"[^>]*>Go to payment</button>`));
+  const button = html.indexOf("Pay $57.60 to unlock film"), progress = html.indexOf("<progress");
+  assert.ok(progress > button);
+  assert.doesNotMatch(html, /Open secure payment page|I accept these terms|quickbooks\.intuit\.com|<video/i);
+});
+
+test('paid and unfinished cards have no new checkout, while an existing order opens only its own payment', async () => {
+  const { LibraryFilmStatus } = await libraryComponents();
+  const render = value => renderToStaticMarkup(React.createElement(LibraryFilmStatus, { entry: helpers.normalizeLibraryEntry(value) }));
+  const paid = lockedFilm();
+  paid.payments = entry().payments;
+  Object.assign(paid.production, { paymentLocked: false, purchaseReady: false, mediaReady: true });
+  paid.mediaUrl = helpers.libraryMediaUrl(paid); paid.downloadUrl = helpers.libraryMediaUrl(paid, true);
+  const unfinished = lockedFilm();
+  Object.assign(unfinished.production, { status: 'processing', purchaseReady: false, artifactReady: false, completedShots: 2 });
+  for (const value of [paid, unfinished]) assert.doesNotMatch(render(value), /Pay \$|Unlock this finished film|View existing payment|Open secure payment page/);
+  const existing = lockedFilm();
+  existing.payments = [{ ...entry().payments[0], status: "awaiting-payment", receiptAvailable: false }];
+  const saved = render(existing);
+  assert.match(saved, new RegExp(`href="#paid-film\\?order=${existing.payments[0].id}">View existing payment</a>`));
+  assert.doesNotMatch(saved, /Pay \$|Open secure payment page/);
+  existing.payments.push({ ...existing.payments[0], id: "b".repeat(64) });
+  const ambiguous = render(existing);
+  assert.match(ambiguous, /multiple payment records/); assert.doesNotMatch(ambiguous, /Pay \$|View existing payment/);
 });
 
 const coverage = () => ({ kind: "original-payment", correctionId: "c".repeat(64), orderId: "a".repeat(64),

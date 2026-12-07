@@ -38,11 +38,21 @@ function resumablePayment(detail: LibraryDetail | null) {
     || !["prepared", "queued", "submitting", "processing", "uncertain"].includes(detail.entry.production.status)) return null;
   return libraryGenerationOrder(detail.entry);
 }
-export function LibraryFilmStatus({ entry, productionAvailable, generationAttemptAllowed }: { entry: LibraryEntry; productionAvailable?: boolean; generationAttemptAllowed?: boolean }) {
+export function LibraryFilmStatus({ entry, productionAvailable, generationAttemptAllowed, disabled = false, checkoutOnCard = false }: {
+  entry: LibraryEntry; productionAvailable?: boolean; generationAttemptAllowed?: boolean; disabled?: boolean; checkoutOnCard?: boolean;
+}) {
   const preRendered = entry.production.deliveryFlow === 'render-before-payment-v1';
   const paid = (!preRendered || !entry.production.paymentLocked) && entry.payments.some(payment => payment.status === "captured" && !payment.sandbox && !payment.requiresReview
     && payment.refundedCents === 0 && payment.receiptAvailable);
   const covered = Boolean(entry.coverage), productionCovered = paid || covered;
+  const checkoutId = `library-checkout-${entry.id}`;
+  function showCardCheckout() {
+    const checkout = document.getElementById(checkoutId);
+    if (!checkout) return;
+    const control = checkout.querySelector<HTMLElement>('input:not(:disabled), button:not(:disabled), a[href]');
+    (control || checkout).focus({ preventScroll: true });
+    checkout.scrollIntoView({ block: "center", behavior: scrolling() });
+  }
   return <div className="film-library-progress">
     <div className="film-library-statuses"><div><span>Payment</span>{covered && <strong>Covered by original payment</strong>}{entry.payments.length ? entry.payments.map(payment => <strong key={payment.id}>
       {payment.sandbox ? "Test · " : ""}{paymentLabel(payment)} · {(payment.amountCents / 100).toLocaleString(undefined, { style: "currency", currency: payment.currency })}
@@ -62,6 +72,11 @@ export function LibraryFilmStatus({ entry, productionAvailable, generationAttemp
         : ["completed", "uploaded"].includes(entry.production.status) && <p>Your video is being prepared for viewing. Watch and download will appear here when the video is available.</p>}
       {productionCovered && entry.kind === "plan" && <p className="field-note">{covered ? "Your original payment covers this corrected version." : "Your payment covers this saved version."} <a href={`mailto:admin@brocotech.ai?subject=${encodeURIComponent(`Lineage Theatre film ${entry.id}`)}`}>Get help with your film</a>.</p>}
     </>}
+    {preRendered && entry.production.purchaseReady && !productionCovered && (checkoutOnCard
+      ? <button type="button" className="button primary small" aria-controls={checkoutId} disabled={disabled} onClick={showCardCheckout}>Go to payment</button>
+      : <div id={checkoutId} tabIndex={-1}>
+          <SavedFilmPurchase key={entry.manifestHash} entry={entry} disabled={disabled} />
+        </div>)}
     {entry.kind === "plan" && <FilmProductionProgress filmKey={entry.id} paid={productionCovered} studioFunded={preRendered} ready={libraryCanWatch(entry) || entry.production.purchaseReady === true} available={productionAvailable} status={entry.production.status}
       completedShots={entry.production.completedShots} shotCount={entry.production.shotCount} progress={entry.production.progress} needsAttention={entry.production.needsAttention}
       workerReady={entry.production.workerReady} message={entry.production.message} />}
@@ -565,8 +580,9 @@ export default function FilmLibrary({ projects, disabled, productionAvailable, g
       <p>{formatDuration(detail.entry.durationSeconds)} {detail.entry.kind === "plan" ? "target" : "runtime"} · Saved {new Date(detail.entry.createdAt).toLocaleString()}</p></div>
       <button type="button" className="icon-button" aria-label="Close saved film details" disabled={blocked} onClick={() => closeDetail(true)}><X size={18} /></button></div>
     {notices(`status:${detailKey}`)}
-    <LibraryFilmStatus entry={detail.entry} productionAvailable={productionAvailable} generationAttemptAllowed={generationAttemptAllowed} />
-    <SavedFilmPurchase key={detail.entry.id} entry={detail.entry} disabled={blocked} onRefresh={()=>openDetail(detail.entry)} />
+    <LibraryFilmStatus entry={detail.entry} productionAvailable={productionAvailable} generationAttemptAllowed={generationAttemptAllowed} disabled={blocked}
+      checkoutOnCard={attached && entries.some(entry => libraryKey(entry) === detailKey && entry.manifestHash === detail.entry.manifestHash && entry.production.purchaseReady && !entry.coverage)} />
+    {!detail.entry.production.purchaseReady && <SavedFilmPurchase key={detail.entry.id} entry={detail.entry} disabled={blocked} onRefresh={()=>openDetail(detail.entry)} />}
     {resumePayment && <p className="field-note">Resume production using this saved screenplay and its existing payment.</p>}
     <div className="action-group film-library-actions">
       {resumePayment && <button type="button" className="button primary small" disabled={blocked || productionAvailable !== true} data-arrival-guard=""
@@ -612,7 +628,7 @@ export default function FilmLibrary({ projects, disabled, productionAvailable, g
           <div className="library-art"><FilmIcon size={27} strokeWidth={1.2} aria-hidden="true" /></div>
           <div className="film-library-content"><h3 id={`film-${entry.kind}-${entry.id}`}>{entry.title || "Untitled family film"}</h3>
             <p>{formatDuration(entry.durationSeconds)}{entry.kind === "plan" ? " target" : " runtime"} · {entry.origin === "studio-delivery" ? "Delivered to your library" : "Saved"} {new Date(entry.createdAt).toLocaleString()}</p>
-            <LibraryFilmStatus entry={entry} productionAvailable={productionAvailable} generationAttemptAllowed={generationAttemptAllowed} />
+            <LibraryFilmStatus entry={entry} productionAvailable={productionAvailable} generationAttemptAllowed={generationAttemptAllowed} disabled={blocked} />
             <div className="action-group film-library-actions">
               <button type="button" className="button secondary small" disabled={blocked} onClick={() => void openDetail(entry)}>View film status</button>
               {libraryCanWatch(entry) && <>

@@ -15,6 +15,10 @@ export default function SavedFilmPurchase({ entry, disabled = false, onRefresh }
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [loaded, setLoaded] = useState(false);
   const [recovery, setRecovery] = useState<FilmPaymentReference | null>(null);
   const quoteKey = useRef(crypto.randomUUID()), checkoutKey = useRef(crypto.randomUUID()), lock = useRef(false);
+  const termsHeading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (quote) termsHeading.current?.focus({ preventScroll: true });
+  }, [quote]);
   const storageKey = `lineage-film-purchase:${entry.id}`;
   useEffect(() => {
     try {
@@ -71,15 +75,15 @@ export default function SavedFilmPurchase({ entry, disabled = false, onRefresh }
     {busy&&<p role="status">Checking this saved film’s production request…</p>}{error&&<p role="alert">{error}</p>}
   </section>;
   return <section className="film-price-review" aria-label="Unlock this finished film">
-    <h3>Unlock your finished film</h3><p>{money(entry.production.price.amountCents)} total. Your video has passed its delivery checks. Payment unlocks this exact saved film.</p>
-    {existingId ? <a className="button primary" href={paymentReturnLink(existingId)}>Open saved payment and film</a> : <>
-      {!quote && <button className="button primary" disabled={disabled || busy || !loaded} onClick={() => void reviewPrice()}>Review price and payment terms</button>}
-      {quote && <><p>{money(quote.amountCents)} USD · Price valid until {new Date(quote.expiresAt).toLocaleString()}</p>
+    {existingId ? <a className="button primary" href={paymentReturnLink(existingId)}>View existing payment</a> : <>
+      {!quote && <button type="button" className="button primary" disabled={disabled || busy || !loaded} onClick={() => void reviewPrice()}>Pay {money(entry.production.price.amountCents)} to unlock film</button>}
+      {quote && <><h3 ref={termsHeading} tabIndex={-1}>Review payment for {entry.title || 'your film'}</h3>
+        <p>{money(quote.amountCents)} USD · Price valid until {new Date(quote.expiresAt).toLocaleString()}</p>
         <button className="text-button" disabled={busy || disabled} onClick={() => { quoteKey.current = crypto.randomUUID(); void reviewPrice(); }}>Refresh checkout terms</button>
         <h4>Delivery</h4><p style={{whiteSpace:'pre-wrap'}}>{quote.deliveryTerms}</p><h4>Refund policy</h4><p style={{whiteSpace:'pre-wrap'}}>{quote.refundTerms}</p>
         <label className="check-label"><input type="checkbox" checked={consent} disabled={busy || disabled} onChange={event => setConsent(event.target.checked)}/><span>I accept these terms and want to pay {money(quote.amountCents)} on QuickBooks to unlock this finished film.</span></label>
         <p>QuickBooks opens in another tab. Once payment is confirmed, return to this film to watch and download it. Confirmation may take a moment.</p><CaptchaNotice/>
-        <button className="button primary" disabled={busy || disabled || !consent} onClick={() => void pay()}>Open secure payment page</button></>}
+        <button type="button" className="button primary" disabled={busy || disabled || !consent} onClick={() => void pay()}>Continue to QuickBooks to pay {money(quote.amountCents)}</button></>}
     </>}{busy && <p role="status">Checking your saved film and payment…</p>}{error && <p role="alert">{error}</p>}
   </section>;
 }
