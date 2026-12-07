@@ -101,7 +101,7 @@ test('failed-result persistence reconciles lost writes and honors a concurrent c
 test('the real fal adapter and production queue promptly expose terminal failure as attention without another render', async () => {
   const store = memory(), calls = [], email = 'customer@example.invalid'; let clock = at;
   await store.write('production/worker-health.json', {version:1,ready:true,model:'seedance',
-    recipe:testSeedanceQualification().recipeVersion,deliveryChecksVersion:1,visualChecksVersion:1,pacedSpeechVersion:1,stagingVersion:1,checkedAt:new Date(at).toISOString()});
+    recipe:testSeedanceQualification().recipeVersion,deliveryChecksVersion:1,visualChecksVersion:1,pacedSpeechVersion:1,stagingVersion:1,cutGroundingVersion:2,checkedAt:new Date(at).toISOString()});
   const actor = { email, role: 'customer', status: 'active', approvedBy: 'owner@example.invalid', approvedAt: new Date(at - 1000).toISOString() };
   await store.write(userPath(email), actor);
   const client = createFalClient({ ...store, key: 'offline-only', now: () => clock, fetchImpl: async (url, init) => {

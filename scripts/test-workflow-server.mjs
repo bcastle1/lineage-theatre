@@ -205,7 +205,7 @@ const syntheticFalAdapter = createFalProductionAdapter({ model: "seedance", qual
 const writeWorkerHeartbeat = async (checkedAt = new Date()) => {
   const previous = await read("production/worker-health.json");
   await write("production/worker-health.json", { version: 1, ready: syntheticWorkerReady, model: "seedance", recipe: SEEDANCE_RECIPE_VERSION,
-    referencePhotoVersion: 1, deliveryChecksVersion: 1, visualChecksVersion: 1, pacedSpeechVersion: 1, stagingVersion: 1, workerProtocol: 2, preRenderAuthorizationVersion: 1,
+    referencePhotoVersion: 1, deliveryChecksVersion: 1, visualChecksVersion: 1, pacedSpeechVersion: 1, stagingVersion: 1, cutGroundingVersion: 2, workerProtocol: 2, preRenderAuthorizationVersion: 1,
     checkedAt: checkedAt.toISOString(), syntheticFixture: { memoryOnly: true, workerRunning: false } }, previous?.etag);
 };
 if (syntheticProvider) {

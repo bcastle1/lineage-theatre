@@ -136,6 +136,7 @@ export function createFilmPreRenderService({ read = readRecord, write = writeRec
       const health = (await read('production/worker-health.json'))?.value, checkedAt = Date.parse(health?.checkedAt);
       if (!heartbeatSupports(health, grant.model, grant.recipe) || health.preRenderAuthorizationVersion !== 1
         || (stagedFilm(job.manifest) && (health.stagingVersion !== 1 || health.pacedSpeechVersion !== 1))
+        || (job.manifest.productionPlan?.cutGroundingVersion === 2 && health.cutGroundingVersion !== 2)
         || health.deliveryChecksVersion !== 1 || !Number.isFinite(checkedAt) || checkedAt > now() || now() - checkedAt > 180_000)
         throw fail('PRERENDER_WORKER_REQUIRED', 'The film worker is being prepared. Your saved film and price remain available.');
       await reserve(email, grant);
