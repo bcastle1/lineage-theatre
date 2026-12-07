@@ -211,7 +211,7 @@ export function createWorkerAssembly({ adapter = unavailableMagicLightAdapter, f
             sizeBytes: report.sizeBytes, durationSeconds: report.durationSeconds } } : {}) });
         try { visualReview = await reviewCurrent(); }
         catch (error) {
-          if (studioEditArtifact || assembledReview || workingClips !== clips || !error?.reviewProof || typeof onReviewedMismatch !== 'function') throw error;
+          if (!seedance || studioEditArtifact || assembledReview || workingClips !== clips || !error?.reviewProof || typeof onReviewedMismatch !== 'function') throw error;
           const updated = await onReviewedMismatch(error.reviewProof);
           if (!updated) throw error;
           // Only an editorial authorization may change here. Retain the

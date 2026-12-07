@@ -8,7 +8,7 @@ import { extractVisualFrame } from './review-film-visuals.mjs';
 import { visualSampleTimes } from '../api/_lib/film-visual-review.mjs';
 
 const exec = promisify(execFile);
-const error = () => Object.assign(new Error('The studio opening edit could not be verified.'), { code: 'STUDIO_EDIT_MEDIA_INVALID' });
+const error = () => Object.assign(new Error('The studio continuity edit could not be verified.'), { code: 'STUDIO_EDIT_MEDIA_INVALID' });
 const need = condition => { if (!condition) throw error(); };
 const jsonHash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export async function studioEditFileHash(path) {
@@ -88,7 +88,8 @@ export async function applyStudioReviewEdit({ job, clips, work, ffmpeg, ffprobe 
     && !source.audioPath && !source.textCorrection && stored.output?.contentType === 'video/mp4' && !stored.output.audio
     && edit.sourceOutputHash === jsonHash(stored.output) && [0, 1, 2].includes(edit.sampleIndex)
     && edit.sampleAtMs === visualSampleTimes(shot)[edit.sampleIndex]
-    && /^[a-f0-9]{64}$/.test(edit.sourceFrameHash) && edit.sourceFrameHash === edit.sourceFrameHashes?.[edit.sampleIndex]);
+    && Array.isArray(edit.sourceFrameHashes) && [3, 4].includes(edit.sourceFrameHashes.length)
+    && edit.sourceFrameHashes.every(hash => /^[a-f0-9]{64}$/.test(hash)) && edit.sourceFrameHash === edit.sourceFrameHashes[edit.sampleIndex]);
   const reviewedFrame = await extractVisualFrame({ path: source.path, atMs: edit.sampleAtMs, ffmpeg });
   need(createHash('sha256').update(Buffer.from(reviewedFrame.split(',')[1], 'base64')).digest('hex') === edit.sourceFrameHash);
   const outputPath = join(work, 'studio-continuity-still.mp4');
