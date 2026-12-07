@@ -658,14 +658,23 @@ export function createFilmProductionService(dependencies = {}) {
     catch (error) { if (!conflict(error)) throw error; return 'busy'; }
     return marker.state;
   }
-  async function scheduleStudioReviewEdit({ email, id, manifestHash, proof, stillOwned, listBlobs }) {
+  async function scheduleStudioReviewEdit({ email, id, manifestHash, proof, registeredGrade, stillOwned, listBlobs }) {
     const record = await get(email, id), job = clone(record.value);
     if (job.status !== 'awaiting-assembly' || job.media || job.studioReviewEdit || job.manifestHash !== manifestHash
       || job.id !== id || job.mode !== 'customer' || hash(job.manifest) !== manifestHash || !await stillOwned()) return null;
-    const { findStudioReviewEditProof, planStudioReviewEdit } = await import('./studio-review-edit.mjs');
-    const source = proof ?? await findStudioReviewEditProof({ email, id, job }, { read, listBlobs });
-    if (!source) return null;
-    const edit = await planStudioReviewEdit({ email, id, job, proof: source }, { read });
+    let edit;
+    if (registeredGrade) {
+      if (proof || !HASH.test(registeredGrade.registrationHash) || !HASH.test(registeredGrade.priorBindingHash)) return null;
+      const plan = dependencies.planRegisteredGarmentGrade || (await import('./studio-garment-grade.mjs')).planRegisteredGarmentGrade;
+      edit = await plan({ email, id, job }, { read });
+      if (edit?.policy !== 'studio-garment-grade-v1' || edit.registrationHash !== registeredGrade.registrationHash
+        || edit.shotId !== registeredGrade.shotId || edit.priorBindingHash !== registeredGrade.priorBindingHash) return null;
+    } else {
+      const { findStudioReviewEditProof, planStudioReviewEdit } = await import('./studio-review-edit.mjs');
+      const source = proof ?? await findStudioReviewEditProof({ email, id, job }, { read, listBlobs });
+      if (!source) return null;
+      edit = await planStudioReviewEdit({ email, id, job, proof: source }, { read });
+    }
     if (!edit || !await stillOwned()) return null;
     job.studioReviewEdit = edit;
     delete job.finishingFailure;

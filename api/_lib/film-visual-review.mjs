@@ -10,7 +10,7 @@ import { validateFilmTextCorrections } from './film-text-correction.mjs';
 import { cutawayIdFor, storyInsertVisual } from './fal-policy-cutaway.mjs';
 import { pacedSeedance } from './paced-speech-receipt.mjs';
 import { stagedDialogue, dialogueSampleTimes, withPerformanceSchema, performanceInstructions, performanceProof } from './film-performance-review.mjs';
-import { STILL_EDIT, MOTION_EDIT, studioEditPolicy } from './studio-edit-policy.mjs';
+import { STILL_EDIT, MOTION_EDIT, GARMENT_GRADE, matchesStudioEditPolicy } from './studio-edit-policy.mjs';
 import { STUDIO_INSERT_ASSET } from './studio-insert-asset.mjs';
 import { studioInsertPictureSamples } from './studio-insert-pictures.mjs';
 import { studioInsertReviewBinding } from './studio-insert-review-binding.mjs';
@@ -32,9 +32,17 @@ export const VISUAL_EDITORIAL_POLICY = 'visual-editorial-recovery-v4';
 export const VISUAL_FINAL_EDITORIAL_POLICY = 'final-scene-editorial-recovery-v5';
 export const ASSEMBLED_REVIEW_POLICY = 'assembled-ending-review-v6';
 export const STUDIO_EDIT_POLICY = STILL_EDIT;
+const isGradedShot = (job,id) => job.studioReviewEdit?.policy === GARMENT_GRADE && job.studioReviewEdit.shotId === id;
+const verifiedFabric = 'black-fabric-folded-and-packed';
+const materialFindings = [verifiedFabric, 'color-mismatch', 'action-missing', 'edge-or-skin-artifact', 'unverifiable'];
+function materialSchema(schema) {
+  return { ...schema, required:[...schema.required,'materialPerformance'], properties:{
+    ...schema.properties, materialPerformance:{type:'string', enum:materialFindings},
+  }};
+}
 const evidenceTarget = (job, shot) => job.visualEvidenceRecovery?.shotId === shot.id;
 export const visualReviewSampleTimes = (job, shot) => job.visualEditorialRecovery || evidenceTarget(job, shot)
-  || job.studioInsert?.shotId === shot.id || stagedDialogue(job.manifest,shot)
+  || job.studioInsert?.shotId === shot.id || isGradedShot(job,shot.id) || stagedDialogue(job.manifest,shot)
   ? dialogueSampleTimes(shot)
   : visualSampleTimes(shot);
 const failure = code => Object.assign(new Error('The film needs visual continuity verification.'), { code });
@@ -251,19 +259,19 @@ export function studioReviewRole(job, shotId) {
   return i > 0 && shots[i - 1].id === marker.shotId && shots[i - 1].sceneIndex === shots[i].sceneIndex ? 'preceding' : null;
 }
 export function validStudioEditArtifact(artifact, marker) {
-  return Boolean([STILL_EDIT,MOTION_EDIT].includes(marker?.policy) && artifact && Object.keys(artifact).sort().join(',') === 'policy,sha256,shotId,sourceSha256'
+  return Boolean([STILL_EDIT,MOTION_EDIT,GARMENT_GRADE].includes(marker?.policy) && artifact && Object.keys(artifact).sort().join(',') === 'policy,sha256,shotId,sourceSha256'
     && artifact.policy === marker.policy && artifact.shotId === marker.shotId && HASH.test(artifact.sha256 || '')
     && HASH.test(artifact.sourceSha256 || '') && artifact.sha256 !== artifact.sourceSha256);
 }
 function canonicalStudioArtifact({ policy, shotId, sha256, sourceSha256 }) { return { policy, shotId, sha256, sourceSha256 }; }
 function studioBinding(job, original, artifact, role) {
   const marker = job.studioReviewEdit;
-  requireValue(validStudioEditArtifact(artifact, marker) && marker.policy === studioEditPolicy(job.manifest) && marker.version === 1 && marker.ownerHash === job.ownerHash
+  requireValue(validStudioEditArtifact(artifact, marker) && matchesStudioEditPolicy(marker,job.manifest) && marker.version === 1 && marker.ownerHash === job.ownerHash
     && marker.preparedId === job.id && marker.manifestHash === job.manifestHash && HASH.test(marker.priorBindingHash || '')
     && HASH.test(marker.priorReceiptHash || '') && (role === 'current' ? original.outputHash : original.precedingOutputHash) === marker.sourceOutputHash
     && !job.visualReviewRecovery && !job.assembledVisualReviewRecovery);
   if (role === 'current' && original.precedingOutputHash) {
-    requireValue(marker.sourceFrameHashes?.length === 4 && original.frameHashes[3] === marker.sourceFrameHashes[3]);
+    requireValue(marker.sourceFrameHashes?.length === 4 && original.frameHashes.at(-1) === marker.sourceFrameHashes[3]);
   }
   return { ...original, version: 7, policy: marker.policy, role, studioEditArtifact: canonicalStudioArtifact(artifact),
     grantHash: digest(JSON.stringify(marker)), priorBindingHash: marker.priorBindingHash, priorReceiptHash: marker.priorReceiptHash };
@@ -334,8 +342,8 @@ function stageBindingClaim(job, shotId, bindingHash) {
   if (studioInsertReviewBinding(job, job.manifest.shots[index], job.manifest.shots[index - 1])) return {
     path: `production/visual-review-bindings/${job.ownerHash}/${job.id}/${STUDIO_INSERT_ASSET.id}/${digest(shotId)}.json`,
     value: {version: 1, policy: STUDIO_INSERT_ASSET.id, grantHash: digest(JSON.stringify(job.studioInsert)), manifestHash: job.manifestHash, shotId, bindingHash}};
-  if (studioReviewRole(job, shotId)) return { path: `production/visual-review-bindings/${job.ownerHash}/${job.id}/${studioEditPolicy(job.manifest)}/${digest(shotId)}.json`,
-    value: { version: 1, policy: studioEditPolicy(job.manifest), grantHash: digest(JSON.stringify(job.studioReviewEdit)), manifestHash: job.manifestHash, shotId, bindingHash } };
+  if (studioReviewRole(job, shotId)) return { path: `production/visual-review-bindings/${job.ownerHash}/${job.id}/${job.studioReviewEdit.policy}/${digest(shotId)}.json`,
+    value: { version: 1, policy: job.studioReviewEdit.policy, grantHash: digest(JSON.stringify(job.studioReviewEdit)), manifestHash: job.manifestHash, shotId, bindingHash } };
   requireValue(job.visualReviewRecovery);
   const evidence = job.visualEvidenceRecovery?.shotId === shotId;
   const finalEditorial = job.visualFinalEditorialRecovery?.shotId === shotId;
@@ -371,7 +379,7 @@ async function verifyEditedBoundary(job, binding, read) {
     && prior.bindingHash === claim.bindingHash && digest(JSON.stringify(prior.binding)) === claim.bindingHash
     && prior.binding.shotId === editedShotId && prior.binding.grantHash === binding.grantHash
     && JSON.stringify(prior.binding.studioEditArtifact) === JSON.stringify(binding.studioEditArtifact)
-    && prior.binding.frameHashes[2] === binding.frameHashes.at(-1) && verifiedVisualDecision(prior.decision, true).passed);
+    && prior.binding.frameHashes[isGradedShot(job,editedShotId) ? 7 : 2] === binding.frameHashes.at(-1) && verifiedVisualDecision(prior.decision, true).passed);
 }
 // Measure decoded luminance across four intervals. JPEG byte differences or a
 // single cut between two stills cannot establish movement throughout an insert.
@@ -589,6 +597,7 @@ export function createFilmVisualReviewService({ read = readRecord, write = write
     const checkCast = reviewsCast(job.manifest);
     const staged = job.manifest.productionPlan?.stagingVersion===1;
     const dialogueReview = stagedDialogue(job.manifest,shot);
+    const gradeReview = studio && binding.role === 'current' && isGradedShot(job,shot.id);
     const decisionSchema = requestAdvice ? continuityAdviceSchema : evidence ? evidenceVisualReviewSchema
       : stageAware ? stageVisualReviewSchema : checkCast ? castVisualReviewSchema : visualReviewSchema;
     const path = visualReceiptPath(job.ownerHash, id, bindingHash);
@@ -597,7 +606,9 @@ export function createFilmVisualReviewService({ read = readRecord, write = write
       requireValue(value?.version === binding.version && acceptsVisualReceiptModel(job, value.model) && value.state === 'reviewed'
         && (!singleAttempt || value.attempts === 1)
         && value.bindingHash === bindingHash && digest(JSON.stringify(value.binding)) === bindingHash);
-      const { passed } = stageAware ? verifiedStageVisualDecision(value.decision, frames.length, evidence) : verifiedVisualDecision(value.decision, checkCast);
+      const quality = stageAware ? verifiedStageVisualDecision(value.decision, frames.length, evidence) : verifiedVisualDecision(value.decision, checkCast);
+      const fabricPassed = !gradeReview || value.materialPerformance === verifiedFabric;
+      const passed = quality.passed && fabricPassed;
       return { version: 1, ...(studio || stageAware ? { reviewVersion: binding.version } : {}), bindingHash, manifestHash: job.manifestHash, shotId, passed, receiptPath: path,
         ...(binding.studioInsert ? {studioInsert:binding.studioInsert} : {}),
         ...(dialogueReview ? {performance:performanceProof(value.performance,shot,bindingHash,binding.frameHashes)} : {}),
@@ -605,7 +616,7 @@ export function createFilmVisualReviewService({ read = readRecord, write = write
         ...(assembled ? { assembledArtifact: binding.assembledArtifact } : {}),
         ...(finalEditorial ? { editorialRevision: finalEditorialRevision(job, shot) }
           : editorial && editorialRevision(job, shot) ? { editorialRevision: editorialRevision(job, shot) } : {}),
-        ...(!passed ? { failureReason: visualDecisionFailure(value.decision) } : {}) };
+        ...(!passed ? { failureReason: fabricPassed ? visualDecisionFailure(value.decision) : 'VISUAL_CONTINUITY_MISMATCH' } : {}) };
     };
     if (selection) {
       requireValue(input.selectionBindingHash===bindingHash && binding.version===1 && !binding.studioInsert && !binding.cutaway && old?.etag && old.value.state==='reviewed');
@@ -704,12 +715,13 @@ export function createFilmVisualReviewService({ read = readRecord, write = write
             + (dialogueReview ? ' '+performanceInstructions : '')
             + (seedancePlan(job.manifest) ? ' For characters without an approved photo, compare the saved description, wardrobe direction and consistency across samples. Do not assume an unseen photographic likeness.' : '') + (checkCast ? ' ' + CAST_REVIEW_DIRECTION : '') + (assembled ? ' ' + assembledInstructions : stageAware ? ' ' + stageInstructions : '')
             + (seedancePlan(job.manifest) && !independent && !shot.characterIds.length ? ' The intended cast list is empty. Evaluate the people actually visible for coherent appearance, anatomy, outfit continuity and duplication, and apply any people or action requirements in the original direction. No named likeness is assigned.' : '')
-            + (studio ? ` The ${binding.role === 'current' ? 'current cut' : 'preceding same-scene frame'} uses ${paced ? 'a continuous moving excerpt from the original footage' : 'a documentary hold with subtle camera movement taken from the original footage'}. Evaluate the actual samples against all original scene, action, wardrobe, cast and image requirements.` : '')
+            + (gradeReview ? ' Inspect the nine current pictures in order. The local treatment changed only the tracked fabric. Confirm that the cloth itself is visibly black while being folded and packed into the trunk, and that hands, skin, background, highlights and moving edges remain natural. Darkness due only to shadow or concealment inside the trunk is insufficient. Return the observed materialPerformance. Keep all original scene, action and cast checks.' : '')
+            + (studio && binding.policy !== GARMENT_GRADE ? ` The ${binding.role === 'current' ? 'current cut' : 'preceding same-scene frame'} uses ${paced ? 'a continuous moving excerpt from the original footage' : 'a documentary hold with subtle camera movement taken from the original footage'}. Evaluate the actual samples against all original scene, action, wardrobe, cast and image requirements.` : '')
             + (requestAdvice && paced ? ' Record the original wardrobe mismatch before suggesting an edit. Choose first, middle or last only when retaining the continuous three quarters of the current cut around that sample could preserve the whole scripted action and cast while removing the conflicting wardrobe. Otherwise choose none.' : '')
             + (staged && (requestAdvice || studio) ? ' '+motionDirection : '')
             + (requestAdvice && !paced ? ' Evaluate the unedited frames and record the original decision first. For continuityEdit, choose none unless there is a wardrobe mismatch and one of the three current samples could independently fulfill the complete original visual direction using only that still and a subtle camera movement for the entire cut. Required physical or narrative action must remain visible; never suggest a freeze for action that must unfold. If specific characters are assigned, their appearance and cast must be consistent and the proposed sample must retain all required people, outfits and performances. Only choose first, middle or last when that exact current-cut sample would genuinely correct the wardrobe issue without creating other issues. Exclude the preceding frame from these choices.' : '')
             + (seedancePlan(job.manifest) ? ' The authoritative appearanceReference field states which evidence was actually supplied. When it is description-and-cross-frame-consistency, no portrait was supplied: evaluate visible consistency across these samples and the descriptive traits. A creative description referring to a supplied or labeled portrait does not create that missing reference, and photographic likeness is not being verified. Do not fail solely because that absent portrait cannot be compared. All physical scene, cast, wardrobe, image integrity and action requirements still apply; retain unverifiable or mismatch when the samples do not establish them.' : '')
-            + (editorial ? ' When an editorialRevision is present, it is an approved change to the requested scene action. Evaluate the effective scene.visual, which contains that revised action, rather than requiring the superseded originalAction in the audit record. This is a changed editorial requirement, not evidence the original micro-action occurred. It does not waive any other action, cast, appearance, clothing or image-integrity requirement, and it never requires a pass.' : ''), input: [{ role: 'user', content }], text: { format: { type: 'json_schema', name: 'film_visual_review', strict: true, schema: dialogueReview ? withPerformanceSchema(decisionSchema) : decisionSchema } } }) });
+            + (editorial ? ' When an editorialRevision is present, it is an approved change to the requested scene action. Evaluate the effective scene.visual, which contains that revised action, rather than requiring the superseded originalAction in the audit record. This is a changed editorial requirement, not evidence the original micro-action occurred. It does not waive any other action, cast, appearance, clothing or image-integrity requirement, and it never requires a pass.' : ''), input: [{ role: 'user', content }], text: { format: { type: 'json_schema', name: 'film_visual_review', strict: true, schema: gradeReview ? materialSchema(decisionSchema) : dialogueReview ? withPerformanceSchema(decisionSchema) : decisionSchema } } }) });
       if (!response.ok) {
         await response.body?.cancel();
         // A confirmed rate-limit rejection is not an executed review. Retry at
@@ -726,9 +738,14 @@ export function createFilmVisualReviewService({ read = readRecord, write = write
         && !result.output?.some(item => item.type === 'refusal' || item.content?.some(part => part.type === 'refusal')));
     } catch (error) { if (error?.code === 'VISUAL_REVIEW_RATE_LIMITED') throw error; throw failure('VISUAL_REVIEW_UNCERTAIN'); }
     const raw = result.output?.flatMap(item => item.content || []).filter(item => item.type === 'output_text').map(item => item.text).join('');
-    let decision, continuityEdit, performance;
+    let decision, continuityEdit, performance, materialPerformance;
     try {
       decision = JSON.parse(raw);
+      if (gradeReview) {
+        materialPerformance = decision.materialPerformance;
+        requireValue(materialFindings.includes(materialPerformance));
+        delete decision.materialPerformance;
+      }
       if (dialogueReview) {
         performance=decision.performance;
         performanceProof(performance,shot,bindingHash,binding.frameHashes);
@@ -748,7 +765,7 @@ export function createFilmVisualReviewService({ read = readRecord, write = write
     if (!await authorize(input)) throw failure('VISUAL_REVIEW_AUTH_REQUIRED');
     await validateRecoveries();
     if (singleAttempt) await verifyStageBindingClaim(job, shotId, bindingHash, read);
-    const value = { ...claim.value, state: 'reviewed', decision, ...(performance ? {performance} : {}), ...(continuityEdit ? { continuityEdit, continuityEditVersion: paced ? 2 : 1 } : {}), reviewedAt: new Date(now()).toISOString() };
+    const value = { ...claim.value, state: 'reviewed', decision, ...(materialPerformance ? {materialPerformance} : {}), ...(performance ? {performance} : {}), ...(continuityEdit ? { continuityEdit, continuityEditVersion: paced ? 2 : 1 } : {}), reviewedAt: new Date(now()).toISOString() };
     try { await write(path, value, claim.etag); }
     catch { const recovered = await read(path); if (recovered?.value.state === 'reviewed') return receipt(recovered.value); throw failure('VISUAL_REVIEW_UNCERTAIN'); }
     return receipt(value);
@@ -823,10 +840,11 @@ export async function verifyFilmVisualReceipts({ email, id, manifestHash, manife
       requireValue(Array.isArray(stored.binding.frameHashes) && stored.binding.frameHashes.length === frameCount
         && stored.binding.frameHashes.every(value => HASH.test(value || '')));
       if (studio) {
+        if (isGradedShot(job,shot.id)) requireValue(stored.materialPerformance === verifiedFabric);
         const original = { version: 1, manifestHash, shotId: shot.id, outputHash: stored.binding.outputHash,
           precedingOutputHash: stored.binding.precedingOutputHash, frameHashes: stored.binding.frameHashes, ...expectedCutaway };
         requireValue(digest(JSON.stringify(studioBinding(job, original, studioEditArtifact, role))) === proof.bindingHash);
-        if (role === 'current') editedLastFrame = stored.binding.frameHashes[2];
+        if (role === 'current') editedLastFrame = stored.binding.frameHashes[isGradedShot(job,shot.id) ? 7 : 2];
         else requireValue(stored.binding.frameHashes.at(-1) === editedLastFrame);
         continue;
       }

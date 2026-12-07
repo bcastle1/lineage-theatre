@@ -49,3 +49,9 @@ On September 20, the signed-in Intuit dashboard showed the existing Lineage Thea
 - FFmpeg assembled and decoded a 15-second technical sample with audio and 450 frames. This is assembly evidence only.
 - In-browser fictional-account checks confirmed completed status, private MP4 metadata, advancing playback and a download event. Desktop and 390-pixel mobile delivery layouts fit without overflow; the recovered verification tab had no warning/error console entries. One earlier browser tab crashed during the playback/viewport-switch sequence; a fresh tab completed the mobile checks.
 - The default worker's read-only check still reports the missing provider/storage configuration. No real render, charge, refund, signed merchant review or Intuit submission occurred during these checks.
+
+## Private fabric color correction
+
+For a wordless shot with a verified wardrobe-only failure, the worker first checks whether the original footage contains a usable continuous segment. If the independent reviewer finds none, a studio editor can register a tracked grayscale matte for the garment and original clip. Run `node scripts/register-garment-grade.mjs` with the owner, preparation ID, manifest hash, shot ID, private original file and its approved SHA-256, then the private matte file and its approved SHA-256. The default checks eligibility and media. Adding `--apply` registers the correction after editorial review.
+
+The queue picks up a registered correction automatically. The worker verifies the original and matte, grades the tracked fabric, retains the original sound, and sends nine frames and the preceding boundary to visual review. The reviewer must confirm the specified black garment, packing action, and natural skin and fabric edges. Other outstanding picture or dialogue findings still require their own corrections.

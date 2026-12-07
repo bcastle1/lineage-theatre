@@ -43,6 +43,8 @@
 !deploy/
 !deploy/worker/
 !scripts/studio-insert-clip.mjs
+!scripts/grade-film-material.py
+!scripts/register-garment-grade.mjs
 !deploy/worker/assets/
 !deploy/worker/assets/black-taffeta-chapel-light-v1.mp4
 !deploy/worker/Dockerfile

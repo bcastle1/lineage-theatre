@@ -202,8 +202,18 @@ export function createProductionQueue({ read = readRecord, write = writeRecord, 
       && !value.continuitySelectionChecked && value.lastFailure?.stage === 'visual-review' && value.lastFailure.reason === 'VISUAL_CONTINUITY_MISMATCH';
     const inspectOriginals = value.state === 'attention' && value.authorizationKind === PRERENDER_FLOW
       && !value.originalRecoveryChecked && !value.lastFailure && value.lastResult === 'PRERENDER_SHOT_FAILED';
-    if (value.state !== 'pending' && !inspectStopped && !inspectStudioHold && !inspectOriginals && !inspectSelection) return null;
+    const inspectGrade = value.state === 'attention' && value.authorizationKind === PRERENDER_FLOW
+      && value.continuitySelectionChecked && !value.garmentGradeRegistrationHash && HEX.test(value.continuitySelection?.bindingHash)
+      && value.lastFailure?.stage === 'visual-review' && value.lastFailure.reason === 'VISUAL_CONTINUITY_MISMATCH';
+    if (value.state !== 'pending' && !inspectStopped && !inspectStudioHold && !inspectOriginals && !inspectSelection && !inspectGrade) return null;
     if (path !== productionQueuePath(value.email, value.id) || !/^[a-f0-9]{64}$/.test(value.orderId || "") || !/^[a-f0-9]{64}$/.test(value.manifestHash || "")) throw blocked();
+    let registrationHash;
+    if (inspectGrade) {
+      const { garmentGradeRegistrationPath } = await import('./studio-garment-grade.mjs');
+      const registration = (await read(garmentGradeRegistrationPath({ ownerHash:digest(value.email), id:value.id })))?.value;
+      if (registration) registrationHash = digest(JSON.stringify(registration));
+      else if (!inspectStudioHold) return null;
+    }
     if (inspectStopped || inspectOriginals) {
       const job = await film.getPrepared({ email: value.email, id: value.id });
       if (job.status !== 'failed' || job.manifestHash !== value.manifestHash || !job.shots.some(shot => shot.status === 'failed')
@@ -231,6 +241,7 @@ export function createProductionQueue({ read = readRecord, write = writeRecord, 
     const token = uuid();
     // Assembly is local CPU work. Expired claims never publish a completion.
     const next = { ...value, ...(inspectStopped ? { state: 'pending', siblingRecoveryChecked: true } : {}),
+      ...(registrationHash ? { state:'pending', garmentGradeRegistrationHash:registrationHash } : {}),
       ...(inspectSelection ? { continuitySelectionChecked:true, ...(selection ? {state:'pending',continuitySelection:selection} : {}) } : {}),
       ...(inspectOriginals ? { state: 'pending', originalRecoveryChecked: true } : {}),
       ...(inspectStudioHold ? { state: 'pending', studioEditChecked: true } : {}),
@@ -343,9 +354,19 @@ export function createProductionQueue({ read = readRecord, write = writeRecord, 
       const held = storedFinishingFailure(job);
       let continuitySelectionShotId;
       if (held?.state === "attention") {
-        const updated = held.stage === 'visual-review' && held.reason === 'VISUAL_CONTINUITY_MISMATCH' ? await scheduleEdit(job) : null;
+        const { garmentGradeRegistrationHash, continuitySelection } = ticket.value;
+        let updated;
+        if (held.stage === 'visual-review' && held.reason === 'VISUAL_CONTINUITY_MISMATCH') {
+          if (!garmentGradeRegistrationHash) updated = await scheduleEdit(job);
+          else if (!job.studioReviewEdit && continuitySelection && await currentStudioGrant(job)) {
+            const registeredGrade = { registrationHash:garmentGradeRegistrationHash, shotId:continuitySelection.shotId,
+              priorBindingHash:continuitySelection.bindingHash };
+            updated = await film.scheduleStudioReviewEdit({ ...input, manifestHash:job.manifestHash, registeredGrade,
+              stillOwned:() => currentStudioGrant(job) });
+          }
+        }
         if (updated) job = updated;
-        else if (held.stage === 'visual-review' && held.reason === 'VISUAL_CONTINUITY_MISMATCH' && !job.studioReviewEdit
+        else if (!garmentGradeRegistrationHash && held.stage === 'visual-review' && held.reason === 'VISUAL_CONTINUITY_MISMATCH' && !job.studioReviewEdit
           && stagedFilm(job.manifest) && ticket.value.continuitySelection?.shotId && await currentStudioGrant(job)) {
           continuitySelectionShotId = ticket.value.continuitySelection.shotId;
         } else { await finishTicket("attention", "REVIEW_REQUIRED", held); return { state: "attention" }; }

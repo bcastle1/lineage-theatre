@@ -8,15 +8,42 @@ import { promisify } from 'node:util';
 import { digest } from '../api/_lib/auth.mjs';
 import { visualSampleTimes } from '../api/_lib/film-visual-review.mjs';
 import { extractVisualFrame } from '../scripts/review-film-visuals.mjs';
-import { applyStudioReviewEdit, studioEditFileHash } from '../scripts/apply-studio-review-edit.mjs';
+import { applyStudioReviewEdit, renderGarmentGrade, studioEditFileHash } from '../scripts/apply-studio-review-edit.mjs';
 
 const exec = promisify(execFile), ffmpeg = process.env.FFMPEG_PATH || 'ffmpeg';
 const available = spawnSync(ffmpeg, ['-version'], { stdio: 'ignore', windowsHide: true }).status === 0;
+const python = process.env.LINEAGE_TTS_PYTHON || process.env.LINEAGE_TEST_PYTHON || 'python3';
 const sampleColor = async (path, at) => {
   const { stdout } = await exec(ffmpeg, ['-v','error','-ss',String(at),'-i',path,'-frames:v','1','-vf','scale=1:1',
     '-f','rawvideo','-pix_fmt','rgb24','pipe:1'], { encoding: 'buffer', windowsHide: true });
   return Array.from(stdout);
 };
+
+test('the tracked fabric treatment changes the masked material, keeps the surrounding image and copies the audio timeline',
+  {skip:!available || spawnSync(python,['-c','import numpy'],{stdio:'ignore',windowsHide:true}).status!==0},async()=>{
+    const root=await mkdtemp(join(tmpdir(),'lineage-tracked-grade-'));
+    try {
+      const source=join(root,'source.mp4'), mask=join(root,'mask.mkv'), out=join(root,'graded.mp4');
+      const options={windowsHide:true}, size='s=1920x1080:r=12:d=1';
+      await exec(ffmpeg,['-v','error','-f','lavfi','-i','color=c=wheat:'+size,'-f','lavfi','-i','sine=duration=1',
+        '-vf','drawbox=x=1200:y=200:w=200:h=200:color=red:t=fill','-c:v','libx264','-preset','ultrafast',
+        '-threads','2','-pix_fmt','yuv420p','-c:a','aac',source],options);
+      await exec(ffmpeg,['-v','error','-f','lavfi','-i','color=black:'+size,
+        '-vf','format=gray,drawbox=x=200:y=200:w=400:h=200:color=white:t=fill','-pix_fmt','gray','-c:v','ffv1',mask],options);
+      const edit={policy:'studio-garment-grade-v1',recipe:'black-taffeta-v1',shotId:'cloth',sourceSha256:await studioEditFileHash(source),
+        matteSha256:await studioEditFileHash(mask),width:1920,height:1080,frameCount:12,frameRate:'12/1',sourceDurationMs:1000};
+      const receipt=await renderGarmentGrade({edit,sourcePath:source,mattePath:mask,outputPath:out,work:root,ffmpeg,python});
+      assert.equal(receipt.sha256,await studioEditFileHash(out));
+      const pixel=async(file,x)=>Array.from((await exec(ffmpeg,['-v','error','-i',file,'-frames:v','1','-vf',
+        'crop=2:2:'+x+':260,scale=1:1','-f','rawvideo','-pix_fmt','rgb24','pipe:1'],{...options,encoding:'buffer'})).stdout);
+      const cloth=await pixel(out,400), reference=await pixel(source,400);
+      assert.ok(Math.min(...reference)-Math.max(...cloth)>80);
+      const surround=await pixel(out,1240), originalSurround=await pixel(source,1240);
+      assert.ok(surround.every((v,i)=>Math.abs(v-originalSurround[i])<3));
+      await assert.rejects(renderGarmentGrade({edit:{...edit,matteSha256:'0'.repeat(64)},
+        sourcePath:source,mattePath:mask,outputPath:out,work:root,ffmpeg,python}),{code:'STUDIO_EDIT_MEDIA_INVALID'});
+    } finally { await rm(root,{recursive:true,force:true}); }
+});
 
 test('native 1080p studio edit uses the approved scene, preserves every AAC packet and timestamp, and reproduces the same bytes', { skip: !available }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'lineage-studio-media-'));

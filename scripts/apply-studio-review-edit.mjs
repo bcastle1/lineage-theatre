@@ -2,12 +2,14 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mediaFileHash as studioEditFileHash } from './media-file-hash.mjs';
 export { mediaFileHash as studioEditFileHash } from './media-file-hash.mjs';
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { get } from '@vercel/blob';
 import { basename, dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { extractVisualFrame } from './review-film-visuals.mjs';
 import { visualSampleTimes } from '../api/_lib/film-visual-review.mjs';
-import { MOTION_EDIT, studioEditPolicy } from '../api/_lib/studio-edit-policy.mjs';
+import { GARMENT_GRADE, MOTION_EDIT, studioEditPolicy } from '../api/_lib/studio-edit-policy.mjs';
 
 const exec = promisify(execFile);
 const error = () => Object.assign(new Error('The studio continuity edit could not be verified.'), { code: 'STUDIO_EDIT_MEDIA_INVALID' });
@@ -86,9 +88,71 @@ async function renderStudioEdit({ sourcePath, outputPath, sampleAtMs, work, moti
   } finally { await rm(dir, { recursive: true, force: true }); }
 }
 
-export async function applyStudioReviewEdit({ job, clips, work, ffmpeg, ffprobe }) {
+export async function renderGarmentGrade({ edit, sourcePath, mattePath, outputPath, work,
+  ffmpeg = process.env.FFMPEG_PATH || 'ffmpeg', ffprobe,
+  python = process.env.LINEAGE_TTS_PYTHON || '/opt/soundtrack/bin/python' }) {
+  ffprobe ||= basename(ffmpeg).toLowerCase() === 'ffmpeg.exe' ? join(dirname(ffmpeg),'ffprobe.exe') : join(dirname(ffmpeg),'ffprobe');
+  need(edit.policy === GARMENT_GRADE && edit.recipe === 'black-taffeta-v1'
+    && await studioEditFileHash(sourcePath) === edit.sourceSha256 && await studioEditFileHash(mattePath) === edit.matteSha256);
+  const before = await clipProfile(ffprobe,sourcePath);
+  const matte = JSON.parse(await run(ffprobe,['-v','error','-protocol_whitelist','file,pipe','-show_streams','-show_format',
+    '-show_frames','-show_entries','stream=codec_name,codec_type,pix_fmt,width,height:format=format_name:frame=best_effort_timestamp_time',
+    '-of','json',mattePath]));
+  const [track] = matte.streams;
+  const [numerator,denominator] = before.video.avg_frame_rate.split('/').map(Number);
+  need(edit.width === before.video.width && edit.height === before.video.height && edit.frameCount === before.frameCount
+    && edit.frameRate === before.video.avg_frame_rate && Math.abs(edit.sourceDurationMs - before.seconds * 1000) <= 1
+    && matte.format.format_name.split(',').includes('matroska') && matte.streams.length === 1 && track.codec_name === 'ffv1'
+    && track.pix_fmt === 'gray' && track.width === edit.width && track.height === edit.height && matte.frames.length === before.frameCount
+    && matte.frames.every((frame,i) => Math.abs(Number(frame.best_effort_timestamp_time) - i * denominator/numerator) <= .001));
+  const timescale = before.video.time_base.split('/')[1];
+  const dir = await mkdtemp(join(await realpath(work),'studio-color-'));
+  try {
+    const silent = join(dir,'silent.mp4');
+    await run(python,[fileURLToPath(new URL('./grade-film-material.py',import.meta.url)),ffmpeg,sourcePath,mattePath,silent,
+      String(edit.width),String(edit.height),String(edit.frameCount),before.video.avg_frame_rate,timescale]);
+    await run(ffmpeg,['-v','error','-nostdin','-n','-xerror','-protocol_whitelist','file,pipe','-i',silent,'-i',sourcePath,
+      '-map','0:v:0','-map','1:a:0','-c','copy','-video_track_timescale',timescale,'-map_metadata','-1',
+      '-fflags','+bitexact','-movflags','+faststart',outputPath]);
+    const after = await clipProfile(ffprobe,outputPath);
+    need(jsonHash(before) === jsonHash(after) && await studioEditFileHash(sourcePath) === edit.sourceSha256
+      && await studioEditFileHash(mattePath) === edit.matteSha256);
+    const sha256 = await studioEditFileHash(outputPath);
+    need(sha256 !== edit.sourceSha256);
+    return {sha256,sourceSha256:edit.sourceSha256,shotId:edit.shotId,policy:edit.policy};
+  } finally { await rm(dir,{recursive:true,force:true}); }
+}
+
+async function applyGarmentGrade({job, clips, work, ffmpeg, ffprobe, edit, index, source, getMatte}) {
+  need(index >= 0 && source?.shotId === edit.shotId && job.shots[index].status === 'completed'
+    && edit.sourceOutputHash === jsonHash(job.shots[index].output) && !source.audioPath && !source.textCorrection
+    && /^[a-f0-9]{64}$/.test(edit.matteSha256) && Number.isSafeInteger(edit.matteSizeBytes)
+    && edit.matteSizeBytes > 0 && edit.matteSizeBytes <= 32 * 1024 * 1024);
+  const blob = await getMatte(edit.mattePath,{access:'private',useCache:false});
+  need(blob?.stream && blob.blob?.pathname === edit.mattePath && blob.blob.size === edit.matteSizeBytes);
+  const reader = blob.stream.getReader(), parts = [];
+  let count = 0;
+  try {
+    for (;;) {
+      const {done,value} = await reader.read();
+      if (done) break;
+      count += value.byteLength;
+      need(count <= edit.matteSizeBytes);
+      parts.push(value);
+    }
+  } finally { await reader.cancel().catch(()=>{}); }
+  need(count === edit.matteSizeBytes);
+  const mattePath = join(work,'studio-material-matte.mkv'), outputPath = join(work,'studio-material-grade.mp4');
+  await writeFile(mattePath,Buffer.concat(parts),{flag:'wx'});
+  const studioEditArtifact = await renderGarmentGrade({edit,sourcePath:source.path,mattePath,outputPath,work,ffmpeg,ffprobe});
+  return {clips:clips.map((row,i)=>i===index ? {...row,path:outputPath} : row),studioEditArtifact};
+}
+
+export async function applyStudioReviewEdit({ job, clips, work, ffmpeg, ffprobe, getMatte = get }) {
   const edit = job.studioReviewEdit, index = job.manifest.shots.findIndex(s => s.id === edit?.shotId);
   const shot = job.manifest.shots[index], source = clips[index], stored = job.shots[index];
+  if (edit?.policy === GARMENT_GRADE)
+    return applyGarmentGrade({job,clips,work,ffmpeg,ffprobe,edit,index,source,getMatte});
   need(index >= 0 && edit.policy === studioEditPolicy(job.manifest) && source?.shotId === shot.id && stored?.id === shot.id
     && !source.audioPath && !source.textCorrection && stored.output?.contentType === 'video/mp4' && !stored.output.audio
     && edit.sourceOutputHash === jsonHash(stored.output) && [0, 1, 2].includes(edit.sampleIndex)

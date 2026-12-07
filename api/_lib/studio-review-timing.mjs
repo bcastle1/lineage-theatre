@@ -4,7 +4,8 @@ import { studioReviewRole, validStudioEditArtifact, verifiedVisualDecision, visu
 import { cutawayIdFor, cutawayOperationIdentity } from './fal-policy-cutaway.mjs';
 import { FAL_MODELS, falRequestPath } from './fal-client.mjs';
 
-import { studioEditPolicy } from './studio-edit-policy.mjs';
+import { GARMENT_GRADE, matchesStudioEditPolicy } from './studio-edit-policy.mjs';
+import { verifyRegisteredGarmentGrade } from './studio-garment-grade.mjs';
 const hash = /^[a-f0-9]{64}$/;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const unknown = () => ({ state: 'unknown', phase: 'studio-review' });
@@ -78,7 +79,7 @@ async function replacementTiming({ job, queue, email, studioFunded, now }, read)
 // Read those immutable bindings directly; never enumerate customers' footage
 // or write progress from a library request.
 async function correctionReview(job, shotId, grantHash, read) {
-  const policy = studioEditPolicy(job.manifest);
+  const policy = job.studioReviewEdit.policy;
   const claim = (await read(`production/visual-review-bindings/${job.ownerHash}/${job.id}/${policy}/${digest(shotId)}.json`))?.value;
   if (!claim) return null;
   if (claim.version !== 1 || claim.policy !== policy || claim.grantHash !== grantHash || claim.shotId !== shotId
@@ -92,7 +93,9 @@ async function correctionReview(job, shotId, grantHash, read) {
     || sha(receipt.binding) !== claim.bindingHash || !Number.isFinite(time(receipt.createdAt))) throw Error();
   if (receipt.state === 'submitting') return { start: time(receipt.createdAt) };
   if (receipt.state !== 'reviewed' || !Number.isFinite(time(receipt.reviewedAt)) || time(receipt.reviewedAt) < time(receipt.createdAt)) throw Error();
-  return { start: time(receipt.createdAt), end: time(receipt.reviewedAt), passed: verifiedVisualDecision(receipt.decision, true).passed,
+  const materialPassed = policy !== GARMENT_GRADE || shotId !== job.studioReviewEdit.shotId
+    || receipt.materialPerformance === 'black-fabric-folded-and-packed';
+  return { start: time(receipt.createdAt), end: time(receipt.reviewedAt), passed: materialPassed && verifiedVisualDecision(receipt.decision, true).passed,
     artifactHash: receipt.binding.studioEditArtifact.sha256 };
 }
 
@@ -122,9 +125,10 @@ export async function studioReviewTiming({ job, queue, email, studioFunded, stag
       return failure?.state === 'retrying' && queue.state === 'pending' ? scheduled(queue, now) : unknown();
     }
     if (failure?.state === 'attention' || queue.state === 'attention') return unknown();
-    if (queue.state !== 'pending' || edit.version !== 1 || edit.policy !== studioEditPolicy(job.manifest) || edit.ownerHash !== job.ownerHash
+    if (queue.state !== 'pending' || edit.version !== 1 || !matchesStudioEditPolicy(edit, job.manifest) || edit.ownerHash !== job.ownerHash
       || edit.preparedId !== job.id || edit.manifestHash !== job.manifestHash || sha(job.manifest) !== job.manifestHash
       || !hash.test(edit.priorBindingHash || '') || !hash.test(edit.priorReceiptHash || '')) return unknown();
+    if (edit.policy === GARMENT_GRADE) await verifyRegisteredGarmentGrade({ job, email, id: job.id }, { read });
     const started = time(job.studioReviewEditStartedAt ?? job.lastCheckedAt);
     if (!Number.isFinite(started) || started > now) return unknown();
     if (!uuid.test(queue.lease?.token || '') || !Number.isFinite(queue.lease.expiresAt) || queue.lease.expiresAt <= now) return scheduled(queue, now);
@@ -156,6 +160,9 @@ export async function studioReviewTiming({ job, queue, email, studioFunded, stag
     if (observations[next] || priorCorrected) {
       return windowAt('reviewing', observations[next]?.start ?? priorCorrected.end, low, high + 16_000, now);
     }
+    // Until the graded review starts, the ordinary stage estimate applies.
+    // The original motion-edit benchmark measures a different encode.
+    if (edit.policy === GARMENT_GRADE) return null;
     const setup = time(prior.createdAt) - time(job.finishingStartedAt);
     const duration = targets[0].targetDurationMs;
     if (!Number.isFinite(setup) || setup < 0 || setup > 300_000 || !Number.isFinite(duration) || duration < 1000 || duration > 30_000) return unknown();

@@ -12,7 +12,7 @@ import { validatePrerenderCutaway } from './prerender-cutaway.mjs';
 import { validateStudioInsert } from './studio-insert.mjs';
 import { continuitySelectionPath, disjointContinuityCuts, wordlessContinuityCut, readContinuitySelection } from './film-continuity-selection.mjs';
 
-import { STILL_EDIT, MOTION_EDIT, studioEditPolicy } from './studio-edit-policy.mjs';
+import { STILL_EDIT, MOTION_EDIT, GARMENT_GRADE, studioEditPolicy } from './studio-edit-policy.mjs';
 export const STUDIO_REVIEW_EDIT_POLICY = STILL_EDIT;
 const HASH = /^[a-f0-9]{64}$/, UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const sha = value => digest(JSON.stringify(value));
@@ -109,8 +109,8 @@ async function editContext({ email, id, job, proof }, read) {
   if (job.prerenderCutaway) {
     await validatePrerenderCutaway({ email, id, job, shotId: job.prerenderCutaway.shotId }, { read });
   } else need(!job.shots.some(s => s.recovery));
-  if (wordlessContinuityCut(job,shot)) await verifyNativeSource(job,shot,job.shots[index],read);
-  return {index, shot, prior, grant, originalBinding};
+  const sourceProviderReceiptHash=wordlessContinuityCut(job,shot) ? await verifyNativeSource(job,shot,job.shots[index],read) : null;
+  return {index, shot, prior, grant, originalBinding, sourceProviderReceiptHash};
 }
 
 async function verifyNativeSource(job, shot, row, read) {
@@ -124,6 +124,7 @@ async function verifyNativeSource(job, shot, row, read) {
     && falMediaUrl(video.url)===row.output.url && row.output.contentType==='video/mp4'
     && (!video.file_size || video.file_size===row.output.sizeBytes));
   if (contract.endpoint===FAL_MODELS.seedanceText) need(provider.inputHash===sha(falShotInput(job.manifest,contract,'seedance',{})));
+  return sha(provider);
 }
 
 // The bounded supplementary review is restricted to a native wordless cut.
@@ -145,6 +146,16 @@ export async function verifyContinuitySelectionCandidate(input,{read=readRecord}
     checkMissingAdvice(job,context);
     return true;
   } catch(error) { if(expectedRejections.has(error?.code)) return false; throw error; }
+}
+
+// Used both when the studio registers a matte and later when the purchased film
+// is opened. Only the first of those operations requires an active unpaid queue.
+export async function verifiedWordlessGradeContext(input,{read=readRecord}={}) {
+  const context=await editContext(input,read);
+  checkMissingAdvice(input.job,context);
+  const selection=await readContinuitySelection({job:input.job,shotId:context.shot.id,prior:context.prior},{read});
+  need(selection?.choice==='none' && HASH.test(selection.receiptHash));
+  return {...context,selectionReceiptHash:selection.receiptHash};
 }
 
 async function markerFor(input, read) {
@@ -180,6 +191,10 @@ export async function planStudioReviewEdit({ email, id, job, proof }, { read = r
 
 export async function verifyExactStudioReviewEdit({ email, id, job }, { read = readRecord } = {}) {
   const marker = job?.studioReviewEdit;
+  if (marker?.policy === GARMENT_GRADE) {
+    const { verifyRegisteredGarmentGrade } = await import('./studio-garment-grade.mjs');
+    return verifyRegisteredGarmentGrade({email,id,job},{read});
+  }
   need(marker?.version === 1 && marker.policy === studioEditPolicy(job.manifest) && HASH.test(marker.priorBindingHash || ''));
   const proof = { version: 1, passed: false, shotId: marker.shotId, manifestHash: job.manifestHash,
     bindingHash: marker.priorBindingHash, receiptPath: visualReceiptPath(job.ownerHash, id, marker.priorBindingHash) };
