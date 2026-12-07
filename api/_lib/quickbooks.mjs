@@ -764,9 +764,21 @@ export function createQuickBooksAccountingTransport(overrides={}) {
       if (current.status !== 'refreshing' || current.refreshOperation?.attemptId !== operation.attemptId
         || current.refreshOperation?.stage !== 'exchanging') throw unavailable();
     }
-    const error=unavailable();
-    error.sameRefreshPending=true;
+    const error=unavailable(), config=quickbooksConfig(env), current=record.value;
+    if (current.fingerprint===config.fingerprint && current.credentialVersion===config.credentialVersion
+      && current.environment===config.environment && current.encryptedTokens?.version===2 && !current.pending && !current.remoteReviewRequired
+      && current.revocationStatus!=="pending" && current.remoteCleanup?.status!=="pending") {
+      const owner=(await read(userPath(current.connectedBy||OWNER_EMAIL)))?.value;
+      if (isOwner(owner)&&!owner.mustChangePassword) {
+        const token=decryptQuickBooksTokens(current.encryptedTokens,config);
+        if (entityId(token.realmId) && (token.grantedScopes==null||Array.isArray(token.grantedScopes)&&token.grantedScopes.includes("com.intuit.quickbooks.accounting")))
+          Object.defineProperty(error,"pendingRefreshBinding",{value:accountingBinding(config,token,current)});
+      }
+    }
     throw error;
+  }
+  function accountingBinding(config,token,value) {
+    return {environment:config.environment,grantId:digest(`${config.credentialVersion}:${token.realmId}:${value.authorizationAttemptId}`),realmId:token.realmId};
   }
   async function inspect(allowRefresh=false,requireAccess=false,expected,metadataOnly=false,waitForExistingRefresh=false) {
     const config=quickbooksConfig(env);
@@ -783,7 +795,7 @@ export function createQuickBooksAccountingTransport(overrides={}) {
     if(token.accessToken!==null&&(typeof token.accessToken!=="string"||token.accessToken.length<8||token.accessToken.length>16_384||/[\s\x00-\x1f]/.test(token.accessToken)))throw unavailable();
     if(!entityId(token.realmId)||(token.grantedScopes!=null&&(!Array.isArray(token.grantedScopes)
       ||!token.grantedScopes.includes("com.intuit.quickbooks.accounting"))))throw unavailable();
-    const bound={environment:config.environment,grantId:digest(`${config.credentialVersion}:${token.realmId}:${value.authorizationAttemptId}`),realmId:token.realmId};
+    const bound=accountingBinding(config,token,value);
     // A stale expected grant cannot trigger refresh of a newly connected company.
     if(expected&&!sameBinding(bound,expected))throw unavailable();
     const expires=Date.parse(token.accessTokenExpiresAt);

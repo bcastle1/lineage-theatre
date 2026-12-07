@@ -702,7 +702,7 @@ test("recoverable reads of an issued invoice continue confirmation without anoth
   }
   let waiting=false;
   const h=fixture({beforeBinding(input){if(waiting&&input.waitForExistingRefresh&&!input.allowRefresh)
-    throw Object.assign(Error("Synthetic exchanging grant"),{sameRefreshPending:true});}}),order=await h.checkout();
+    throw Object.assign(Error("Synthetic exchanging grant"),{pendingRefreshBinding:BINDING});}}),order=await h.checkout();
   waiting=true;assert.equal((await h.service.check(OWNER,{orderId:order.id})).confirmationPending,true);
   waiting=false;h.setDispatch(op=>{if(op.path==="/invoice/30")h.setBinding({...BINDING,grantId:"b".repeat(64)});});
   assert.equal((await h.service.check(OWNER,{orderId:order.id})).confirmationPending,undefined);

@@ -483,7 +483,7 @@ export function createHostedCheckoutService({read=readRecord,write=writeRecord,n
       if(!bound(binding)||!bound(value.merchantBinding)||binding.environment!==value.merchantBinding.environment||binding.realmId!==value.merchantBinding.realmId)throw conflict();
       if(!numeric.test(value.invoiceId||""))throw invoiceMismatch("INVOICE_ID_INVALID");
     }catch(error) {
-      await save(orderPath(value.id),record,{...value,confirmationPending:error.sameRefreshPending===true&&confirmationPending(value),
+      await save(orderPath(value.id),record,{...value,confirmationPending:sameBinding(error.pendingRefreshBinding,value.lastCheckedBinding||value.merchantBinding)&&confirmationPending(value),
         lastCheckAttemptedAt:attemptedAt,lastCheckStage:"binding",lastCheckFailureReason:checkReason(error,"binding"),lastCheckUrlDiagnostics:null});
       throw error;
     }
@@ -514,7 +514,7 @@ export function createHostedCheckoutService({read=readRecord,write=writeRecord,n
         (error.code==="ACCOUNTING_REQUEST_UNCERTAIN" || [408,429,500,502,503,504].includes(error.accountingReadStatus)
           || (stage==="payment-read" && zeroBalanceInvoice && error.accountingReadStatus===404));
       const pending=(value.status==="awaiting-payment"||confirmationPending(value)) &&
-        (readFailed || (stage==="binding-recheck" && error.sameRefreshPending===true
+        (readFailed || (stage==="binding-recheck" && sameBinding(binding,error.pendingRefreshBinding)
           && (update.status!=="uncertain"||update.confirmationPending===true)));
       update={status:"uncertain",invoiceUrl:null,confirmationPending:pending,lastCheckStage:stage,lastCheckFailureReason:checkReason(error,stage),lastCheckUrlDiagnostics:urlDiagnostics};
     }

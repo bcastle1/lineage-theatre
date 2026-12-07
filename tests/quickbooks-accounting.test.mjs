@@ -24,7 +24,7 @@ function fixture(options={}) {
     grantedScopes:["com.intuit.quickbooks.accounting"],...options.tokens};
   const put=(path,value)=>records.set(path,{value:structuredClone(value),etag:`a-${++revision}`});
   put(userPath(OWNER_EMAIL),OWNER);
-  put(QUICKBOOKS_CONNECTION_PATH,{status:"authorized",revision:1,connectedBy:OWNER_EMAIL,authorizationAttemptId:"synthetic-attempt",
+  put(QUICKBOOKS_CONNECTION_PATH,{status:"authorized",revision:1,connectedBy:OWNER_EMAIL,authorizationAttemptId:"synthetic-attempt",environment:config.environment,
     credentialVersion:config.credentialVersion,fingerprint:config.fingerprint,encryptedTokens:encryptQuickBooksTokens(tokens,config)});
   const read=async path=>{await readHook?.(path);return structuredClone(records.get(path)||null);};
   const binding={environment:config.environment,grantId:digest(`${config.credentialVersion}:${REALM}:synthetic-attempt`),realmId:REALM};
@@ -63,7 +63,10 @@ test("invoice status can briefly await a concurrent token rotation without issui
     assert.deepEqual(delays,[]);
     const checked=h.transport.binding({allowRefresh:false,waitForExistingRefresh:true});
     if(outcome==="same")assert.deepEqual(await checked,h.binding);
-    else await assert.rejects(checked,error=>unavailable(error)&&(error.sameRefreshPending===true)===(outcome==="stalled"));
+    else await assert.rejects(checked,error=>{
+      assert.deepEqual(error.pendingRefreshBinding,outcome==="stalled"?h.binding:undefined);
+      return unavailable(error);
+    });
     assert.deepEqual(delays,outcome==="stalled"?[150,350,750]:[150]);
     assert.equal(h.refreshes.length,0);assert.equal(h.calls.length,0);
   }
