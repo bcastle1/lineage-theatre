@@ -139,11 +139,21 @@ type StoryImage = {sourceId:string; dataUrl:string; page?:number};
 // Stay within the existing 3.5 MB request envelope even with a full text archive.
 const maxVisuals = 12, maxEncodedLength = 175_000;
 function encodedPage(canvas: HTMLCanvasElement) {
-  for (const quality of [0.85,0.7,0.55,0.4]) {
-    const url = canvas.toDataURL("image/jpeg",quality);
-    if (url.startsWith("data:image/jpeg;base64,") && url.length <= maxEncodedLength) return url;
+  let candidate=canvas;
+  while (true) {
+    for (const quality of [0.85,0.7,0.55,0.4]) {
+      const url = candidate.toDataURL("image/jpeg",quality);
+      if (url.startsWith("data:image/jpeg;base64,") && url.length <= maxEncodedLength) return url;
+    }
+    if (Math.max(candidate.width,candidate.height)<=600) return null;
+    const smaller=document.createElement("canvas");
+    smaller.width=Math.max(1,Math.floor(candidate.width*0.75));
+    smaller.height=Math.max(1,Math.floor(candidate.height*0.75));
+    const context=smaller.getContext("2d");
+    if (!context) return null;
+    context.drawImage(candidate,0,0,smaller.width,smaller.height);
+    candidate=smaller;
   }
-  return null;
 }
 async function originalSource(id:string, projectId:string, email:string) {
   const local = await getSourceBlob(id,projectId).catch(()=>null);

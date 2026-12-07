@@ -544,6 +544,7 @@ export default function Workspace({
           Pick<Film, "characters" | "assumptions" | "logline" | "sourceCoverage"> & {
             scenes: Omit<Scene, "id">[];
             generatedBy: string;
+            speechRevised?: true;
             selectedThemes?: Omit<Theme, "id">[];
           }
         >("/api/studio", {
@@ -587,7 +588,8 @@ export default function Workspace({
         });
         setStep(2);
         notify(
-          "Your film draft is ready. Review the script, supporting cast, and clearly labeled assumptions.",
+          r.speechRevised ? "Your film draft is ready. Spoken lines were shortened to fit your running time. Review the script and its assumptions." :
+            "Your film draft is ready. Review the script, supporting cast, and clearly labeled assumptions.",
         );
       },
     );

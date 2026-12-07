@@ -50,23 +50,42 @@ function writerFixture(){
       scene('Home','Eli lifts the flour sack. Nora lowers the lantern toward the landing.','At dawn the last ferry came in by lantern light.',[written('Hold the lantern low.','Hold the lantern low.'),written('The family kept the lantern.','the lantern',contextId)],
         [{characterId:'nora',words:'Hold the lantern low.',basis:'quoted',sourceId,attribution:'Nora wrote:'}])]};
 }
-async function publicPlan(project, imageReferences, fixture){
+async function publicPlan(project, imageReferences, fixture,{edit,tokenUse=700,limit=2}={}){
   let status,output,calls=0;
+  const slots=[],requests=[],signals=[];
   const handler=createStudioHandler({getSession:async()=>({user:{email:'fictional@example.invalid',role:'customer',status:'active',approvedAt:'2026-01-01'}}),
-    limitAction:async()=>true,generateStory:async body=>generateStory(body,{key:'offline',
+    limitAction:async key=>{slots.push(key);return slots.length<=limit;},generateStory:async (body,budget)=>generateStory(body,{...budget,key:'offline',
       fetchImpl:async(_url,options)=>{
-        calls++;const request=JSON.parse(options.body);
+        calls++;const request=JSON.parse(options.body);requests.push(request);signals.push(options.signal);
         assert.equal(request.store,false);
-        assert.equal(request.input[0].content.filter(part=>part.type==='input_image').length,imageReferences.length);
-        return new Response(JSON.stringify({status:'completed',model:STORY_MODEL,output:[{content:[{type:'output_text',text:JSON.stringify(fixture)}]}]}));
+        assert.equal(request.input[0].content.filter(part=>part.type==='input_image').length,calls===1?imageReferences.length:0);
+        assert.ok(calls<=2);
+        return new Response(JSON.stringify({status:'completed',model:STORY_MODEL,usage:{output_tokens:tokenUse},output:[{content:[{type:'output_text',text:JSON.stringify(calls===1?fixture:edit)}]}]}));
       }})});
   await handler({method:'POST',url:'/api/studio',headers:{host:'lineage.local',origin:'https://lineage.local'},
     body:{action:'plan',project,storyConsent:true,imageReferences}},
     {set statusCode(code){status=code;},setHeader(){},end(raw){output=JSON.parse(raw);}});
-  return {status,output,calls};
+  return {status,output,calls,slots,requests,signals};
 }
-const trace = plan=>plan.shots.map(s=>({id:s.id,scene:s.sceneIndex+1,ms:s.targetDurationMs,words:seedanceSpokenWords(s),action:s.visualBeat,lines:s.dialogue}));
-test('consented mixed-page biography becomes a private, attributed screenplay and a timed one-minute cut plan',async t=>{
+test('one sparse documentary note supports silent scenes and a reconstruction disclosure without inventing historical speech',async()=>{
+  const project={id:'0e41df36-b68b-41f4-8e68-46b5fdca4568',title:'A lantern at Alder Reach',ancestor:'Nora Bell',duration:60,factuality:'documentary',
+    sources:[{id:contextId,type:'text/plain',name:'Family note.txt',text:'Nora Bell set a red lantern beside the Alder Reach ferry landing.'}]};
+  const draft=writerFixture();
+  draft.characters=draft.characters.slice(0,1);draft.characters[0].sourceIds=[contextId];
+  draft.selectedThemes=[{title:project.title,plot:'A lantern is brought to the ferry.',climax:'Nora sets it beside the landing.',reason:'The family note records one moment.'}];
+  draft.logline=draft.selectedThemes[0].plot;draft.assumptions=[];draft.speechConstraint='The single sentence records an action and contains no dialogue.';
+  draft.scenes=['Nora carries the red lantern.','She nears the Alder Reach ferry landing.','She sets the red lantern beside the landing.'].map((visual,i)=>({
+    title:['The lantern','The landing','Setting it down'][i],visual,narration:i===1?'The family note locates the landing at Alder Reach.':'',turns:[],characterIds:['nora'],
+    evidence:[written('a red lantern beside the Alder Reach ferry landing',i===1?'Alder Reach':'red lantern',contextId)],dramatization:'The camera position and movement are reconstructed.'}));
+  const {output,status,calls}=await publicPlan(project,[],draft);assert.equal(status,200,output.message);assert.equal(calls,1);
+  assert.ok(output.scenes.every(s=>s.dialogue===''));assert.equal(output.characters.length,1);
+  assert.match(output.scenes.at(-1).dramatization,/uses no character dialogue/);
+  const planned=planSeedanceShots(buildFilmManifest({...project,...output}).manifest);
+  assert.match(filmOverlayAss(planned),/Visual reconstruction based on family materials/);assert.doesNotMatch(filmOverlayAss(planned),/Some scenes, dialogue and supporting/);
+  assert.ok(falPlan(planned,'seedance').shots.every(s=>s.dialogue===''));
+});
+
+test('consented mixed-page biography becomes a private, attributed screenplay and a timed one-minute cut plan',async()=>{
   const task=getDocument({data:biographyPdf(),useSystemFonts:true}),doc=await task.promise;
   try {
     const source=await readPdfText(doc);
@@ -83,8 +102,7 @@ test('consented mixed-page biography becomes a private, attributed screenplay an
     assert.match(output.scenes[3].dramatization,/Documented dialogue: Nora Bell — Bell family biography.pdf/);
     assert.deepEqual(output.scenes[3].sourceIds,[sourceId,contextId]);
     const plan=planSeedanceShots(buildFilmManifest({...project,...output}).manifest), priced=falPlan(plan,'seedance');
-    const shots=trace(plan);
-    assert.equal(shots.reduce((sum,s)=>sum+s.ms,0),60_000);assert.ok(shots.length>4);
+    assert.equal(plan.shots.reduce((sum,s)=>sum+s.targetDurationMs,0),60_000);assert.ok(plan.shots.length>4);
     for(const [index,scene] of output.scenes.entries()){
       const cuts=priced.shots.filter(s=>s.sceneIndex===index);
       assert.equal(cuts.map(s=>s.narration).filter(Boolean).join(' '),scene.narration);
@@ -99,10 +117,30 @@ test('consented mixed-page biography becomes a private, attributed screenplay an
     }
     const ass=filmOverlayAss(plan);
     assert.equal(ass.split(FILM_DISCLOSURE).length,2);assert.doesNotMatch(filmCaptions(plan),/Documented dialogue|biography.pdf|some scenes, dialogue/i);
-    t.diagnostic(JSON.stringify({cuts:shots,billableSeconds:priced.generatedSeconds}));
     const dense=writerFixture();dense.scenes[2].turns[0].words='Hold the light beside the river until the rope is safe. '.repeat(15).trim();
-    const long=await publicPlan(project,imageReferences,dense);assert.equal(long.status,200);
-    assert.throws(()=>planSeedanceShots(buildFilmManifest({...project,...long.output}).manifest),{code:'FILM_SPEECH_TOO_LONG'});
+    const edit={edits:[{id:1,words:'Hold the light until the rope is safe.'}]};
+    const fixed=await publicPlan(project,imageReferences,dense,{edit});
+    assert.equal(fixed.status,200,JSON.stringify(fixed.output));assert.equal(fixed.calls,2);assert.equal(fixed.output.speechRevised,true);
+    assert.deepEqual(fixed.slots,['story:fictional@example.invalid','story:fictional@example.invalid']);
+    assert.equal(fixed.signals[0],fixed.signals[1]);assert.ok(fixed.requests[1].max_output_tokens<=1800);
+    assert.doesNotMatch(fixed.requests[1].input[0].content[0].text,/data:image|Hold the lantern low|Bell family biography|\[Page/);
+    assert.deepEqual(fixed.output.scenes[3],output.scenes[3]);
+    assert.ok(falPlan(planSeedanceShots(buildFilmManifest({...project,...fixed.output}).manifest),'seedance').shots.length>4);
+    for(const [options,status,calls] of [
+      [{limit:1,edit},429,1],[{tokenUse:21_990,edit},422,1],
+      [{edit:{edits:[{id:1,words:'She invented the signal.'}]}},422,2],
+      [{edit:{edits:[{id:1,words:dense.scenes[2].turns[0].words.trim().split(/\s+/).slice(0,-1).join(' ')}]}},422,2],
+    ]){
+      const stopped=await publicPlan(project,imageReferences,dense,options);
+      assert.equal(stopped.status,status);assert.equal(stopped.calls,calls);assert.equal(stopped.output.scenes,undefined);
+    }
+    const quoted=writerFixture(),quote='Keep the lantern here until the ferry has reached the landing. '.repeat(16).trim();
+    quoted.speechConstraint='Only Nora speaks in this version.';
+    const quoteProject=structuredClone(project);quoteProject.sources[1].text+=' Nora Bell wrote: '+quote;
+    quoted.scenes[2]={...quoted.scenes[2],narration:'',turns:[{characterId:'nora',words:quote,basis:'quoted',sourceId:contextId,attribution:'Nora Bell wrote:'}],
+      evidence:[written(quote,'Keep the lantern here',contextId)]};
+    const uncut=await publicPlan(quoteProject,imageReferences,quoted,{edit});
+    assert.equal(uncut.status,422);assert.equal(uncut.calls,1);assert.equal(uncut.slots.length,1);
     const empty=await publicPlan({...project,script:'Nora Bell',sources:[{id:sourceId,type:'application/pdf',name:'Missing biography.pdf',note:'Nora Bell'}]},[],writerFixture());
     assert.equal(empty.calls,0);assert.match(empty.output.message,/reattach the original photos or PDF/);
     assert.doesNotMatch(empty.output.message,/GPT-6|Astra/);

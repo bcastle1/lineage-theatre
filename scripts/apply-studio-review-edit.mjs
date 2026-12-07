@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { mediaFileHash as studioEditFileHash } from './media-file-hash.mjs';
+export { mediaFileHash as studioEditFileHash } from './media-file-hash.mjs';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -12,11 +13,6 @@ const exec = promisify(execFile);
 const error = () => Object.assign(new Error('The studio continuity edit could not be verified.'), { code: 'STUDIO_EDIT_MEDIA_INVALID' });
 const need = condition => { if (!condition) throw error(); };
 const jsonHash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-export async function studioEditFileHash(path) {
-  const hash = createHash('sha256');
-  for await (const chunk of createReadStream(path)) hash.update(chunk);
-  return hash.digest('hex');
-}
 async function run(binary, args) {
   try {
     const { stdout, stderr } = await exec(binary, args, { windowsHide: true, timeout: 240_000, maxBuffer: 3_000_000 });

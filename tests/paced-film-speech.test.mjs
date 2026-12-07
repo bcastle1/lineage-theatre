@@ -52,11 +52,43 @@ test('missing words, repetitions, wrong speaker labels, and invented speech on s
     [heard[0], 'Alex: Look at the sky.', ''], [heard[0], heard[1], 'Hello.']]) {
     const args = await fixture(t);
     let builds = 0, reviews = 0;
-    await assert.rejects(verifyPacedFilmSoundtrack(args, { transcribe: async () => { reviews++; return wrong; },
+    await assert.rejects(verifyPacedFilmSoundtrack(args, { transcribe: async (_,__,{model,indices}) => {
+      if (model === 'small.en') reviews++; return indices.map(i => wrong[i]);
+    },
       build: async () => { builds++; return { path: args.outputPath }; }, inspect: async () => args.report }),
     error => error.code === 'FILM_SPEECH_REVIEW_REQUIRED');
     assert.equal(builds, 1); assert.equal(reviews, 2);
   }
+});
+
+test('a second unprompted reading is restricted to disputed speaking cuts and can avoid dubbing', async t => {
+  const args = await fixture(t), calls = [];
+  const result = await verifyPacedFilmSoundtrack(args, {
+    transcribe: async (_,__,{model,indices}) => { calls.push([model,indices]);
+      return model === 'small.en' ? ['The garden is grain.', heard[1], null] : [heard[0]]; },
+    build: () => assert.fail('the stronger reader confirmed every word') });
+  assert.deepEqual(calls, [['small.en',[0,1,2]],['medium.en',[0]]]);
+  assert.equal(result.audioReview.source, 'seedance-native');
+  assert.equal(result.audioReview.cuts[0].model,'medium.en');
+});
+
+test('a local edit accepts only aligned exact name pronunciations from both recognizers', async t => {
+  const args = await fixture(t), saved = structuredClone(manifest);
+  saved.ancestor = 'Gail'; saved.shots[0].narration = 'Gail kept a garden.';
+  const mh = hash(JSON.stringify(saved)), path = join(args.work, 'locally-authored.mp4');
+  const data = Buffer.from('unrelated synthetic locally-authored bytes'); await writeFile(path,data);
+  const final = { ...args.report, sha256: hash(data), sizeBytes: data.length };
+  const code = hash('synthetic proof'), repair = { attempts: 1, provenanceSha256: code, voiceAssignmentsSha256: code, videoStreamSha256: code };
+  const built = await verifyPacedFilmSoundtrack({ ...args, manifest: saved, manifestHash: mh, report:{...args.report,manifestHash:mh} }, {
+    build: async () => ({ path,repair }), inspect: async () => final,
+    transcribe: async (source,_,{model}) => model === 'medium.en' ? ['Gale kept a garden.']
+      : [source === path ? 'Gale kept a garden.' : null, heard[1], null],
+    compare: async pairs => { assert.deepEqual(pairs,[{expected:'gail',recognized:'gale'}]);
+      return [{ method: 'cmudict-exact', phonemeHash: code, evidenceHash: code }]; } });
+  assert.equal(verifiedPacedSpeechReceipt(built,saved),true);
+  assert.equal(built.audioReview.cuts[0].model, 'small.en+medium.en-name-proof');
+  const malformed = structuredClone(built); malformed.audioReview.cuts[0].nameEvidence[0].index=1;
+  assert.equal(verifiedPacedSpeechReceipt(malformed,saved),false);
 });
 
 test('recognizer infrastructure failures and loss of worker ownership never authorize synthesis', async t => {

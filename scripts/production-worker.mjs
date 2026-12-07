@@ -50,18 +50,18 @@ export async function cleanStaleWorkerDirectories(rootValue = workerTempRoot, { 
   }
   return removed;
 }
-async function boundedBytes(stream, expected) {
+async function boundedBytes(stream, expected, { hashOnly = false } = {}) {
   if (!stream || !Number.isSafeInteger(expected) || expected < 16 || expected > MAX_BYTES) throw finishingError("Invalid media size.", "MEDIA_SIZE_INVALID");
-  const reader = stream.getReader(), chunks = []; let length = 0;
+  const reader = stream.getReader(), chunks = [], hash = hashOnly ? createHash('sha256') : null; let length = 0;
   try {
     for (;;) {
       const next = await reader.read(); if (next.done) break;
       length += next.value.byteLength;
       if (length > expected) throw finishingError("Media size changed.", "MEDIA_SIZE_CHANGED");
-      chunks.push(next.value);
+      if (hash) hash.update(next.value); else chunks.push(next.value);
     }
     if (length !== expected) throw finishingError("Media download was incomplete.", "MEDIA_DOWNLOAD_INCOMPLETE");
-    return Buffer.concat(chunks, length);
+    return hash ? hash.digest('hex') : Buffer.concat(chunks, length);
   } finally { await reader.cancel().catch(() => {}); }
 }
 
@@ -102,8 +102,8 @@ export async function verifyPublishedFilm({ email, id, manifestHash, artifact, m
   if (stored.blob.size !== artifact.sizeBytes || stored.blob.contentType !== "video/mp4") {
     await stored.stream.cancel(); throw finishingError("The stored film changed.", "STORED_MEDIA_CHANGED");
   }
-  const bytes = await boundedBytes(stored.stream, artifact.sizeBytes);
-  if (sha256(bytes) !== artifact.sha256) throw finishingError("The private film checksum does not match.", "STORED_CHECKSUM_MISMATCH");
+  const storedHash = await boundedBytes(stored.stream, artifact.sizeBytes, { hashOnly: true });
+  if (storedHash !== artifact.sha256) throw finishingError("The private film checksum does not match.", "STORED_CHECKSUM_MISMATCH");
   await verifyFilmVisualReceipts({ email, id, manifestHash, manifest, review: artifact.visualReview, artifact }, { read });
   return { ...artifact, playable: true };
   } catch (error) { throw markFinishingFailure(error, 'stored-verification'); }
@@ -193,8 +193,8 @@ export function createWorkerAssembly({ adapter = unavailableMagicLightAdapter, f
         await confirmStudioBytes();
         report = await assemble({ manifest: job.manifest, manifestHash: job.manifestHash, clips: workingClips, outputPath, ffmpeg, technicalSample: false });
         verifiedMediaProfile(report);
-        bytes = await readFile(outputPath);
-        if (bytes.length > MAX_BYTES || report.sizeBytes !== bytes.length || report.sha256 !== sha256(bytes)
+        const size = (await stat(outputPath)).size;
+        if (size > MAX_BYTES || report.sizeBytes !== size || report.sha256 !== await studioEditFileHash(outputPath)
           || report.manifestHash !== job.manifestHash || !Number.isFinite(report.durationSeconds)
           || Math.abs(report.durationSeconds - job.manifest.targetDurationSeconds) > 1
           || seedance && !checkedSeedanceAudio(report)
@@ -202,12 +202,9 @@ export function createWorkerAssembly({ adapter = unavailableMagicLightAdapter, f
           throw finishingError('Assembly verification failed.', 'ASSEMBLY_REPORT_INVALID');
         if (pacedSeedance(job.manifest)) {
           stage = 'speech-review';
-          bytes = null;
           report = await verifyPacedFilmSoundtrack({ manifest: job.manifest, manifestHash: job.manifestHash,
             report, outputPath, work, ffmpeg, stillOwned });
-          bytes = await readFile(outputPath);
-          if (bytes.length > MAX_BYTES || bytes.length !== report.sizeBytes || sha256(bytes) !== report.sha256
-            || !verifiedPacedSpeechReceipt(report, job.manifest))
+          if (report.sizeBytes > MAX_BYTES || !verifiedPacedSpeechReceipt(report, job.manifest))
             throw finishingError('The verified soundtrack changed.', 'STORED_CHECKSUM_MISMATCH');
         }
       };
@@ -242,7 +239,7 @@ export function createWorkerAssembly({ adapter = unavailableMagicLightAdapter, f
           // Read again after inference and publish this exact immutable buffer.
           // A changed working file must never reuse the review of earlier bytes.
           const reviewedBytes = await readFile(outputPath);
-          if (reviewedBytes.length !== bytes.length || sha256(reviewedBytes) !== report.sha256)
+          if (reviewedBytes.length !== report.sizeBytes || sha256(reviewedBytes) !== report.sha256)
             throw finishingError('The reviewed assembled film changed.', 'STORED_CHECKSUM_MISMATCH');
           bytes = reviewedBytes;
         }
@@ -250,6 +247,11 @@ export function createWorkerAssembly({ adapter = unavailableMagicLightAdapter, f
       if (!assembledReview) await assembleAndVerify();
       await confirmStudioBytes();
       if (!await stillOwned()) throw finishingError("The worker claim expired.", "WORKER_CLAIM_EXPIRED");
+      if (!bytes) {
+        bytes = await readFile(outputPath);
+        if (bytes.length !== report.sizeBytes || sha256(bytes) !== report.sha256)
+          throw finishingError('The verified film changed before upload.', 'STORED_CHECKSUM_MISMATCH');
+      }
       const pathname = `production/media/${digest(email)}/${id}/${report.sha256}.mp4`;
       // Immutable, content-addressed publication: retrying a lost response never
       // overwrites a different film. Readback verifies both new and prior writes.

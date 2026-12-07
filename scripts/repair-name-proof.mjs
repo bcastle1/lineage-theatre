@@ -65,6 +65,23 @@ function comparePronunciations(pairs, python) {
   });
 }
 
+// Same pinned offline comparison as the operator repair, without accepting
+// a spelling or editing a transcript. The caller verifies both ASR alignments.
+export async function exactNamePhonemes(pairs) {
+  if (!Array.isArray(pairs) || !pairs.length || pairs.length > 64) return [];
+  const result = await comparePronunciations(pairs, process.env.LINEAGE_TTS_PYTHON || '/opt/soundtrack/bin/python');
+  requireValue(result?.version === 1 && result.status === 'compared' && result.pairs.length === pairs.length);
+  return result.pairs.map((proof, i) => {
+    requireValue(proof.expectedSha256 === hash(pairs[i].expected) && proof.recognizedSha256 === hash(pairs[i].recognized)
+      && proof.dictionarySha256 === DICTIONARY_SHA256 && proof.dictionaryCommit === DICTIONARY_COMMIT
+      && proof.engineVersion === 'misaki-0.9.4'
+      && Object.entries(PRONUNCIATION_RUNTIME).every(([key,value]) => proof.runtimeVersions?.[key] === value));
+    if (!proof.equal) return null;
+    requireValue(['misaki-exact', 'cmudict-exact'].includes(proof.method) && HASH.test(proof.phonemeHash) && HASH.test(proof.evidenceHash));
+    return { method: proof.method, phonemeHash: proof.phonemeHash, evidenceHash: proof.evidenceHash };
+  });
+}
+
 async function compareBoundSpeech({ manifest, shot, expected, normal, contextual, binding, input, python, allowExact = false }) {
   requireValue(expected.length && normal.length && normal.length === contextual.length
     && normal.every((word, index) => word.token === contextual[index].token)

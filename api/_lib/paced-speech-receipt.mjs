@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { intendedSpeechText, repairCardinalSpan } from '../../shared/film-speech-words.mjs';
 
 const jsonHash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+export const speechWordHash = word => createHash('sha256').update(word).digest('hex');
+export const speechSequenceHash = words => jsonHash(words.map(speechWordHash));
 const isHash = value => /^[a-f0-9]{64}$/.test(value || '');
 export const pacedSpeechMethod = 'final-aac-shot-transcription-v1';
 export const pacedSeedance = manifest => manifest?.productionPlan?.provider === 'seedance' && manifest.productionPlan.pacingVersion === 1;
@@ -25,11 +27,40 @@ export function expectedPacedCut(manifest, shot) {
     wordsSha256: jsonHash(words), wordCount: words.length };
 }
 
+export function pacedNameTokens(manifest, shot) {
+  const text = intendedSpeechText(shot, { manifest });
+  const saved = [manifest.ancestor, ...(manifest.screenplay?.characters || []).map(person => person.name)].filter(Boolean);
+  // A named place or person may occur only in the approved narration.
+  // Accept a capitalized name after an explicit place/name construction.
+  for (const match of text.matchAll(/\b(?:[Ii]n|[Aa]t|[Ff]rom|[Nn]ear|[Nn]amed|[Cc]alled|[Nn]ame is)\s+([A-Z][a-z]{2,48}(?:\s+[A-Z][a-z]{2,48}){0,2})\b/gu))
+    saved.push(match[1]);
+  return { words: canonicalSpeech(text), names: new Set(saved.flatMap(value => canonicalSpeech(value))) };
+}
+
+function verifiedNameReads(cut, manifest, shot) {
+  if (!Array.isArray(cut.nameEvidence) || !cut.nameEvidence.length || cut.nameEvidence.length > 32) return false;
+  const { words, names } = pacedNameTokens(manifest, shot);
+  const first = words.map(speechWordHash), second = [...first];
+  let prior = -1;
+  for (const span of cut.nameEvidence) {
+    if (!span || !Number.isSafeInteger(span.index) || span.index <= prior || !names.has(words[span.index])
+      || span.expected !== first[span.index] || span.small?.word === span.expected && span.medium?.word === span.expected) return false;
+    for (const [seen, hashes] of [[span.small,first],[span.medium,second]]) {
+      if (!seen || !isHash(seen.word)) return false;
+      if (seen.word === span.expected ? seen.proof !== null : !['misaki-exact','cmudict-exact'].includes(seen.proof?.method)
+        || !isHash(seen.proof.phonemeHash) || !isHash(seen.proof.evidenceHash)) return false;
+      hashes[span.index] = seen.word;
+    }
+    prior = span.index;
+  }
+  return cut.recognizedSha256 === jsonHash(first) && cut.secondReadSha256 === jsonHash(second);
+}
+
 export function verifiedPacedSpeechReceipt(report, manifest) {
   const review = report?.audioReview;
   if (!pacedSeedance(manifest) || !Array.isArray(manifest.shots) || !manifest.shots.length || manifest.shots.length > 200
     || !review || !isHash(report.sha256) || report.manifestHash !== jsonHash(manifest) || review.version !== 1 || review.passed !== true
-    || review.verification !== pacedSpeechMethod || review.transcriptVerified !== true || review.recognizer !== 'faster-whisper-small.en'
+    || review.verification !== pacedSpeechMethod || review.transcriptVerified !== true || review.recognizer !== 'faster-whisper'
     || review.manifestHash !== report.manifestHash || review.artifactSha256 !== report.sha256
     || !isHash(review.originalArtifactSha256) || !['seedance-native', 'local-authored'].includes(review.source)
     || review.providerGenerationCalls !== 0 || !Array.isArray(review.cuts) || review.cuts.length !== manifest.shots.length) return false;
@@ -39,7 +70,11 @@ export function verifiedPacedSpeechReceipt(report, manifest) {
       || review.originalArtifactSha256 === report.sha256) return false;
   return review.cuts.every((cut, i) => {
     const expected = expectedPacedCut(manifest, manifest.shots[i]);
-    return cut && Object.entries(expected).every(([key, value]) => cut[key] === value)
+    if (!cut || !Object.entries(expected).every(([key, value]) => cut[key] === value)) return false;
+    if (cut.model === 'small.en+medium.en-name-proof') return review.source === 'local-authored'
+      && verifiedNameReads(cut, manifest, manifest.shots[i]);
+    return (cut.model === 'small.en' && cut.firstReadSha256 === undefined || cut.model === 'medium.en'
+      && expected.wordCount > 0 && isHash(cut.firstReadSha256) && cut.firstReadSha256 !== expected.wordsSha256)
       && cut.recognizedSha256 === expected.wordsSha256;
   });
 }

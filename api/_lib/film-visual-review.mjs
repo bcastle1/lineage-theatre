@@ -7,7 +7,8 @@ import { falRequestPath, FAL_MODELS } from './fal-client.mjs';
 import { resolveReferenceChoice } from './fal-reference-choice.mjs';
 import { parsedAssemblyOverlays, FILM_DISCLOSURE } from './film-overlays.mjs';
 import { validateFilmTextCorrections } from './film-text-correction.mjs';
-import { cutawayIdFor, STORY_INSERT_ID, storyInsertVisual } from './fal-policy-cutaway.mjs';
+import { cutawayIdFor, storyInsertVisual } from './fal-policy-cutaway.mjs';
+import { pacedSeedance } from './paced-speech-receipt.mjs';
 import { STILL_EDIT, MOTION_EDIT, studioEditPolicy } from './studio-edit-policy.mjs';
 
 const HASH = /^[a-f0-9]{64}$/;
@@ -378,8 +379,8 @@ const instructions = `Review visual continuity for an authorized film production
 export const CAST_REVIEW_DIRECTION = 'Check cast as a separate requirement: each intended visible character may appear at most once in every sample. Reject cloned, extra, merged, or swapped people, including partial people at the frame edges. Follow explicitly scripted off-screen presence; do not demand that an off-screen speaker be visible. Compare the same character and outfit across every supplied sample. If the visible cast cannot be checked, report unverifiable; do not assume consistency.';
 export function visualSceneContext(job, shot) {
   const scene = job.manifest.screenplay?.scenes?.[shot.sceneIndex];
-  return { sceneIndex: shot.sceneIndex, title: scene?.title || '', visual: shot.visual,
-    ...(cutawayIdFor(job.manifest) === STORY_INSERT_ID ? { visual: shot.visualBeat || shot.visual, coverage: shot.coverage } : {}),
+  return { sceneIndex: shot.sceneIndex, title: scene?.title || '', visual: shot.visualBeat || shot.visual,
+    ...(pacedSeedance(job.manifest) ? { coverage: shot.coverage } : {}),
     narration: shot.narration || '', dialogue: shot.dialogue || [],
     sceneNarration: scene?.narration || '', sceneDialogue: scene?.dialogue || [], dramatization: shot.dramatization,
     castIds: shot.characterIds };
@@ -485,7 +486,7 @@ export function createFilmVisualReviewService({ read = readRecord, write = write
     const evidence = [3, 4, 5, 6].includes(binding.version), stageAware = [2, 3, 4, 5, 6].includes(binding.version);
     const studio = binding.version === 7, singleAttempt = stageAware || studio;
     const context = visualSceneContext(job, shot);
-    const paced = cutawayIdFor(job.manifest) === STORY_INSERT_ID;
+    const paced = pacedSeedance(job.manifest);
     const requestAdvice = binding.version === 1 && input.preRenderReview === true && seedancePlan(job.manifest) && !job.studioReviewEdit
       && binding.cutaway?.role !== 'current' && !context.dialogue.length && !context.sceneDialogue.length;
     const checkCast = reviewsCast(job.manifest);

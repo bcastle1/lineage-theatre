@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { digest, readRecord, writeRecord, userPath } from "./auth.mjs";
 import { isOwner } from "./access.mjs";
 import { prepareStory } from "./story.mjs";
+import { sceneTimings } from "./scene-timing.mjs";
 import { verifiedMediaProfile } from "./media-profile.mjs";
 import { createProductionProgress, productionTimingProfile } from "./production-progress.mjs";
 import { falProductionAdapter, falAdapterForSavedProvider } from "./fal-production.mjs";
@@ -97,17 +98,10 @@ export function buildFilmManifest(project) {
   });
   const safeScreenplay = clone(screenplay);
   if (Buffer.byteLength(JSON.stringify(safeScreenplay)) > MAX_MANIFEST_BYTES) invalid("This screenplay is too large for a single production plan.");
-  const weights = safeScreenplay.scenes.map(s => Math.max(1, `${s.narration} ${s.dialogue}`.trim().split(/\s+/).filter(Boolean).length));
-  const totalWeight = weights.reduce((a, b) => a + b, 0);
-  const minimumSceneMs = Math.floor(project.duration * 1000 / (weights.length * 2));
-  const weightedRuntimeMs = project.duration * 1000 - minimumSceneMs * weights.length;
-  let position = 0, consumedWeight = 0;
+  const timings = sceneTimings(safeScreenplay.scenes,project.duration);
   const shots = safeScreenplay.scenes.map((scene, index) => {
-    consumedWeight += weights[index];
-    const end = index === weights.length - 1 ? project.duration * 1000 : (index + 1) * minimumSceneMs + Math.round(consumedWeight / totalWeight * weightedRuntimeMs);
-    const shot = { id: `shot-${String(index + 1).padStart(3, "0")}`, sceneIndex: index, startMs: position, targetDurationMs: end - position, ...scene,
+    const shot = { id: `shot-${String(index + 1).padStart(3, "0")}`, sceneIndex: index, ...timings[index], ...scene,
       continuity: { characterIds: [...scene.characterIds], referenceStatus: "requires-verification", precedingShotId: index ? `shot-${String(index).padStart(3, "0")}` : null } };
-    position = end;
     return shot;
   });
   const sources = family.sources.map(source => ({ id: source.id, name: source.name, type: source.type, evidenceHash: hash({ text: source.text, note: source.note }), hasReadableText: Boolean(source.text.trim() || source.note.trim()) }));

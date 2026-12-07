@@ -38,7 +38,8 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
-import { expectedPacedCut, pacedSeedance, pacedSpeechMethod } from '../api/_lib/paced-speech-receipt.mjs';
+import { pacedSeedance } from '../api/_lib/paced-speech-receipt.mjs';
+import { nativeSpeechReceipt } from '../tests/fixtures/paced-speech.mjs';
 import net from "node:net";
 import dgram from "node:dgram";
 import dns from "node:dns";
@@ -564,15 +565,7 @@ async function advanceSyntheticCheckout(actor, preparedId, stage) {
       quoteReference: grant.quoteReference, authorizedAt: timestamp };
     next.media = { pathname, sha256, contentType: 'video/mp4', sizeBytes: websiteBytes.length, durationSeconds: 78.506 };
     // Model a worker receipt only in this in-memory checkout simulation.
-    if (pacedSeedance(job.manifest)) next.audioReview = {
-      version:1, passed:true, source:'seedance-native', verification:pacedSpeechMethod, transcriptVerified:true,
-      recognizer:'faster-whisper-small.en', manifestHash:job.manifestHash, artifactSha256:sha256,
-      originalArtifactSha256:sha256, providerGenerationCalls:0, repair:null,
-      cuts:job.manifest.shots.map(shot => {
-        const cut=expectedPacedCut(job.manifest,shot);
-        return {...cut,recognizedSha256:cut.wordsSha256};
-      }),
-    };
+    if (pacedSeedance(job.manifest)) next.audioReview = nativeSpeechReceipt(job.manifest, job.manifestHash, sha256);
     next.completedAt = timestamp;
     checkoutMedia.set(pathname, { bytes: websiteBytes, pathname, sha256 });
   }

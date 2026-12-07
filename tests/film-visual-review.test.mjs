@@ -6,6 +6,7 @@ import { buildFilmManifest, fictionalOperatorProject } from '../api/_lib/film-pr
 import { planKlingShots, planSeedanceShots } from '../api/_lib/kling-film-plan.mjs';
 import { FAL_RECIPE_VERSION } from '../api/_lib/fal-production.mjs';
 import { falRequestPath, FAL_MODELS } from '../api/_lib/fal-client.mjs';
+import { cutawayIdFor, storyInsertVisual } from '../api/_lib/fal-policy-cutaway.mjs';
 import { VISUAL_REVIEW_MODEL, createFilmVisualReviewService, verifiedVisualDecision, visualSampleTimes, visualReviewBinding,
   visualReceiptPath, verifyFilmVisualReceipts, boundedVisualJson } from '../api/_lib/film-visual-review.mjs';
 
@@ -64,12 +65,12 @@ test('visual decisions fail closed on mismatches, uncertainty, contradictory fin
     assert.throws(() => verifiedVisualDecision(value), { code: 'VISUAL_REVIEW_INVALID' });
 });
 
-test('a studio cutaway and the cut back bind their own reviews to the verified replacement', async () => {
-  const f = await fixture({ seedance: true, duration: 120, pacingVersion: 0 });
+for (const pacingVersion of [0,1]) test(`studio cutaway and cut back bind the verified replacement for pacing version ${pacingVersion}`, async () => {
+  const f = await fixture({ seedance: true, duration: 120, pacingVersion });
   const first = f.job.manifest.shots[0], next = f.job.manifest.shots[1];
   assert.equal(first.sceneIndex, next.sceneIndex);
   const original = visualReviewBinding(f.job, first.id, f.input().frames).bindingHash;
-  const marker = { state: 'completed', alternativeId: 'unpopulated-landscape-v1', shotId: first.id,
+  const marker = { state: 'completed', alternativeId: cutawayIdFor(f.job.manifest), shotId: first.id,
     operationIdentity: digest('replacement'), inputHash: digest('input'), fingerprint: digest('refused') };
   f.job.prerenderCutaway = marker;
   f.job.shots[0].recovery = { ...marker };
@@ -81,11 +82,12 @@ test('a studio cutaway and the cut back bind their own reviews to the verified r
     if (calls === 0) {
       assert.deepEqual(context.characters, []);
       assert.deepEqual(context.scene.castIds, []);
-      assert.match(context.scene.visual, /empty grassy valley/);
+      if (pacingVersion) assert.equal(context.scene.visual, storyInsertVisual(first));
+      else assert.match(context.scene.visual, /empty grassy valley/);
       assert.equal(context.scene.narration, undefined);
       assert.match(body.instructions, /absence of people/);
     } else if (calls === 1) {
-      assert.match(body.instructions, /cut back/);
+      assert.match(body.instructions, pacingVersion ? /Resume the current shot/ : /cut back/);
       assert.deepEqual(context.scene.castIds, next.characterIds);
     }
     calls++;
@@ -342,6 +344,11 @@ test('Seedance visual review uses Astra 6.2, text for unpictured cast, and rejec
     assert.ok(body.text.format.schema.required.includes('cast'));
     const content = body.input[0].content;
     assert.ok(JSON.parse(content[0].text).characters.length > 0);
+    const directed = JSON.parse(content[0].text).scene;
+    assert.equal(directed.visual, f.job.manifest.shots[0].visualBeat);
+    assert.equal(directed.coverage, f.job.manifest.shots[0].coverage);
+    assert.match(body.instructions, /beginning, middle and end/);
+    assert.match(body.instructions, /still pose/);
     assert.equal(content.filter(part => part.type === 'input_image').length, 3);
     return new Response(JSON.stringify(jsonResult({ ...pass(), cast: 'consistent' })));
   };
