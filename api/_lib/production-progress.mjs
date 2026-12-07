@@ -50,7 +50,7 @@ function pendingReconciliation(job, queue) {
 }
 
 // Contains no provider identity, task reference, URL, cost, or source material.
-export function productionProgressSnapshot({ job, queue, attempt, history = [], mediaReady = false, needsAttention = false, now = Date.now() }) {
+export function productionProgressSnapshot({ job, queue, attempt, history = [], mediaReady = false, needsAttention = false, studioFunded = false, now = Date.now() }) {
   let status = job.status;
   let observedAt = job.lastCheckedAt || job.updatedAt;
   if (status === "completed") {
@@ -73,8 +73,11 @@ export function productionProgressSnapshot({ job, queue, attempt, history = [], 
     || queue?.state === "attention" || status === "failed" || status === "uncertain" && !reconciling;
   const stage = mediaReady ? "ready" : attention ? "attention" : reconciling ? "reconciling" : ["completed", "verifying", "awaiting-assembly"].includes(status)
     ? "finishing" : ["processing", "submitting", "submitted"].includes(status) ? "creating" : status === "queued" ? "queued" : "waiting";
-  const result = { version: 1, stage, percent: mediaReady ? 100 : attention || reconciling ? null : stage === "finishing" ? 90
-    : stage === "creating" ? 10 + Math.floor(fraction * 75) : stage === "queued" ? 5 : 0,
+  const renderingPercent = 10 + Math.floor(fraction * 75);
+  const verifiedClips = completed > 0 && manifestShots.length === shots.length && total > 0;
+  const heldPercent = studioFunded && verifiedClips ? (completed === shots.length ? 90 : renderingPercent) : null;
+  const result = { version: 1, stage, percent: mediaReady ? 100 : attention ? heldPercent : reconciling ? null : stage === "finishing" ? 90
+    : stage === "creating" ? renderingPercent : stage === "queued" ? 5 : 0,
     basis: "confirmed-work", timing: mediaReady ? "complete" : attention ? "paused" : reconciling ? "checking" : "learning",
     asOf: new Date(now).toISOString(), observedAt: Number.isFinite(stamp(observedAt)) ? observedAt : null,
     completedScenes: completed, totalScenes: shots.length, estimate: null };
@@ -135,7 +138,7 @@ export function createProductionProgress({ read = readRecord, write = writeRecor
       try { await write(path, { version: 1, samples: next }, old?.etag); return; } catch { /* Conditional merge; never overwrite a concurrent sample. */ }
     }
   }
-  async function snapshot({ job, email, queue, mediaReady = false, needsAttention = false }) {
+  async function snapshot({ job, email, queue, mediaReady = false, needsAttention = false, studioFunded = false }) {
     const history = HASH.test(job.timingProfile || "") && job.timingBaseline?.profile === job.timingProfile ? samples(job.timingBaseline, now()) : [];
     let attempt;
     if (job.status === "prepared" && email && job.ownerHash === digest(email)) {
@@ -145,7 +148,7 @@ export function createProductionProgress({ read = readRecord, write = writeRecor
       if (value?.version === 1 && value.id === job.id && value.ownerEmail === email && value.filmId === job.filmId
         && value.manifestHash === job.manifestHash && ["submitting", "processing", "verifying", "uncertain", "failed"].includes(value.status)) attempt = value;
     }
-    return productionProgressSnapshot({ job, queue, attempt, history, mediaReady, needsAttention, now: now() });
+    return productionProgressSnapshot({ job, queue, attempt, history, mediaReady, needsAttention, studioFunded, now: now() });
   }
   return { record, snapshot, calibrate };
 }

@@ -173,7 +173,7 @@ export function createProductionQueue({ read = readRecord, write = writeRecord, 
       || storedFinishingFailure(saved)?.state === "attention");
     const recovering = Boolean(preRender && preRenderRecoveryActive(saved, validTicket));
     const snapshot = await progress.snapshot({ job: recovering ? { ...saved, status: 'processing' } : saved,
-      email, queue: queued, mediaReady: mediaReady || preRender?.artifactReady === true, needsAttention });
+      email, queue: queued, mediaReady: mediaReady || preRender?.artifactReady === true, needsAttention, studioFunded: Boolean(preRender) });
     const health = snapshot.stage === "queued" && !automaticPending ? (await read("production/worker-health.json"))?.value : undefined;
     const queueMessage = productionQueueMessage({ progress: snapshot, ticket: validTicket, automaticPending, health,
       model: saved.provider?.model || saved.manifest?.productionPlan?.provider, recipe: saved.provider?.recipe, now: now() });

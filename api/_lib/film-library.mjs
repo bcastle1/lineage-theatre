@@ -163,7 +163,7 @@ export function createFilmLibraryService({ read = readRecord, write = writeRecor
       // rendering never grants playback: mediaReady and private URLs still
       // require the independent exact-payment check above.
       production.progress = await progress.snapshot({ job: recovering ? { ...value, status: 'processing' } : value, email: actor.email, queue: queued,
-        mediaReady: mediaReady || artifactReady, needsAttention: production.needsAttention });
+        mediaReady: mediaReady || artifactReady, needsAttention: production.needsAttention, studioFunded: Boolean(preRender) });
       const health = production.progress.stage === "queued" && !automaticPending ? (await read("production/worker-health.json"))?.value : undefined;
       Object.assign(production, productionQueueMessage({ progress: production.progress, ticket, automaticPending, health,
         model: value.provider?.model || value.manifest?.productionPlan?.provider, recipe: value.provider?.recipe, now: now() }));

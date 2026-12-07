@@ -12,6 +12,18 @@ function job() { return { id: 'saved-film', ownerHash: digest(email), manifestHa
 const pending = film => ({ version: 1, email, id: film.id, manifestHash: film.manifestHash,
   orderId: digest(`${email}:production:${film.manifestHash}`), state: 'pending', attempts: 1, nextAttemptAt: NOW + 10000 });
 
+test('a studio review preserves confirmed rendering progress without advertising a finished film', () => {
+  const film = job(), snap = () => productionProgressSnapshot({ job: film, needsAttention: true, studioFunded: true, now: NOW });
+  assert.equal(snap().percent, null);
+  film.shots[0].status = 'completed';
+  assert.equal(snap().percent, 47);
+  film.shots[1].status = 'completed';
+  film.status = 'awaiting-assembly';
+  assert.equal(snap().stage, 'attention');
+  assert.equal(snap().percent, 90);
+  assert.equal(snap().estimate, null);
+});
+
 test('versions 2 and 3 learn separate delivery timing without changing any earlier history key', () => {
   const film = job(), adapter = { id: 'fal', environment: 'production', timingVersion: 'kling:parallel4' };
   film.manifest.visualContinuity = { version: 1 };

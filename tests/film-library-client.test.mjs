@@ -246,6 +246,12 @@ test('finished locked library status offers purchase without claiming payment or
   const duringRecovery = renderToStaticMarkup(React.createElement(LibraryFilmStatus, { entry: activeFilm, productionAvailable: true }));
   assert.match(duringRecovery, /61%/);
   assert.doesNotMatch(duringRecovery, /Paused|Needs attention|replacement|shots complete/i);
+  const hold = { ...activeFilm, production: { ...activeFilm.production, needsAttention: true,
+    progress: { ...activeFilm.production.progress, stage: 'attention', timing: 'paused', percent: 90 } } };
+  const held = renderToStaticMarkup(React.createElement(LibraryFilmStatus, { entry: hold, productionAvailable: true }));
+  assert.match(held, /90%/);
+  assert.match(held, /Awaiting studio review/);
+  assert.doesNotMatch(held, />Paused<|Ready to watch|>100%<|shots complete/i);
   assert.doesNotMatch(html, /Ready to watch|Payment is confirmed|Your payment covers|>Watch film<|>Download film<|<video/);
   const review = renderToStaticMarkup(React.createElement(LibraryFilmStatus, { entry: { ...value, payments: entry().payments } }));
   assert.match(review, /Ready to purchase/);
