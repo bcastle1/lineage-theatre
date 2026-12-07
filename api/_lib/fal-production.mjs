@@ -13,6 +13,7 @@ import { createRemoteStartFrameReview } from './film-start-frame-client.mjs';
 import { resolveReferenceChoice } from './fal-reference-choice.mjs';
 import { createHash } from 'node:crypto';
 import { partialCorrectionExecution } from './partial-film-correction.mjs';
+import { CUTAWAY_ID, cutawayInput, cutawayOperationIdentity } from './fal-policy-cutaway.mjs';
 
 const HASH = /^[a-f0-9]{64}$/;
 export const FAL_RECIPE_VERSION = 'lineage-realistic-kling-o3-v1';
@@ -433,6 +434,102 @@ export function createFalProductionAdapter({ model = 'seedance', recipe = falRec
     return { rates, cents: Math.ceil((plan.generatedSeconds * rates.videoMicroUsdPerSecond
       + plan.referenceCount * rates.referenceMicroUsd) / 10_000) };
   };
+  async function shotResult(result, providerJobId, seconds, reviewedReuse = false) {
+    if (result.state !== 'completed') {
+      const status = ['submitting', 'uncertain'].includes(result.state) ? 'uncertain' : result.state;
+      return { providerJobId, status, ...(status === 'failed' && result.failureType === 'content_policy_violation'
+        ? { failureCode: 'FAL_CONTENT_POLICY_VIOLATION' } : {}) };
+    }
+    // Later assembly verifies and hashes the bytes. Check size and media type
+    // here without accepting the provider's own file metadata as evidence.
+    const url = falMediaUrl(result.result?.video?.url);
+    const response = await fetchImpl(url, { method: 'HEAD', redirect: 'error', credentials: 'omit', signal: AbortSignal.timeout(20_000) });
+    const sizeBytes = Number(response.headers.get('content-length')), contentType = response.headers.get('content-type')?.split(';')[0];
+    if (!response.ok || contentType !== 'video/mp4' || !Number.isSafeInteger(sizeBytes) || sizeBytes < 16 || sizeBytes > 250 * 1024 * 1024) invalid();
+    return { status: 'completed', providerJobId, reviewedReuse, output: { url, sizeBytes, contentType, durationSeconds: seconds } };
+  }
+  function acceptedShot(input) {
+    const { manifest, manifestHash, shot, idempotencyKey, productionId, providerJobId } = input;
+    if (model !== 'seedance' || recipe !== SEEDANCE_RECIPE_VERSION || manifest?.productionPlan?.provider !== model
+      || !HASH.test(manifestHash || '') || digest(JSON.stringify(manifest)) !== manifestHash || !productionId || !shot?.id
+      || idempotencyKey !== digest(`${productionId}:${manifestHash}:${shot.id}`)) invalid();
+    const selected = productionPlan(manifest, model, false).shots.find(candidate => candidate.id === shot.id);
+    const identity = digest(`${recipe}:${model}:${idempotencyKey}`);
+    if (!selected || providerJobId !== `fal-${identity}`) invalid();
+    return { selected, identity };
+  }
+  async function seedanceInput(manifest, shot, selected, characters) {
+    falPlan(manifest, 'seedance');
+    const references = {};
+    for (const character of characters.filter(c => c.referencePhotoId !== undefined && selected.characterIds.includes(c.id))) {
+      const original = await selectedPhoto(manifest, character, { read });
+      references[character.id] = await normalizeKlingReference(original, { fetchImpl });
+    }
+    return falShotInput(manifest, shot, 'seedance', references);
+  }
+  async function classifyPolicyShot(input) {
+    const { selected, identity } = acceptedShot(input);
+    const { email, productionId, manifestHash, manifest, shot } = input;
+    if (typeof email !== 'string' || !/^[a-f0-9-]{36}$/.test(productionId) || input.correctionId) return null;
+    const job = (await read(`production/jobs/${digest(email)}/${productionId}.json`))?.value;
+    const row = job?.shots?.find(s => s.id === shot.id);
+    if (!row || job.mode !== 'customer' || job.id !== productionId || job.manifestHash !== manifestHash
+      || digest(JSON.stringify(job.manifest)) !== manifestHash || job.ownerHash !== digest(email)
+      || row.requestKey !== input.idempotencyKey || row.providerJobId !== input.providerJobId) return null;
+    const saved = await client.get(identity);
+    if (saved?.state !== 'failed' || saved.endpoint !== selected.endpoint || saved.identity !== identity) return null;
+    const body = await seedanceInput(manifest, shot, selected, manifest.screenplay.characters);
+    return client.classifyPolicyReceipt({ identity, endpoint: selected.endpoint, account: email, input: body });
+  }
+  async function runApprovedCutaway(input, { alternativeId, authorizeReplacement } = {}) {
+    if (alternativeId !== CUTAWAY_ID || typeof authorizeReplacement !== 'function' || !qualified()) invalid();
+    const proof = await classifyPolicyShot(input);
+    if (!proof) invalid();
+    const { selected, identity } = acceptedShot(input);
+    const body = cutawayInput(selected.seconds), operationIdentity = cutawayOperationIdentity(identity);
+    const recovery = { alternativeId, originalIdentity: identity, sourceIdentity: proof.sourceIdentity, sourceRequestId: proof.sourceRequestId,
+      fingerprint: proof.fingerprint, operationIdentity, inputHash: digest(JSON.stringify(body)) };
+    let saved = await client.get(operationIdentity);
+    const matches = receipt => receipt?.identity === operationIdentity && receipt.endpoint === FAL_MODELS.seedanceText
+      && receipt.inputHash === recovery.inputHash;
+    if (saved && !matches(saved)) invalid();
+    if (saved && saved.state !== 'awaiting-authorization') {
+      if (!['failed', 'completed'].includes(saved.state) && saved.requestId) saved = await client.poll(operationIdentity, { requireRequestMatch: true });
+    } else {
+      const { manifest, productionId, manifestHash, shot, email } = input;
+      await checkWorker(manifest, productionPlan(manifest, model, false));
+      // This is the reviewed maximum per generated second at native 1080p.
+      // Only the one independent shot is quoted, never the original film.
+      const rates = await pricing(model);
+      if (!Number.isSafeInteger(rates?.videoMicroUsdPerSecond) || rates.videoMicroUsdPerSecond <= 0
+        || rates.referenceMicroUsd !== 0 || !(Date.parse(rates.expiresAt) > now())) invalid();
+      const maximumCostCents = Math.ceil(selected.seconds * rates.videoMicroUsdPerSecond / 10_000);
+      if (!Number.isSafeInteger(maximumCostCents) || maximumCostCents <= 0 || maximumCostCents > 2280) invalid();
+      const proposal = { productionId, manifestHash, shotId: shot.id, ...recovery, maximumCostCents };
+      saved = await client.submitApproved({ identity: operationIdentity, endpoint: FAL_MODELS.seedanceText, input: body, policyAccount: email },
+        async () => await authorizeReplacement(proposal) === true && Date.parse(rates.expiresAt) > now());
+    }
+    if (!matches(saved)) invalid();
+    const result = await shotResult(saved, input.providerJobId, selected.seconds);
+    return { ...result, recovery };
+  }
+  // A sibling failed after these requests were accepted. Never enter step(),
+  // operation(), or another path that can submit a missing request.
+  async function pollAcceptedShot(input) {
+    const { selected, identity } = acceptedShot(input), { providerJobId } = input;
+    let saved = await client.get(identity);
+    if (!saved?.requestId) return { providerJobId, status: 'uncertain' };
+    const requestId = saved.requestId;
+    if (saved.identity !== identity || saved.endpoint !== selected.endpoint || !HASH.test(saved.inputHash)) invalid();
+    const inputHash = saved.inputHash;
+    if (!['completed', 'failed'].includes(saved.state)) saved = await client.poll(identity, { requireRequestMatch: true });
+    if (saved?.identity !== identity || saved.endpoint !== selected.endpoint || saved.requestId !== requestId || saved.inputHash !== inputHash) invalid();
+    if (saved.state === 'failed' && !saved.failureType) {
+      const proof = await client.verifyPolicyRejection(identity);
+      if (proof?.requestId === requestId && proof.inputHash === inputHash) return { providerJobId, status: 'failed', failureCode: 'FAL_CONTENT_POLICY_VIOLATION' };
+    }
+    return shotResult(saved, providerJobId, selected.seconds);
+  }
   async function step(input) {
     const { manifest, manifestHash, shot, idempotencyKey, productionId, authorizeSpend } = input;
     if (!HASH.test(manifestHash || '') || digest(JSON.stringify(manifest)) !== manifestHash || !HASH.test(idempotencyKey || '') || !productionId) invalid();
@@ -508,7 +605,8 @@ export function createFalProductionAdapter({ model = 'seedance', recipe = falRec
         if (seedanceFilm || hasKlingCharacterBinding(manifest)) await checkWorker(manifest, plan);
         if (typeof authorizeSpend !== 'function' || await authorizeSpend() !== true) throw new Error('Production spending is not authorized.');
         if (partialContext) await partialContext.recheck();
-        saved = await client.submit({ identity: operationId, endpoint, input: body });
+        saved = await client.submit({ identity: operationId, endpoint, input: body,
+          ...(seedanceFilm && input.email ? { policyAccount: input.email } : {}) });
       }
       return saved;
     }
@@ -533,12 +631,7 @@ export function createFalProductionAdapter({ model = 'seedance', recipe = falRec
     }
     let result = prior;
     if (!result && seedanceFilm && !reconcileOnly) {
-      falPlan(manifest, model);
-      for (const character of plan.characters.filter(c => c.referencePhotoId !== undefined && selected.characterIds.includes(c.id))) {
-        const original = await selectedPhoto(manifest, character, { read });
-        references[character.id] = await normalizeKlingReference(original, { fetchImpl });
-      }
-      result = await operation(renderIdentity, renderEndpoint, falShotInput(manifest, shot, model, references));
+      result = await operation(renderIdentity, renderEndpoint, await seedanceInput(manifest, shot, selected, plan.characters));
     }
     if (!result) {
     if (klingCharacterBindingVersion(manifest) === 1) {
@@ -658,14 +751,7 @@ export function createFalProductionAdapter({ model = 'seedance', recipe = falRec
     }
     result = await operation(renderIdentity, plan.endpoint, request);
     }
-    if (result.state !== 'completed') return { providerJobId, status: ['submitting', 'uncertain'].includes(result.state) ? 'uncertain' : result.state };
-    const url = falMediaUrl(result.result?.video?.url);
-    // The media worker later fully decodes and hashes the body. Here a bounded
-    // HEAD verifies the destination and size without trusting result metadata.
-    const response = await fetchImpl(url, { method: 'HEAD', redirect: 'error', credentials: 'omit', signal: AbortSignal.timeout(20_000) });
-    const sizeBytes = Number(response.headers.get('content-length')), contentType = response.headers.get('content-type')?.split(';')[0];
-    if (!response.ok || contentType !== 'video/mp4' || !Number.isSafeInteger(sizeBytes) || sizeBytes < 16 || sizeBytes > 250 * 1024 * 1024) invalid();
-    return { status: 'completed', providerJobId, reviewedReuse: Boolean(choice), output: { url, sizeBytes, contentType, durationSeconds: selected.seconds } };
+    return shotResult(result, providerJobId, selected.seconds, Boolean(choice));
   }
   return {
     id: 'fal', model, modelVersion: recipe, timingVersion: `${model}:${recipe}:parallel4`, maxConcurrentShots: 4,
@@ -683,7 +769,7 @@ export function createFalProductionAdapter({ model = 'seedance', recipe = falRec
         quoteReference: digest(`${recipe}:${model}:${manifestHash}:${rates.videoMicroUsdPerSecond}:${rates.referenceMicroUsd}`),
         expiresAt: rates.expiresAt };
     },
-    submitShot: step, pollShot: step, reconcileShot: step,
+    submitShot: step, pollShot: step, reconcileShot: step, pollAcceptedShot, classifyPolicyShot, runApprovedCutaway,
   };
 }
 

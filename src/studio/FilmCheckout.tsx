@@ -90,12 +90,15 @@ export default function FilmCheckout({ film, productionAvailable, generationAtte
       if (timer) clearTimeout(timer);
       reading = true;
       let continuing = Boolean(preRenderStatus?.id === expected.id);
+      let intervalMs = 10_000;
       try {
+        if (document.visibilityState === "hidden") return;
         const value = await api(`/api/studio?action=productionStatus&id=${encodeURIComponent(expected.id)}`);
         const saved = normalizePreRenderStatus(value, expected);
+        if (saved && !saved.artifactReady && !saved.needsAttention && ["queued", "submitting", "processing", "uncertain"].includes(saved.status)) intervalMs = 3_000;
         if (active) { setPreRender(saved); continuing = Boolean(saved); }
       } catch { /* Preserve saved progress; checkout rechecks the server before opening an invoice. */ }
-      finally { reading = false; if (active && continuing) timer = setTimeout(() => void refresh(), 10_000); }
+      finally { reading = false; if (active && continuing) timer = setTimeout(() => void refresh(), intervalMs); }
     }
     void refresh();
     const returned = () => { if (document.visibilityState === "visible") void refresh(); };
@@ -440,6 +443,7 @@ export default function FilmCheckout({ film, productionAvailable, generationAtte
       {!priceCurrent&&<p className="feedback warning">Refresh your pricing to include the latest plan and rates.</p>}
       {price.kind==="confirmed"&&priceCurrent&&<>
         <label className="check-label film-consent"><input type="checkbox" checked={renderConsent} disabled={Boolean(busy)} onChange={event=>setRenderConsent(event.target.checked)}/><span>Create and check this saved film before checkout. Lineage Theatre covers rendering. If I purchase it, my total is {money(price.amountCents)}. I have not paid and the finished video stays locked until payment is confirmed.</span></label>
+        <p>The studio may substitute a shot at no extra charge.</p>
         <button className="button primary" disabled={Boolean(busy)||!renderConsent||!productionAvailable} onClick={()=>void startPreRender()}><Play size={15}/>Render my film before payment</button>
       </>}
     </div>}

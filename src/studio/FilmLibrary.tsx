@@ -57,7 +57,7 @@ export function LibraryFilmStatus({ entry, productionAvailable, generationAttemp
       {entry.production.needsAttention && <p>Production needs attention. Your saved version and payment records remain available.</p>}
       {entry.production.status === "prepared" && entry.kind === "plan" && <p>{covered ? "Your corrected version is saved; follow its production progress below."
         : paid ? "Payment is confirmed. Your paid version is saved; follow its progress below." : "Your production plan is saved. Your video has not been created yet."}</p>}
-      {entry.production.shotCount > 0 && ["queued", "submitting", "processing"].includes(entry.production.status) && <p>{entry.production.completedShots} of {entry.production.shotCount} shots complete. Your video is not ready yet.</p>}
+      {!preRendered && entry.production.shotCount > 0 && ["queued", "submitting", "processing"].includes(entry.production.status) && <p>{entry.production.completedShots} of {entry.production.shotCount} shots complete. Your video is not ready yet.</p>}
       {entry.production.artifactReady && entry.production.paymentLocked ? <p>Your finished video is verified and saved privately. Complete payment to unlock watching and downloading this film.</p>
         : ["completed", "uploaded"].includes(entry.production.status) && <p>Your video is being prepared for viewing. Watch and download will appear here when the video is available.</p>}
       {productionCovered && entry.kind === "plan" && <p className="field-note">{covered ? "Your original payment covers this corrected version." : "Your payment covers this saved version."} <a href={`mailto:admin@brocotech.ai?subject=${encodeURIComponent(`Lineage Theatre film ${entry.id}`)}`}>Get help with your film</a>.</p>}

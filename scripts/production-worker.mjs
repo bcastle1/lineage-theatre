@@ -235,7 +235,8 @@ export function createProductionWorker({ adapter = falProductionAdapter, payment
     writeRecordImpl: write,
     authorize: ({ email, id, manifestHash, authorizationReference }) => authorizer.authorizeProduction({ email, preparedId: id, manifestHash, orderId: authorizationReference }),
     verifyAssembledMedia: value => verifyPublishedFilm(value, dependencies) });
-  const queue = createProductionQueue({ ...dependencies, read, write, film, paymentService: authorizer });
+  const queue = createProductionQueue({ ...dependencies, read, write, film, paymentService: authorizer,
+    authorizeCutaway: dependencies.authorizeCutaway || baseAuthorizer.authorizeCutaway });
   const assemble = createWorkerAssembly({ ...dependencies, adapter, read });
   return { runBatch: options => queue.runBatch({ ...options, assemble }), readiness: film.readiness };
 }

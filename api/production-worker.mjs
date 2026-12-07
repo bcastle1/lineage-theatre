@@ -31,6 +31,7 @@ export function createProductionWorkerHandler({ env = process.env, paymentServic
   visualFinalEditorialRecoveryFactory = createVisualFinalEditorialRecovery,
   assembledReviewRecoveryFactory = createAssembledReviewRecovery,
   startFrameReviewFactory = createStartFrameReviewService,
+  cutawayAuthorizer = async (input, dependencies) => (await import('./_lib/prerender-cutaway.mjs')).authorizePrerenderCutaway(input, dependencies),
   preRenderService = createFilmPreRenderService({ read, now, env }), list = listBlobs } = {}) {
   return async (req, res) => {
     if (req.method !== 'POST') { res.setHeader('Allow', 'POST'); return json(res, 405, { code: 'METHOD_NOT_ALLOWED' }); }
@@ -47,6 +48,17 @@ export function createProductionWorkerHandler({ env = process.env, paymentServic
         && !(body?.action === 'review-film-visuals' && body.workerProtocol === 2
           && Array.isArray(body.frames) && body.frames.length > 4 && body.frames.length <= 10))
         return json(res, 400, { code: 'WORKER_REQUEST_INVALID' });
+      if (body?.action === 'authorize-prerender-cutaway') {
+        const plan = body.plan;
+        const fields = 'alternativeId,email,fingerprint,id,inputHash,leaseToken,manifestHash,maximumCostCents,operationIdentity,originalIdentity,productionId,shotId,sourceIdentity,sourceRequestId';
+        if (body.workerProtocol !== 2 || Object.keys(body).sort().join(',') !== 'action,plan,workerProtocol'
+          || !plan || typeof plan !== 'object' || Object.keys(plan).sort().join(',') !== fields
+          || JSON.stringify(plan).length > 4096 || plan.id !== plan.productionId
+          || adapter.model !== 'seedance' || adapter.modelVersion !== SEEDANCE_RECIPE_VERSION) return json(res, 400, { code: 'WORKER_REQUEST_INVALID' });
+        if (!await limiter('production-worker:prerender-cutaway', 30, 60_000)) return json(res, 429, { code: 'WORKER_RATE_LIMITED' });
+        if (await cutawayAuthorizer(plan, { read, now, env, adapter }) !== true) return json(res, 409, { code: 'CUTAWAY_AUTH_REQUIRED' });
+        return json(res, 200, { allowed: true, requestHash: digest(JSON.stringify(plan)) });
+      }
       if (body?.action === 'authorize-assembled-visual-review-recovery') {
         const plan = body.recoveryPlan;
         if (Object.keys(body).sort().join(',') !== 'action,recoveryPlan,workerProtocol' || body.workerProtocol !== 2

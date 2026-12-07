@@ -157,6 +157,8 @@ export function libraryProductionActive(entry: LibraryEntry): boolean {
   return entry.production.status === "prepared" && Boolean(entry.coverage || libraryGenerationOrder(entry));
 }
 export function libraryRefreshDelay(entries: LibraryEntry[], idleDelay = 60_000): number {
+  if (entries.some(entry => entry.production.deliveryFlow === 'render-before-payment-v1' && !entry.production.artifactReady
+    && ['queued', 'submitting', 'processing', 'uncertain'].includes(entry.production.status) && !entry.production.needsAttention)) return 3_000;
   return entries.some(libraryProductionActive) ? 10_000 : idleDelay;
 }
 export function libraryActionRequest(entry: LibraryEntry, action: LibraryAction) {

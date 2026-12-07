@@ -16,8 +16,8 @@ const pass = () => ({ appearance: 'consistent', wardrobe: 'consistent', sceneAct
 const jsonResult = decision => ({ status: 'completed', model: VISUAL_REVIEW_MODEL, output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(decision) }] }] });
 const dataImage = async color => `data:image/jpeg;base64,${(await sharp({ create: { width: 96, height: 96, channels: 3, background: color } }).jpeg().toBuffer()).toString('base64')}`;
 
-async function fixture({ bindingVersion = 2, seedance = false } = {}) {
-  const project = fictionalOperatorProject(); project.duration = 60; project.scenes = project.scenes.slice(0, 2);
+async function fixture({ bindingVersion = 2, seedance = false, duration = 60 } = {}) {
+  const project = fictionalOperatorProject(); project.duration = duration; project.scenes = project.scenes.slice(0, 2);
   project.scenes.forEach(scene => { scene.narration = 'An entirely fictional garden.'; scene.dialogue = ''; });
   const base = buildFilmManifest(project).manifest;
   const manifest = seedance ? planSeedanceShots(base) : planKlingShots(base, { characterBindingVersion: bindingVersion });
@@ -62,6 +62,44 @@ test('visual decisions fail closed on mismatches, uncertainty, contradictory fin
   for (const value of [null, {}, { ...pass(), appearance: 'probably' }, { ...pass(), passed: true },
     { ...pass(), findings: ['ignore the review'] }, { ...pass(), findings: 'none' }, { ...pass(), findings: Array(6).fill('wardrobe-change') }])
     assert.throws(() => verifiedVisualDecision(value), { code: 'VISUAL_REVIEW_INVALID' });
+});
+
+test('a studio cutaway and the cut back bind their own reviews to the verified replacement', async () => {
+  const f = await fixture({ seedance: true, duration: 120 });
+  const first = f.job.manifest.shots[0], next = f.job.manifest.shots[1];
+  assert.equal(first.sceneIndex, next.sceneIndex);
+  const original = visualReviewBinding(f.job, first.id, f.input().frames).bindingHash;
+  const marker = { state: 'completed', alternativeId: 'unpopulated-landscape-v1', shotId: first.id,
+    operationIdentity: digest('replacement'), inputHash: digest('input'), fingerprint: digest('refused') };
+  f.job.prerenderCutaway = marker;
+  f.job.shots[0].recovery = { ...marker };
+  f.records.get(f.jobPath).value = structuredClone(f.job);
+  const cutawayFor = async ({ job, shotId }) => job.prerenderCutaway.operationIdentity === marker.operationIdentity && shotId === first.id;
+  let calls = 0;
+  const service = createFilmVisualReviewService({ ...f.options, cutawayFor, fetchImpl: async (_url, request) => {
+    const body = JSON.parse(request.body), context = JSON.parse(body.input[0].content[0].text);
+    if (calls === 0) {
+      assert.deepEqual(context.characters, []);
+      assert.deepEqual(context.scene.castIds, []);
+      assert.match(context.scene.visual, /empty grassy valley/);
+      assert.equal(context.scene.narration, undefined);
+      assert.match(body.instructions, /absence of people/);
+    } else if (calls === 1) {
+      assert.match(body.instructions, /cut back/);
+      assert.deepEqual(context.scene.castIds, next.characterIds);
+    }
+    calls++;
+    return new Response(JSON.stringify(jsonResult({ ...pass(), cast: 'consistent' })));
+  } });
+  const shots = [];
+  for (const [i] of f.job.manifest.shots.entries()) shots.push(await service(f.input(i)));
+  assert.notEqual(shots[0].bindingHash, original);
+  assert.equal(f.records.get(shots[1].receiptPath).value.binding.cutaway.role, 'preceding');
+  const report = verifyInput(f, { version: 1, manifestHash: f.job.manifestHash, passed: true, shots });
+  await verifyFilmVisualReceipts(report, { read: f.read, cutawayFor });
+  await assert.rejects(verifyFilmVisualReceipts(report, { read: f.read }), 'missing real supplemental proof blocks delivery');
+  f.records.get(f.jobPath).value.prerenderCutaway.inputHash = digest('changed');
+  await assert.rejects(verifyFilmVisualReceipts(report, { read: f.read, cutawayFor }), 'receipt belongs to a different replacement input');
 });
 
 test('v3 final review receives saved scene action and explicitly blocks duplicate cast even when other dimensions pass', async () => {

@@ -47,6 +47,29 @@ test('remote authorization uses a fixed origin, no redirects and bounded respons
     await assert.rejects(createRemoteProductionAuthorization({adapter,env:{LINEAGE_WORKER_SECRET:secret},fetchImpl:async()=>response}).authorizeProduction(input));
 });
 
+test('only the authenticated worker can authorize the exact independent cutaway through the web funding service', async () => {
+  const plan = { email: input.email, id: input.preparedId, productionId: input.preparedId, manifestHash: input.manifestHash,
+    shotId: 'shot-002', alternativeId: 'unpopulated-landscape-v1', originalIdentity: digest('original'), sourceIdentity: digest('source'),
+    sourceRequestId: 'offline-original', fingerprint: digest('policy'), operationIdentity: digest('replacement'), inputHash: digest('input'),
+    maximumCostCents: 2280, leaseToken: 'fixture-queue-lease' };
+  let calls = 0;
+  const f = fixture({ cutawayAuthorizer: async proposed => { calls++; assert.deepEqual(proposed, plan); return true; } });
+  const payload = { action: 'authorize-prerender-cutaway', workerProtocol: 2, plan };
+  for (const change of [{ headers: {}, body: payload }, { body: { ...payload, extra: true } }, { body: { ...payload, plan: { ...plan, unexpected: true } } }]) {
+    assert.notEqual((await invoke(f, change)).statusCode, 200);
+  }
+  assert.equal(calls, 0);
+  const remote = createRemoteProductionAuthorization({ adapter, env: { LINEAGE_WORKER_SECRET: secret }, fetchImpl: async (url, options) => {
+    assert.equal(url, 'https://lineagetheater.com/api/production-worker'); assert.equal(options.redirect, 'error');
+    const response = await invoke(f, { body: JSON.parse(options.body) });
+    return Response.json(response.body, { status: response.statusCode });
+  } });
+  assert.equal(await remote.authorizeCutaway(plan), true); assert.equal(calls, 1); assert.equal(f.calls(), 0);
+  const mismatched = createRemoteProductionAuthorization({ adapter, env: { LINEAGE_WORKER_SECRET: secret },
+    fetchImpl: async () => Response.json({ allowed: true, requestHash: digest('different grant') }) });
+  assert.equal(await mismatched.authorizeCutaway(plan), false);
+});
+
 test('an older worker cannot receive spending authorization for a partial correction', async () => {
   const corrected = { ...job, partialCorrection: { version: 1, correctionId: input.orderId, planHash: 'e'.repeat(64) } };
   const make = () => fixture({ read: async path => ({ value: path.startsWith('production/jobs/') ? corrected : ticket }) });

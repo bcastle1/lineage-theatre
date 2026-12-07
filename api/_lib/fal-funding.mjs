@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { digest, readRecord, writeRecord } from './auth.mjs';
 
 export const FAL_FUNDING_PATH = 'production/fal/funding-reservations-v1.json';
+export const cutawayFundingId = originalFundingId => digest(`prerender-cutaway-funding:${originalFundingId}`);
 const HASH = /^[a-f0-9]{64}$/, UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const MAX_ORDERS = 1000, MAX_BYTES = 64 * 1024;
 const activeStatuses = new Set(['submitting', 'uncertain', 'awaiting-payment', 'captured', 'partially-refunded', 'refunded']);
@@ -200,7 +201,7 @@ export function createFalFunding({ env = process.env, read = readRecord, write =
       throw unavailable();
     } catch { throw unavailable(); }
   }
-  async function reserveAttempt(input) {
+  async function reserveAttempt(input, original) {
     const wanted = entryFor(input);
     requireValue(typeof env.FAL_BILLING_KEY === 'string' && env.FAL_BILLING_KEY.length > 0
       && typeof env.FAL_BILLING_ACCOUNT === 'string' && /^[\w.-]{1,100}$/.test(env.FAL_BILLING_ACCOUNT));
@@ -270,6 +271,11 @@ export function createFalFunding({ env = process.env, read = readRecord, write =
         return recheck ? { orderId: entry.orderId, recheck } : null;
       });
       for (const fulfilled of completed.filter(Boolean)) holds.delete(fulfilled.orderId);
+      // Both holds refer to the same preparation. The normal completed-media
+      // check above retires them together. Only a live original studio hold
+      // may admit a supplemental hold in this same ledger revision.
+      if (original) requireValue(same(holds.get(original.orderId) || {}, original)
+        && !(await read(releasePath(original))));
       requireValue(!completed.some(value => value?.orderId === wanted.orderId));
       requireValue(!releaseMatches((await read(releasePath(wanted)))?.value, wanted));
       const current = holds.get(wanted.orderId);
@@ -295,5 +301,20 @@ export function createFalFunding({ env = process.env, read = readRecord, write =
   async function reserve(input) {
     try { return await reserveAttempt(input); } catch { throw unavailable(); }
   }
-  return { reserve, verifyReservation, releaseExpiredOrder, wasReleased };
+  async function reserveCutaway(originalInput, input) {
+    try {
+      const original = entryFor(originalInput), wanted = entryFor(input);
+      requireValue(wanted.orderId === cutawayFundingId(original.orderId) && wanted.ownerHash === original.ownerHash
+        && wanted.preparedId === original.preparedId && wanted.manifestHash === original.manifestHash
+        && wanted.maximumCostCents <= 2280 && wanted.maximumCostCents <= original.maximumCostCents);
+      await verifyReservation(originalInput);
+      const saved = await read(FAL_FUNDING_PATH);
+      requireValue(validLedger(saved));
+      // Polling an existing operation must never replenish a partially spent allowance.
+      if (!saved.value.entries.some(entry => entry.orderId === wanted.orderId)) await reserveAttempt(input, original);
+      await verifyReservation(originalInput);
+      return await verifyReservation(input);
+    } catch { throw unavailable(); }
+  }
+  return { reserve, reserveCutaway, verifyReservation, releaseExpiredOrder, wasReleased };
 }

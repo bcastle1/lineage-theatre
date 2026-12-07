@@ -14,6 +14,12 @@ QuickBooks confirmation is asynchronous. The interface may show “Confirming pa
 - No automatic expiry, deletion, refund, or invoice cancellation is added. An old payable invoice must not outlive its artifact through a new cleanup policy. Any future retention policy must reconcile invoice/payment state before removing a private film.
 - Current account approval, suspension, password setup, and `LINEAGE_PAYMENT_ACCESS` restrictions remain in force. Creating another screenplay or changing the browser's owner/reference fields cannot expand an allowance.
 
+## Automatic shot replacement
+
+For a confirmed Seedance content-policy rejection, the worker can start a replacement while other accepted clips are still rendering. It uses an independent landscape and ambient sound. Lineage covers one replacement per film up to $22.80. The saved price and running time stay the same. No additional customer action is needed. The private library shows production progress as a percentage.
+
+The studio records an account-specific fingerprint of the rejected provider input. A later matching submission skips that input. The replacement uses a separate request and includes no material from the rejected shot. An ambiguous submission is reconciled against its existing receipt. A second rejection, inadequate funding or failed delivery checks holds the film for studio review.
+
 ## Existing orders
 
 Existing saved orders retain their original pay-then-render workflow, including unattempted invoice recovery, awaiting-payment invoices, captured orders, and production already in progress. No stored order is rewritten to the new contract. Pre-render creation rejects a plan with an existing payment order. The new-order invoice guard is enforced on the server even for an old client or a direct API caller.
