@@ -191,6 +191,7 @@ test('the packaged instruments render one complete stereo cue and preserve the r
   const i=manifest.shots.length-1, confirmations=await reconstructWordless([0,i]);
   assert.equal(confirmations.has(0),false,'a scripted spoken cut can never use this evidence');
   const check=confirmations.get(i);
+  assert.ok(check,'the independently reconstructed AAC must match the scored ending exactly');
   assert.equal(check.expectedPcmSha256,check.finalPcmSha256);
   assert.equal(check.dryPcmSha256,hash(Buffer.alloc(check.zeroStereoFrames*8)));
   const j=manifest.shots.findIndex(s=>s.sceneIndex===1),middle=manifest.shots[j], neighboringAudio=join(work,'active-neighbors.mkv');
@@ -198,6 +199,7 @@ test('the packaged instruments render one complete stereo cue and preserve the r
   await execute(ffmpeg,['-v','error','-i',dry,'-f','lavfi','-i',`aevalsrc='if(between(n,${begin},${end-1}),0,0.25*sin(2*PI*420*t))':s=48000`,
     '-map','0:v','-map','1:a','-t','15','-c:v','copy','-c:a','pcm_f32le',neighboringAudio]);
   const middleMix=await mix(neighboringAudio), recovered=(await middleMix.reconstructWordless([j])).get(j);
+  assert.ok(recovered,'the independently reconstructed middle cut must match the scored AAC exactly');
   assert.equal(recovered.expectedPcmSha256,recovered.finalPcmSha256,'a middle cut with sound on either side reconstructs sample for sample');
   const active=join(work,'other-dry.mp4');
   await execute(ffmpeg,['-v','error','-i',dry,'-f','lavfi','-i','sine=frequency=420:sample_rate=48000','-map','0:v','-map','1:a',

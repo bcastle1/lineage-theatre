@@ -44,8 +44,11 @@ export function trailerScoreFilters(shots, zeroIntervals = []) {
   const trim = `apad=whole_len=${frames},atrim=end_sample=${frames}`;
   const masked = zeroIntervals.map(s=>`between(n,${s.startMs*48},${(s.startMs+s.targetDurationMs)*48-1})`);
   const zero = ",aeval=exprs='if("+['eq(val(ch),0)',...masked].join('+')+",0,val(ch))':channel_layout=same,aformat=sample_fmts=fltp:channel_layouts=stereo";
-  return `[0:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,${trim}${zero},asplit[production][key];`
-    + `[key]highpass=f=140,lowpass=f=4500[keyspeech];[1:a:0]volume='${envelope}':eval=frame[bed];`
+  // The frame-evaluated gain and sidechain must receive equal, deterministic
+  // blocks across decoder and demuxer versions. Leave the last block unpadded.
+  const blocks = 'asetnsamples=n=1024:p=0';
+  return `[0:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,${trim}${zero},${blocks},asplit[production][key];`
+    + `[key]highpass=f=140,lowpass=f=4500[keyspeech];[1:a:0]${blocks},volume='${envelope}':eval=frame[bed];`
     + '[bed][keyspeech]sidechaincompress=threshold=0.032:ratio=3:attack=12:release=350:knee=3:link=average[ducked];'
     + `[production][ducked]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.94:level=0:latency=1,${trim}[final]`;
 }
@@ -88,7 +91,9 @@ export async function createTrailerScore({manifest,manifestHash,work,ffmpeg}) {
   let renderNumber = 0;
   return async input => {
     const number = ++renderNumber, path = prefix(`mix-${number}.mp4`);
-    await ff(['-v','error','-i',input,'-i',cue,'-filter_complex',trailerScoreFilters(manifest.shots),
+    // Keep the dynamics and limiter on the same sample schedule in both passes.
+    // With multiple filter threads, identical inputs can produce different PCM.
+    await ff(['-v','error','-i',input,'-i',cue,'-filter_complex_threads','1','-filter_complex',trailerScoreFilters(manifest.shots),
       '-map','0:v:0','-map','[final]','-c:v','copy','-c:a','aac','-threads:a','1','-flags:a','+bitexact','-b:a','320k','-movflags','+faststart','-n',path]);
     const [before,after,inputSha256,outputSha256] = await Promise.all([pictureHash(ffmpeg,input),pictureHash(ffmpeg,path),mediaFileHash(input),mediaFileHash(path)]);
     if (before!==after || inputSha256===outputSha256) throw new Error('Trailer score changed the reviewed picture or could not be mixed.');
@@ -118,7 +123,7 @@ export async function createTrailerScore({manifest,manifestHash,work,ffmpeg}) {
       }
       if (!zero.length) return evidence;
       const reference=prefix(`reference-${number}-${++reconstructionCount}.mp4`);
-      await ff(['-v','error','-i',input,'-i',cue,'-filter_complex',trailerScoreFilters(manifest.shots,zero.map(item=>item.shot)),
+      await ff(['-v','error','-i',input,'-i',cue,'-filter_complex_threads','1','-filter_complex',trailerScoreFilters(manifest.shots,zero.map(item=>item.shot)),
         '-map','0:v:0','-map','[final]','-c:v','copy','-c:a','aac','-threads:a','1','-flags:a','+bitexact','-b:a','320k','-movflags','+faststart','-n',reference]);
       for (const {i,shot,dryPcmSha256} of zero) {
         const actual=await pcm(path,shot), expected=await pcm(reference,shot);
