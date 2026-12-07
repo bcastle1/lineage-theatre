@@ -29,6 +29,7 @@ function fixture(options={}) {
   const read=async path=>{await readHook?.(path);return structuredClone(records.get(path)||null);};
   const binding={environment:config.environment,grantId:digest(`${config.credentialVersion}:${REALM}:synthetic-attempt`),realmId:REALM};
   const transport=createQuickBooksAccountingTransport({read,env,now:()=>clock,financeReadOnly:options.financeReadOnly===true,pacFinanceWrite:options.pacFinanceWrite===true,
+    ...(options.waitFor ? {waitFor:options.waitFor} : {}),
     connection:{refresh:async(actor,body)=>{
       refreshes.push({actor:structuredClone(actor),body});
       const saved=records.get(QUICKBOOKS_CONNECTION_PATH).value;
@@ -42,6 +43,31 @@ function fixture(options={}) {
 }
 const invalid=error=>error?.code==="ACCOUNTING_REQUEST_INVALID";
 const unavailable=error=>error?.code==="ACCOUNTING_CONNECTION_UNAVAILABLE";
+
+test("invoice status can briefly await a concurrent token rotation without issuing another refresh or accounting request",async()=>{
+  for(const outcome of ["same","new-grant","new-attempt","cleanup","stalled","suspended-owner"]) {
+    const delays=[];
+    const h=fixture({waitFor:async ms=>{
+      delays.push(ms);
+      if(outcome==="stalled")return;
+      const next={...current,status:"authorized",refreshStatus:"refreshed",lastRefreshAttemptId:attempt,refreshOperation:null};
+      if(outcome==="new-grant")next.authorizationAttemptId="another-authorization";
+      if(outcome==="new-attempt")next.lastRefreshAttemptId="another-refresh";
+      if(outcome==="cleanup")Object.assign(next,{status:"refreshing",refreshOperation:{attemptId:attempt,stage:"cleanup"}});
+      if(outcome==="suspended-owner")h.put(userPath(OWNER_EMAIL),{...OWNER,mustChangePassword:true});
+      h.put(QUICKBOOKS_CONNECTION_PATH,next);
+    }});
+    const attempt="11111111-2222-4333-8444-555555555555",current=h.records.get(QUICKBOOKS_CONNECTION_PATH).value;
+    h.put(QUICKBOOKS_CONNECTION_PATH,{...current,status:"refreshing",refreshOperation:{attemptId:attempt,stage:"exchanging",startedAt:new Date(NOW).toISOString()}});
+    await assert.rejects(h.transport.binding({allowRefresh:false}),unavailable);
+    assert.deepEqual(delays,[]);
+    const checked=h.transport.binding({allowRefresh:false,waitForExistingRefresh:true});
+    if(outcome==="same")assert.deepEqual(await checked,h.binding);
+    else await assert.rejects(checked,error=>unavailable(error)&&(error.sameRefreshPending===true)===(outcome==="stalled"));
+    assert.deepEqual(delays,outcome==="stalled"?[150,350,750]:[150]);
+    assert.equal(h.refreshes.length,0);assert.equal(h.calls.length,0);
+  }
+});
 
 test('PAC write mode scopes supported records and multipart uploads without widening existing modes',async()=>{
   const h=fixture({pacFinanceWrite:true});

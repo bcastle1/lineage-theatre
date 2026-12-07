@@ -6,7 +6,7 @@ import { paymentReturnLink, rememberPaymentWindow, reservePaymentWindow } from '
 import { captchaToken } from '../lib/captcha';
 import CaptchaNotice from '../CaptchaNotice';
 import type { LibraryEntry } from './film-library';
-import { prepareSavedFilmCheckout } from './saved-film-purchase';
+import { prepareSavedFilmCheckout, recheckSavedFilmQuote } from './saved-film-purchase';
 import { normalizePreRenderStatus, preRenderCanResume, preRenderRequest } from './film-prerender';
 
 const money = (cents: number) => (cents / 100).toLocaleString(undefined, { style: 'currency', currency: 'USD' });
@@ -39,11 +39,9 @@ export default function SavedFilmPurchase({ entry, disabled = false, onRefresh }
     finally { lock.current = false; setBusy(false); }
   }
   async function reviewPrice() {
-    await work(async () => {
-      setConsent(false); setQuote(null);
-      const next = await prepareSavedFilmCheckout({ entry, quoteKey: quoteKey.current, request: api });
-      setQuote(next);
-    });
+    setConsent(false); setQuote(null);
+    quoteKey.current = crypto.randomUUID();
+    setQuote(await prepareSavedFilmCheckout({ entry, quoteKey: quoteKey.current, request: api }));
   }
   async function resumeProduction() {
     if (!canResume || !consent || !loaded || !savedStatus) return;
@@ -58,6 +56,14 @@ export default function SavedFilmPurchase({ entry, disabled = false, onRefresh }
     const handle = reservePaymentWindow();
     await work(async () => {
       try {
+        try {
+          await recheckSavedFilmQuote(quote, quoteKey.current, api);
+        } catch (cause) {
+          if (!cause || typeof cause !== 'object' || !('code' in cause) || cause.code !== 'QUOTE_EXPIRED') throw cause;
+          await reviewPrice();
+          setError('Your checkout terms were refreshed. Review them before continuing.');
+          return;
+        }
         const proof = await api<{checkoutProof:string}>('/api/studio', { action: 'checkoutCheck', quoteId: quote.id, captchaToken: await captchaToken('checkout') });
         const reference: FilmPaymentReference = { preparedId: quote.preparedId, manifestHash: quote.manifestHash,
           quoteId: quote.id, orderId: quote.orderId, checkoutKey: checkoutKey.current, submittedAt: new Date().toISOString(), sandbox: false };
@@ -76,13 +82,13 @@ export default function SavedFilmPurchase({ entry, disabled = false, onRefresh }
   </section>;
   return <section className="film-price-review" aria-label="Unlock this finished film">
     {existingId ? <a className="button primary" href={paymentReturnLink(existingId)}>View existing payment</a> : <>
-      {!quote && <button type="button" className="button primary" disabled={disabled || busy || !loaded} onClick={() => void reviewPrice()}>Pay {money(entry.production.price.amountCents)} to unlock film</button>}
+      {!quote && <button type="button" className="button primary" disabled={disabled || busy || !loaded} onClick={() => void work(reviewPrice)}>Pay {money(entry.production.price.amountCents)} to unlock film</button>}
       {quote && <><h3 ref={termsHeading} tabIndex={-1}>Review payment for {entry.title || 'your film'}</h3>
         <p>{money(quote.amountCents)} USD · Price valid until {new Date(quote.expiresAt).toLocaleString()}</p>
-        <button className="text-button" disabled={busy || disabled} onClick={() => { quoteKey.current = crypto.randomUUID(); void reviewPrice(); }}>Refresh checkout terms</button>
+        <button className="text-button" disabled={busy || disabled} onClick={() => void work(reviewPrice)}>Refresh checkout terms</button>
         <h4>Delivery</h4><p style={{whiteSpace:'pre-wrap'}}>{quote.deliveryTerms}</p><h4>Refund policy</h4><p style={{whiteSpace:'pre-wrap'}}>{quote.refundTerms}</p>
         <label className="check-label"><input type="checkbox" checked={consent} disabled={busy || disabled} onChange={event => setConsent(event.target.checked)}/><span>I accept these terms and want to pay {money(quote.amountCents)} on QuickBooks to unlock this finished film.</span></label>
-        <p>QuickBooks opens in another tab. Once payment is confirmed, return to this film to watch and download it. Confirmation may take a moment.</p><CaptchaNotice/>
+        <p>QuickBooks opens in another tab. Keep this tab open. Your film opens here automatically when QuickBooks confirms payment.</p><CaptchaNotice/>
         <button type="button" className="button primary" disabled={busy || disabled || !consent} onClick={() => void pay()}>Continue to QuickBooks to pay {money(quote.amountCents)}</button></>}
     </>}{busy && <p role="status">Checking your saved film and payment…</p>}{error && <p role="alert">{error}</p>}
   </section>;

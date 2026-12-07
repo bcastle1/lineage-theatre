@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Archive, Download, Film as FilmIcon, Loader2, Plus, RefreshCw, RotateCcw, Trash2, X } from "lucide-react";
 import { api, formatDuration, type Film } from "./model";
 import { libraryActionRequest, libraryCanWatch, libraryCoveredDraft, libraryFilmLink, libraryGenerationOrder, libraryKey, libraryRefreshDelay, loadLibraryLinkedFilm, loadLibraryWindow, localLibraryState, mergeLibraryPages, normalizeLibraryAction, normalizeLibraryPage,
-  parseLibraryFilmLink, paymentLabel, productionLabel, verifyLibraryDetail, type LibraryAction, type LibraryDetail, type LibraryEntry, type LibraryView } from "./film-library";
+  parseLibraryFilmLink, paymentLabel, productionLabel, libraryPaymentPending, verifyLibraryDetail, type LibraryAction, type LibraryDetail, type LibraryEntry, type LibraryView } from "./film-library";
 import type { ProductionStatus } from "./film-fulfillment";
 import "./film-library.css";
 import FilmProductionProgress from "./FilmProductionProgress";
@@ -42,6 +42,7 @@ export function LibraryFilmStatus({ entry, productionAvailable, generationAttemp
   entry: LibraryEntry; productionAvailable?: boolean; generationAttemptAllowed?: boolean; disabled?: boolean; checkoutOnCard?: boolean;
 }) {
   const preRendered = entry.production.deliveryFlow === 'render-before-payment-v1';
+  const paymentPending = libraryPaymentPending(entry);
   const paid = (!preRendered || !entry.production.paymentLocked) && entry.payments.some(payment => payment.status === "captured" && !payment.sandbox && !payment.requiresReview
     && payment.refundedCents === 0 && payment.receiptAvailable);
   const covered = Boolean(entry.coverage), productionCovered = paid || covered;
@@ -68,16 +69,16 @@ export function LibraryFilmStatus({ entry, productionAvailable, generationAttemp
       {entry.production.status === "prepared" && entry.kind === "plan" && <p>{covered ? "Your corrected version is saved; follow its production progress below."
         : paid ? "Payment is confirmed. Your paid version is saved; follow its progress below." : "Your production plan is saved. Your video has not been created yet."}</p>}
       {!preRendered && entry.production.shotCount > 0 && ["queued", "submitting", "processing"].includes(entry.production.status) && <p>{entry.production.completedShots} of {entry.production.shotCount} shots complete. Your video is not ready yet.</p>}
-      {entry.production.artifactReady && entry.production.paymentLocked ? <p>Your finished video is verified and saved privately. Complete payment to unlock watching and downloading this film.</p>
+      {entry.production.artifactReady && entry.production.paymentLocked ? !paymentPending && <p>Your finished video is verified and saved privately. Complete payment to unlock watching and downloading this film.</p>
         : ["completed", "uploaded"].includes(entry.production.status) && <p>Your video is being prepared for viewing. Watch and download will appear here when the video is available.</p>}
       {productionCovered && entry.kind === "plan" && <p className="field-note">{covered ? "Your original payment covers this corrected version." : "Your payment covers this saved version."} <a href={`mailto:admin@brocotech.ai?subject=${encodeURIComponent(`Lineage Theatre film ${entry.id}`)}`}>Get help with your film</a>.</p>}
     </>}
     {preRendered && entry.production.purchaseReady && !productionCovered && (checkoutOnCard
-      ? <button type="button" className="button primary small" aria-controls={checkoutId} disabled={disabled} onClick={showCardCheckout}>Go to payment</button>
+      ? <button type="button" className="button primary small" aria-controls={checkoutId} disabled={disabled} onClick={showCardCheckout}>{paymentPending ? "View payment status" : "Go to payment"}</button>
       : <div id={checkoutId} tabIndex={-1}>
           <SavedFilmPurchase key={entry.manifestHash} entry={entry} disabled={disabled} />
         </div>)}
-    {entry.kind === "plan" && <FilmProductionProgress filmKey={entry.id} paid={productionCovered} studioFunded={preRendered} ready={libraryCanWatch(entry) || entry.production.purchaseReady === true} available={productionAvailable} status={entry.production.status}
+    {entry.kind === "plan" && <FilmProductionProgress filmKey={entry.id} paid={productionCovered} studioFunded={preRendered} paymentPending={paymentPending} ready={libraryCanWatch(entry) || entry.production.purchaseReady === true || paymentPending} available={productionAvailable} status={entry.production.status}
       completedShots={entry.production.completedShots} shotCount={entry.production.shotCount} progress={entry.production.progress} needsAttention={entry.production.needsAttention}
       workerReady={entry.production.workerReady} message={entry.production.message} />}
   </div>;

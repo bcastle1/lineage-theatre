@@ -156,8 +156,15 @@ export function libraryProductionActive(entry: LibraryEntry): boolean {
   if (["queued", "submitting", "processing", "uncertain", "completed", "uploaded"].includes(entry.production.status)) return true;
   return entry.production.status === "prepared" && Boolean(entry.coverage || libraryGenerationOrder(entry));
 }
+export function libraryPaymentPending(entry: LibraryEntry): boolean {
+  const payment = entry.payments.length === 1 ? entry.payments[0] : null;
+  return entry.production.deliveryFlow === 'render-before-payment-v1' && entry.production.artifactReady === true
+    && entry.production.paymentLocked === true && Boolean(payment && !payment.sandbox && !payment.requiresReview
+      && ['submitting', 'awaiting-payment'].includes(payment.status));
+}
 export function libraryRefreshDelay(entries: LibraryEntry[], idleDelay = 60_000): number {
   if (entries.some(entry => {
+    if (libraryPaymentPending(entry)) return true;
     const production = entry.production, studioFunded = production.deliveryFlow === 'render-before-payment-v1';
     if (entry.kind !== "plan" || production.artifactReady || libraryCanWatch(entry)) return false;
     const stage = libraryProgressStage(entry);
@@ -231,6 +238,7 @@ export function paymentLabel(payment: LibraryPayment): string {
 }
 export function productionLabel(entry: LibraryEntry): string {
   if (libraryCanWatch(entry)) return "Ready to watch";
+  if (libraryPaymentPending(entry)) return "Film finished";
   const stage = libraryProgressStage(entry);
   if (entry.production.needsAttention || stage === "attention") return entry.production.deliveryFlow === "render-before-payment-v1" ? "Studio review" : "Needs attention";
   if (entry.production.artifactReady && entry.production.paymentLocked) return "Ready to purchase";

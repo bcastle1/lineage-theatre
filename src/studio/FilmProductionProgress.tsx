@@ -25,7 +25,7 @@ export default function FilmProductionProgress(props: FilmProductionProgressInpu
     <p className="film-progress-stage" role="status">{progress.stage}</p>
     {progress.correctionTiming && <p className="film-progress-correction" role="status">{progress.correctionTiming}</p>}
     <ol className="film-progress-stages" aria-label="Film production stages">{stages.map(([key, label], index) =>
-      <li key={key} data-complete={current > index || progress.stageKey === "ready"} aria-current={current === index ? "step" : undefined}><span aria-hidden="true">{index + 1}</span>{key === "ready" && props.studioFunded && !props.paid ? "Ready to purchase" : label}</li>)}</ol>
+      <li key={key} data-complete={current > index || progress.stageKey === "ready"} aria-current={current === index ? "step" : undefined}><span aria-hidden="true">{index + 1}</span>{key === "ready" && props.studioFunded && !props.paid ? (props.paymentPending ? "Film finished" : "Ready to purchase") : label}</li>)}</ol>
     <div className="film-progress-estimate"><span>Estimated delivery</span><p>{progress.remaining}</p>
       {progress.estimate && <p className="field-note">Delivery window: <time dateTime={progress.estimate.earliestAt}>{windowTime(progress.estimate.earliestAt)}</time> – <time dateTime={progress.estimate.latestAt}>{windowTime(progress.estimate.latestAt)}</time></p>}
     </div>

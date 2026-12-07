@@ -11,7 +11,7 @@ const contractUrl = moduleUrl((await compile('../src/studio/checkout-contract.ts
   .replaceAll('"./hosted-invoice-url.mjs"', JSON.stringify(new URL('../src/studio/hosted-invoice-url.mjs', import.meta.url).href)));
 const libraryUrl = moduleUrl(await compile('../src/studio/film-library.ts'));
 const preRenderUrl = moduleUrl(await compile('../src/studio/film-prerender.ts'));
-const { prepareSavedFilmCheckout } = await import(moduleUrl((await compile('../src/studio/saved-film-purchase.ts'))
+const { prepareSavedFilmCheckout, recheckSavedFilmQuote } = await import(moduleUrl((await compile('../src/studio/saved-film-purchase.ts'))
   .replaceAll("'./checkout-contract'", JSON.stringify(contractUrl))
   .replaceAll("'./film-library'", JSON.stringify(libraryUrl))
   .replaceAll("'./film-prerender'", JSON.stringify(preRenderUrl))));
@@ -94,6 +94,27 @@ test('unavailable or malformed checkout configuration prevents a quote request',
     { ...configuration(), deliveryTerms: '' }, { ...configuration(), environment: 'unknown' }]) {
     const h = harness({ config });
     await assert.rejects(h.run(), /Checkout is temporarily unavailable/); assert.equal(h.calls.length, 2);
+  }
+});
+
+test('a finished film with a scoped checkout policy cannot use the generic delivery window', async () => {
+  const config = { ...configuration(), deliveryTerms: 'Delivery within 24 hours.', readyFilmDeliveryTerms: 'Watch immediately after payment confirmation.' };
+  const quote = { ...matchingQuote(), deliveryTerms: config.readyFilmDeliveryTerms, deliveryFlow: 'render-before-payment-v1' };
+  assert.deepEqual(await harness({ config, quote }).run(), quote);
+  await assert.rejects(harness({ config, quote: { ...matchingQuote(), deliveryTerms: config.deliveryTerms } }).run(), /No invoice was requested/);
+});
+
+test('checkout rechecks the same reviewed quote before persisting a payment attempt', async () => {
+  const reviewed = { ...matchingQuote(), deliveryFlow: 'render-before-payment-v1' };
+  const recheck = response => recheckSavedFilmQuote(reviewed, 'original-quote-key', async (path, body) => {
+    assert.equal(path, '/api/studio');
+    assert.deepEqual(body, { action: 'quote', preparedId: ID, idempotencyKey: 'original-quote-key' });
+    return response;
+  }, () => NOW);
+  await recheck(reviewed);
+  for (const change of [{ amountCents: 2881 }, { deliveryTerms: 'New terms.' }, { refundTerms: 'New refund policy.' },
+    { expiresAt: new Date(NOW).toISOString() }, { id: 'c'.repeat(64) }, { deliveryFlow: undefined }]) {
+    await assert.rejects(recheck({ ...reviewed, ...change }), { code: 'QUOTE_EXPIRED' });
   }
 });
 

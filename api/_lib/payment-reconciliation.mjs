@@ -5,6 +5,7 @@ import { accessStatusForUser } from "./access.mjs";
 import { createHostedCheckoutService } from "./hosted-checkout.mjs";
 import { createQuickBooksAccountingTransport, createQuickBooksService } from "./quickbooks.mjs";
 import { receiptDelivery } from "./receipt-delivery.mjs";
+import { PRERENDER_FLOW } from "./film-prerender.mjs";
 
 export const RECONCILIATION_STATE_PATH = "payments/reconciliation/state.json";
 const HEX = /^[a-f0-9]{64}$/, NUMERIC = /^[0-9]{1,30}$/;
@@ -128,7 +129,7 @@ export function createPaymentReconciliationService({ read = readRecord, write = 
           if (confirmed.customerEmail !== order.customerEmail || !currentActor || currentActor.email !== confirmed.customerEmail
             || currentActor.mustChangePassword || currentActor.status === "suspended" || accessStatusForUser(currentActor) !== "approved") { result.skipped++; continue; }
           if (!await owned() || now() > deadline - 60_000) throw unavailable();
-          if (confirmed.productionConsent === true) {
+          if (confirmed.productionConsent === true && confirmed.deliveryFlow !== PRERENDER_FLOW) {
             try { await productionAutomation.schedule({ id }); } catch { result.failed++; }
           }
           const delivered = await receipts.deliver({ id });

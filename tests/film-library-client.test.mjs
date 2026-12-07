@@ -304,6 +304,10 @@ test('paid and unfinished cards have no new checkout, while an existing order op
   const existing = lockedFilm();
   existing.payments = [{ ...entry().payments[0], status: "awaiting-payment", receiptAvailable: false }];
   const saved = render(existing);
+  assert.equal(helpers.libraryRefreshDelay([helpers.normalizeLibraryEntry(existing)]), 3000);
+  assert.match(saved, /100%/);
+  assert.match(saved, /As soon as payment is confirmed/);
+  assert.doesNotMatch(saved, /Ready to purchase|Complete payment to unlock|Ready to watch/);
   assert.match(saved, new RegExp(`href="#paid-film\\?order=${existing.payments[0].id}">View existing payment</a>`));
   assert.doesNotMatch(saved, /Pay \$|Open secure payment page/);
   existing.payments.push({ ...existing.payments[0], id: "b".repeat(64) });

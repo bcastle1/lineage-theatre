@@ -26,6 +26,19 @@ const order = status => ({ id: quote().orderId, quoteId: quote().id, preparedId:
   invoiceUrl: "https://connect.intuit.com/portal/app/CommerceNetwork/view/scs-v1-fixture", invoiceNumber: "1234", ...(status === "captured" ? { confirmationSource: "quickbooks-accounting" } : {}) });
 const token = "SYNTHETIC_TOKEN_NOT_A_REAL_CARD";
 
+test("only a locked hosted invoice can request ongoing confirmation without reopening checkout", () => {
+  const pending={...order("uncertain"),invoiceUrl:null,retryAllowed:false,confirmationPending:true};
+  const normalized=normalizeFilmOrder(pending);
+  assert.equal(normalized.confirmationPending,true);
+  assert.equal(canStartFilmProduction(normalized,true,true),false);
+  assert.match(paymentStatusMessage(normalized),/confirmation is pending/);
+  for(const change of [{confirmationPending:false},{confirmationPending:"true"},{checkoutMethod:undefined},{status:"captured"},
+    {status:"awaiting-payment"},{status:"refund-pending"},{refundedCents:1},{charged:true},{receiptAvailable:true},
+    {requiresReview:false},{invoiceUrl:order("awaiting-payment").invoiceUrl},{retryAllowed:true},{checkoutBlock:"production-funding"},
+    {checkoutRestartAllowed:true},{confirmationSource:"quickbooks-accounting"}])assert.equal(normalizeFilmOrder({...pending,...change}),null);
+  assert.equal(normalizeFilmOrder(order("awaiting-payment")).confirmationPending,undefined);
+});
+
 test("checkout forwards automatic production only after explicit customer consent", async () => {
   for (const consent of [undefined, false, true]) {
     let submitted;
@@ -114,6 +127,31 @@ test("hosted configuration requires a known method, environment and complete pol
   assert.equal(quoteMatchesConfiguration(quote(), { ...valid, environment: "production" }), false);
   assert.equal(quoteMatchesConfiguration(quote(), { ...valid, refundTerms: "Changed policy" }), false);
   assert.equal(quoteMatchesConfiguration(quote(), { available: false }), false);
+});
+
+test("finished-film quotes match their own delivery terms and the merchant refund policy", () => {
+  const readyFilmDeliveryTerms = "Payment unlocks the finished video in your library.";
+  const config = { available: true, environment: "production", method, ...policy };
+  const current = normalizeCheckoutConfiguration({ ...config, readyFilmDeliveryTerms });
+  const legacy = normalizeCheckoutConfiguration(config);
+  const raw = { ...quote(), sandbox: false };
+  const flagged = { ...raw, deliveryFlow: "render-before-payment-v1" };
+  const ready = normalizeFilmQuote({ ...flagged, deliveryTerms: readyFilmDeliveryTerms });
+  assert.equal(ready.deliveryFlow, flagged.deliveryFlow); assert.equal(current.readyFilmDeliveryTerms, readyFilmDeliveryTerms);
+  assert.equal(quoteMatchesConfiguration(ready, current), true);
+  assert.equal(quoteMatchesConfiguration(normalizeFilmQuote(raw), current), true);
+  assert.equal(quoteMatchesConfiguration(normalizeFilmQuote(flagged), current), false);
+  assert.equal(quoteMatchesConfiguration(normalizeFilmQuote({ ...raw, deliveryTerms: readyFilmDeliveryTerms }), current), false);
+  assert.equal(quoteMatchesConfiguration(normalizeFilmQuote({ ...ready, refundTerms: "Different terms" }), current), false);
+  // Earlier servers returned only the configured policy for either route.
+  assert.equal(quoteMatchesConfiguration(normalizeFilmQuote(flagged), legacy), true);
+  assert.equal(quoteMatchesConfiguration(ready, legacy), false);
+  assert.equal(normalizeFilmQuote({ ...flagged, deliveryFlow: "unknown-flow" }), null);
+  assert.equal(normalizeFilmQuote({ ...flagged, sandbox: true }), null);
+  for (const invalid of [null, "", "<b>invalid</b>"]) {
+    assert.deepEqual(normalizeCheckoutConfiguration({ ...config, readyFilmDeliveryTerms: invalid }), { available: false });
+  }
+  assert.deepEqual(normalizeCheckoutConfiguration({ ...config, readyFilmDeliveryTerms, environment: "sandbox" }), { available: false });
 });
 
 test("payment links require the canonical Intuit invoice portal and never accept lookalike origins", () => {
