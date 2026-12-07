@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { visualSampleTimes, visualReviewSampleTimes, boundedVisualJson, validStudioEditArtifact, studioReviewRole, visualReceiptPath } from '../api/_lib/film-visual-review.mjs';
+import { studioInsertReviewBinding } from '../api/_lib/studio-insert-review-binding.mjs';
 import { digest } from '../api/_lib/auth.mjs';
 import { markFinishingFailure } from '../api/_lib/film-finishing-diagnostics.mjs';
 
@@ -93,6 +94,7 @@ export function createFilmVisualReviewer({ extract = extractVisualFrame, review 
       const proof = reviewed.value;
       if (!await stillOwned()) throw failed('WORKER_CLAIM_EXPIRED');
       if (proof?.version !== 1 || proof.manifestHash !== job.manifestHash || proof.shotId !== shot.id
+        || JSON.stringify(proof.studioInsert) !== JSON.stringify(studioInsertReviewBinding(job, shot, previous))
         || !/^[a-f0-9]{64}$/.test(proof.bindingHash || '') || typeof proof.receiptPath !== 'string') throw failed('VISUAL_REVIEW_REQUIRED');
       if (assembledTarget && (proof.reviewVersion !== 6 || proof.assembledArtifact?.sha256 !== assembled.sha256
         || proof.assembledArtifact?.sizeBytes !== assembled.sizeBytes

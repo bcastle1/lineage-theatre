@@ -42,5 +42,8 @@
 !shared/film-speech-words.mjs
 !deploy/
 !deploy/worker/
+!scripts/studio-insert-clip.mjs
+!deploy/worker/assets/
+!deploy/worker/assets/black-taffeta-chapel-light-v1.mp4
 !deploy/worker/Dockerfile
 !deploy/worker/Dockerfile.dockerignore

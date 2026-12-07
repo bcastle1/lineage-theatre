@@ -41,7 +41,7 @@ export function verifiedDialoguePerformance(report, manifest, cut, index) {
   if (!picture || value?.version !== 1 || value.bindingHash !== picture.bindingHash || value.picture !== picture.picture
     || !['native-pair','retained-native','offscreen-local'].includes(value.source)
     || !Array.isArray(value.speakerWindows) || value.speakerWindows.length > 64) return false;
-  if (value.source === 'native-pair' ? report.audioReview.source !== 'seedance-native' || value.measurement !== undefined
+  if (value.source === 'native-pair' ? !['seedance-native','seedance-and-studio'].includes(report.audioReview.source) || value.measurement !== undefined
     : report.audioReview.source !== 'local-authored') return false;
   if (value.source === 'retained-native' && !verifiedNativeAudioMeasurement(value.measurement)) return false;
   if (value.source === 'offscreen-local' && (picture.picture !== 'offscreen' || value.measurement !== undefined)) return false;

@@ -210,7 +210,8 @@ export async function verifyPacedFilmSoundtrack({ manifest, manifestHash, report
   } else await bindPerformances();
   if ((await stat(outputPath)).size !== verified.sizeBytes || await studioEditFileHash(outputPath) !== verified.sha256)
     throw failure('SPEECH_AUDIO_EDIT_FAILED');
-  const result = { ...verified, ...(staged ? {visualReview}:{}), audioReview: { version: 1, passed: true, source: repair ? 'local-authored' : 'seedance-native',
+  const result = { ...verified, ...(staged ? {visualReview}:{}), audioReview: { version: 1, passed: true,
+    source: repair ? 'local-authored' : report.audioReview?.source === 'seedance-and-studio' ? 'seedance-and-studio' : 'seedance-native',
     verification: pacedSpeechMethod, transcriptVerified: true, recognizer: 'faster-whisper', manifestHash,
     artifactSha256: verified.sha256, originalArtifactSha256: report.sha256, providerGenerationCalls: 0, cuts, repair } };
   if (!verifiedPacedSpeechReceipt(result, manifest)) throw failure('SPEECH_REVIEW_REQUIRED');

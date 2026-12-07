@@ -18,7 +18,9 @@ QuickBooks confirmation is asynchronous. The interface may show “Confirming pa
 
 For a confirmed Seedance content-policy rejection, the worker can start a replacement while other accepted clips are rendering. For a new film it selects an independently written moving insert from the scene context, such as a wagon wheel for travel. The original narration and dialogue remain in the sound plan. Lineage covers one replacement per film up to $22.80. The private library continues to show percentage progress.
 
-The studio records an account-specific fingerprint of the rejected provider input. A later matching submission skips that input. The replacement uses a separate request and includes no material from the rejected shot. An ambiguous submission is reconciled against its existing receipt. A second rejection, inadequate funding or failed delivery checks holds the film for studio review.
+The studio records an account-specific fingerprint of the rejected provider input. A later matching submission skips that input. The replacement uses a separate request and includes no material from the rejected shot. An ambiguous submission is reconciled against its existing receipt. An unresolved cut, inadequate funding or failed delivery checks holds the film for studio review.
+
+After a confirmed rejection the worker can continue submitting unaffected, previously unsubmitted cuts under the film's original reservation. If an additional rejection affects a compatible wordless scene, the worker can use a verified studio-owned insert. The first catalog asset shows window light moving over black taffeta on a church pew. The saved film records this editorial change, the original rejected request and the identity of the local media. Its visual review checks the actual insert and the adjoining cut. This correction adds no video generation charge.
 
 ## Automatic studio review
 

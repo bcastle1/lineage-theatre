@@ -9,6 +9,7 @@ import { savedKlingPlanningOptions } from "./kling-character-binding.mjs";
 import { parseRange, MAX_FILM_BYTES } from "./archive.mjs";
 import { readPaidFilmCorrection } from "./paid-film-correction.mjs";
 import { pacedSeedance, verifiedPacedSpeechReceipt } from './paced-speech-receipt.mjs';
+import { studioInsertReviewBinding } from './studio-insert-review-binding.mjs';
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const HASH = /^[a-f0-9]{64}$/;
@@ -32,6 +33,16 @@ export function validateStoredProductionMedia(job, email) {
   if (!job || !UUID.test(job.id || "") || job.ownerHash !== ownerHash) throw notFound();
   if (job.status !== "completed") throw new ProductionMediaError("This film is not ready to watch yet.", 409);
   const media = job.media;
+  if (job.studioInsert || job.visualReview?.shots?.some(proof => proof.studioInsert)) {
+    const shots = job.manifest?.shots, proofs = job.visualReview?.shots;
+    if (!job.studioInsert || !Array.isArray(shots) || !Array.isArray(proofs) || proofs.length !== shots.length
+      || !shots.some(shot => shot.id === job.studioInsert.shotId)) throw invalidMedia();
+    for (const [i,shot] of shots.entries()) {
+      const expected = studioInsertReviewBinding(job, shot, shots[i-1]);
+      if (proofs[i]?.shotId !== shot.id || JSON.stringify(proofs[i].studioInsert) !== JSON.stringify(expected)
+        || expected?.role === 'current' && job.shots?.[i]?.studioInsert !== expected.grantHash) throw invalidMedia();
+    }
+  }
   if (pacedSeedance(job.manifest) && !verifiedPacedSpeechReceipt({ sha256: media?.sha256,
     manifestHash: job.manifestHash, audioReview: job.audioReview, visualReview: job.visualReview }, job.manifest)) throw invalidMedia();
   if (!media || !HASH.test(media.sha256 || "") || media.contentType !== "video/mp4"
