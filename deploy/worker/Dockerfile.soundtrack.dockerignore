@@ -15,6 +15,7 @@
 !scripts/apply-studio-review-edit.mjs
 !scripts/transcribe-film.py
 !scripts/paced-film-speech.mjs
+!scripts/dialogue-performance.mjs
 !scripts/media-file-hash.mjs
 !scripts/transcribe-paced-film.py
 !scripts/rebuild-film-soundtrack.mjs

@@ -51,6 +51,7 @@ import { initialWorkspaceView, localLibraryPatch, localLibraryState, verifyLibra
 import PaymentConfirmation from "./PaymentConfirmation";
 import { paymentReturnOrder, paymentReturnLink, releasePaymentWindows } from "./payment-window";
 import { createDerivedFilmDraft, persistCreatedDraft } from "./derived-film";
+import { editableScreenplayDraft, importScreenplay, maximumScreenplayFileBytes } from "./screenplay-import";
 import { orderForReference } from "./checkout-payment";
 import type { FilmOrder } from "./checkout-contract";
 const Admin = lazy(() => import("../admin/Admin"));
@@ -159,11 +160,11 @@ export default function Workspace({
   const versionRequest = useRef(0);
   const autosaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const accountIdentity = `${storageKey}:${user.role}:${user.accessStatus}:${user.mustChangePassword}`;
-  const draftContext = useRef({ accountIdentity, storageKey, projects });
+  const draftContext = useRef({ accountIdentity, storageKey, projects, activeId });
   useLayoutEffect(() => {
     if (draftContext.current.accountIdentity !== accountIdentity) versionRequest.current += 1;
-    draftContext.current = { accountIdentity, storageKey, projects };
-  }, [accountIdentity, storageKey, projects]);
+    draftContext.current = { accountIdentity, storageKey, projects, activeId };
+  }, [accountIdentity, storageKey, projects, activeId]);
   useLayoutEffect(() => {
     workspaceMounted.current = true;
     return () => { workspaceMounted.current = false; versionRequest.current += 1; };
@@ -639,6 +640,33 @@ export default function Workspace({
     notify("Project backup downloaded. Original media files are stored separately.");
   }
 
+  function importProjectScreenplay(file: File) {
+    void task("Reading the screenplay…", async () => {
+      if (file.size > maximumScreenplayFileBytes) throw new Error("Choose a Lineage project JSON smaller than 4 MB.");
+      const raw = await file.text();
+      const context = draftContext.current;
+      if (!workspaceMounted.current || context.accountIdentity !== accountIdentity || context.activeId !== film.id
+        || context.projects.find(project => project.id === film.id) !== film)
+        throw new Error("The current draft changed. Open the screenplay file again.");
+      const stored: unknown = JSON.parse(localStorage.getItem(context.storageKey) || "[]");
+      if (!Array.isArray(stored)) throw new Error("Reload your film library before importing.");
+      const savedDraft = stored.find(project => project?.id === film.id);
+      if (savedDraft && !editableScreenplayDraft(savedDraft))
+        throw new Error("Open a separate editable draft before importing a screenplay.");
+      const imported = importScreenplay(film, raw);
+      const next = context.projects.map(project => project.id === film.id ? imported : project);
+      const serialized = JSON.stringify(next);
+      try {
+        localStorage.setItem(context.storageKey, serialized);
+        if (localStorage.getItem(context.storageKey) !== serialized) throw new Error();
+      } catch { throw new Error("The screenplay could not be saved. Make space in browser storage and try again."); }
+      if (autosaveTimer.current) clearTimeout(autosaveTimer.current);
+      draftContext.current = { ...context, projects: next };
+      setProjects(next); setSaved("Saved in this browser");
+      notify(`Imported ${imported.scenes.length} scenes into this draft.`);
+    });
+  }
+
   async function useLibraryMedia(item: MediaItem) {
     if (localLibraryState(film) !== "active") throw new Error("Open or create an active film before adding media.");
     if (!film.sources.some(source => source.id === item.id)) {
@@ -862,7 +890,7 @@ export default function Workspace({
                       }}
                     />
                   )}
-                  {step === 2 && <CuttingStep {...props} changeScene={changeScene} />}
+                  {step === 2 && <CuttingStep {...props} changeScene={changeScene} importProjectScreenplay={importProjectScreenplay} />}
                   {step === 3 && (
                     <CreateStep
                       {...props}

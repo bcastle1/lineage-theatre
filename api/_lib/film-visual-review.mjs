@@ -9,6 +9,7 @@ import { parsedAssemblyOverlays, FILM_DISCLOSURE } from './film-overlays.mjs';
 import { validateFilmTextCorrections } from './film-text-correction.mjs';
 import { cutawayIdFor, storyInsertVisual } from './fal-policy-cutaway.mjs';
 import { pacedSeedance } from './paced-speech-receipt.mjs';
+import { stagedDialogue, dialogueSampleTimes, withPerformanceSchema, performanceInstructions, performanceProof } from './film-performance-review.mjs';
 import { STILL_EDIT, MOTION_EDIT, studioEditPolicy } from './studio-edit-policy.mjs';
 
 const HASH = /^[a-f0-9]{64}$/;
@@ -28,8 +29,8 @@ export const VISUAL_FINAL_EDITORIAL_POLICY = 'final-scene-editorial-recovery-v5'
 export const ASSEMBLED_REVIEW_POLICY = 'assembled-ending-review-v6';
 export const STUDIO_EDIT_POLICY = STILL_EDIT;
 const evidenceTarget = (job, shot) => job.visualEvidenceRecovery?.shotId === shot.id;
-export const visualReviewSampleTimes = (job, shot) => job.visualEditorialRecovery || evidenceTarget(job, shot)
-  ? [.05, .15, .25, .35, .5, .65, .75, .85, .95].map(fraction => Math.round(shot.targetDurationMs * fraction))
+export const visualReviewSampleTimes = (job, shot) => job.visualEditorialRecovery || evidenceTarget(job, shot) || stagedDialogue(job.manifest,shot)
+  ? dialogueSampleTimes(shot)
   : visualSampleTimes(shot);
 const failure = code => Object.assign(new Error('The film needs visual continuity verification.'), { code });
 const requireValue = condition => { if (!condition) throw failure('VISUAL_REVIEW_INVALID'); };
@@ -381,6 +382,7 @@ export function visualSceneContext(job, shot) {
   const scene = job.manifest.screenplay?.scenes?.[shot.sceneIndex];
   return { sceneIndex: shot.sceneIndex, title: scene?.title || '', visual: shot.visualBeat || shot.visual,
     ...(pacedSeedance(job.manifest) ? { coverage: shot.coverage } : {}),
+    ...(job.manifest.productionPlan?.stagingVersion===1 ? {staging:shot.staging} : {}),
     narration: shot.narration || '', dialogue: shot.dialogue || [],
     sceneNarration: scene?.narration || '', sceneDialogue: scene?.dialogue || [], dramatization: shot.dramatization,
     castIds: shot.characterIds };
@@ -490,6 +492,10 @@ export function createFilmVisualReviewService({ read = readRecord, write = write
     const requestAdvice = binding.version === 1 && input.preRenderReview === true && seedancePlan(job.manifest) && !job.studioReviewEdit
       && binding.cutaway?.role !== 'current' && !context.dialogue.length && !context.sceneDialogue.length;
     const checkCast = reviewsCast(job.manifest);
+    const staged = job.manifest.productionPlan?.stagingVersion===1;
+    const dialogueReview = stagedDialogue(job.manifest,shot);
+    const decisionSchema = requestAdvice ? continuityAdviceSchema : evidence ? evidenceVisualReviewSchema
+      : stageAware ? stageVisualReviewSchema : checkCast ? castVisualReviewSchema : visualReviewSchema;
     const path = visualReceiptPath(job.ownerHash, id, bindingHash);
     const old = await read(path);
     const receipt = value => {
@@ -498,6 +504,7 @@ export function createFilmVisualReviewService({ read = readRecord, write = write
         && value.bindingHash === bindingHash && digest(JSON.stringify(value.binding)) === bindingHash);
       const { passed } = stageAware ? verifiedStageVisualDecision(value.decision, frames.length, evidence) : verifiedVisualDecision(value.decision, checkCast);
       return { version: 1, ...(singleAttempt ? { reviewVersion: binding.version } : {}), bindingHash, manifestHash: job.manifestHash, shotId, passed, receiptPath: path,
+        ...(dialogueReview ? {performance:performanceProof(value.performance,shot,bindingHash,binding.frameHashes)} : {}),
         ...(studio ? { studioEditArtifact: binding.studioEditArtifact } : {}),
         ...(assembled ? { assembledArtifact: binding.assembledArtifact } : {}),
         ...(finalEditorial ? { editorialRevision: finalEditorialRevision(job, shot) }
@@ -540,7 +547,7 @@ export function createFilmVisualReviewService({ read = readRecord, write = write
       scene: landscape ? { visual: paced ? storyInsertVisual(shot) : 'A locked-off wide shot of an empty grassy valley in daylight, with grass moving in the breeze. No people, buildings or lettering.', castIds: [] }
         : assembled ? assembledSceneContext(job, shot) : finalEditorial ? finalEditorialSceneContext(job, shot) : editorial ? editorialSceneContext(job, shot) : stageAware ? stageVisualSceneContext(job, shot) : checkCast ? visualSceneContext(job, shot) : { sceneIndex: shot.sceneIndex, visual: shot.visual, dramatization: shot.dramatization } }) }];
     for (const ref of refs) content.push({ type: 'input_text', text: `Approved reference ${ref.id}` }, { type: 'input_image', image_url: ref.dataUrl, detail: 'high' });
-    for (const [sampleIndex, frame] of frames.entries()) content.push({ type: 'input_text', text: `${stageAware ? `Sample ${sampleIndex}: ` : ''}${frame.shotId === shotId ? 'Current' : 'Preceding same-scene'} cut ${frame.shotId}, sample ${frame.atMs}ms` },
+    for (const [sampleIndex, frame] of frames.entries()) content.push({ type: 'input_text', text: `${stageAware || dialogueReview ? `Sample ${sampleIndex}: ` : ''}${frame.shotId === shotId ? 'Current' : 'Preceding same-scene'} cut ${frame.shotId}, sample ${frame.atMs}ms` },
       { type: 'input_image', image_url: await imageData(frame.dataUrl), detail: 'high' });
     if (!await authorize(input)) throw failure('VISUAL_REVIEW_AUTH_REQUIRED');
     await validateRecoveries();
@@ -573,13 +580,15 @@ export function createFilmVisualReviewService({ read = readRecord, write = write
             : landscape ? ' The current cut is an intentional landscape interlude. Check the absence of people, clothing, buildings and lettering in every current sample, the setting and action, and image integrity. A visible person or garment contradicts this direction. Evaluate the preceding frame as the transition into the interlude.'
             : binding.cutaway?.role === 'preceding' ? ' The preceding frame is an intentional landscape interlude. Evaluate the current shot against its own saved action, cast and wardrobe. The cut back from an empty landscape is intentional.' : '')
             + (paced ? ' Compare the beginning, middle and end for the specific scripted change. A posed portrait, an empty vista, or a camera zoom alone cannot fulfill a directed interaction or physical event. Mark sceneAction mismatch if the requested action is replaced by a still pose, and unverifiable if its occurrence cannot be judged.' : '')
+            + (staged && !landscape ? ' Use staging.firstAction and staging.lastAction to check the change the camera was meant to show. Look for the actual handoff, response, movement or visible consequence. Preserve positions and props across a same-scene cut. A new scene may change location, weather, palette and time. A static portrait or unrelated landscape does not satisfy a directed event. Allow a purposeful held reaction or object detail when that is the scripted action.' : '')
+            + (dialogueReview ? ' '+performanceInstructions : '')
             + (seedancePlan(job.manifest) ? ' For characters without an approved photo, compare the saved description, wardrobe direction and consistency across samples. Do not assume an unseen photographic likeness.' : '') + (checkCast ? ' ' + CAST_REVIEW_DIRECTION : '') + (assembled ? ' ' + assembledInstructions : stageAware ? ' ' + stageInstructions : '')
             + (seedancePlan(job.manifest) && !landscape && !shot.characterIds.length ? ' The intended cast list is empty. Evaluate the people actually visible for coherent appearance, anatomy, outfit continuity and duplication, and apply any people or action requirements in the original direction. No named likeness is assigned.' : '')
             + (studio ? ` The ${binding.role === 'current' ? 'current cut' : 'preceding same-scene frame'} uses ${paced ? 'a continuous moving excerpt from the original footage' : 'a documentary hold with subtle camera movement taken from the original footage'}. Evaluate the actual samples against all original scene, action, wardrobe, cast and image requirements.` : '')
             + (requestAdvice && paced ? ' Record the original wardrobe mismatch before suggesting an edit. Choose first, middle or last only when retaining the continuous three quarters of the current cut around that sample could preserve the whole scripted action and cast while removing the conflicting wardrobe. Otherwise choose none.' : '')
             + (requestAdvice && !paced ? ' Evaluate the unedited frames and record the original decision first. For continuityEdit, choose none unless there is a wardrobe mismatch and one of the three current samples could independently fulfill the complete original visual direction using only that still and a subtle camera movement for the entire cut. Required physical or narrative action must remain visible; never suggest a freeze for action that must unfold. If specific characters are assigned, their appearance and cast must be consistent and the proposed sample must retain all required people, outfits and performances. Only choose first, middle or last when that exact current-cut sample would genuinely correct the wardrobe issue without creating other issues. Exclude the preceding frame from these choices.' : '')
             + (seedancePlan(job.manifest) ? ' The authoritative appearanceReference field states which evidence was actually supplied. When it is description-and-cross-frame-consistency, no portrait was supplied: evaluate visible consistency across these samples and the descriptive traits. A creative description referring to a supplied or labeled portrait does not create that missing reference, and photographic likeness is not being verified. Do not fail solely because that absent portrait cannot be compared. All physical scene, cast, wardrobe, image integrity and action requirements still apply; retain unverifiable or mismatch when the samples do not establish them.' : '')
-            + (editorial ? ' When an editorialRevision is present, it is an approved change to the requested scene action. Evaluate the effective scene.visual, which contains that revised action, rather than requiring the superseded originalAction in the audit record. This is a changed editorial requirement, not evidence the original micro-action occurred. It does not waive any other action, cast, appearance, clothing or image-integrity requirement, and it never requires a pass.' : ''), input: [{ role: 'user', content }], text: { format: { type: 'json_schema', name: 'film_visual_review', strict: true, schema: requestAdvice ? continuityAdviceSchema : evidence ? evidenceVisualReviewSchema : stageAware ? stageVisualReviewSchema : checkCast ? castVisualReviewSchema : visualReviewSchema } } }) });
+            + (editorial ? ' When an editorialRevision is present, it is an approved change to the requested scene action. Evaluate the effective scene.visual, which contains that revised action, rather than requiring the superseded originalAction in the audit record. This is a changed editorial requirement, not evidence the original micro-action occurred. It does not waive any other action, cast, appearance, clothing or image-integrity requirement, and it never requires a pass.' : ''), input: [{ role: 'user', content }], text: { format: { type: 'json_schema', name: 'film_visual_review', strict: true, schema: dialogueReview ? withPerformanceSchema(decisionSchema) : decisionSchema } } }) });
       if (!response.ok) {
         await response.body?.cancel();
         // A confirmed rate-limit rejection is not an executed review. Retry at
@@ -596,9 +605,15 @@ export function createFilmVisualReviewService({ read = readRecord, write = write
         && !result.output?.some(item => item.type === 'refusal' || item.content?.some(part => part.type === 'refusal')));
     } catch (error) { if (error?.code === 'VISUAL_REVIEW_RATE_LIMITED') throw error; throw failure('VISUAL_REVIEW_UNCERTAIN'); }
     const raw = result.output?.flatMap(item => item.content || []).filter(item => item.type === 'output_text').map(item => item.text).join('');
-    let decision, continuityEdit;
+    let decision, continuityEdit, performance;
     try {
       decision = JSON.parse(raw);
+      if (dialogueReview) {
+        performance=decision.performance;
+        performanceProof(performance,shot,bindingHash,binding.frameHashes);
+        delete decision.performance;
+        if (performance.picture==='wrong-speaker') decision.sceneAction='mismatch';
+      }
       if (requestAdvice && Object.hasOwn(decision, 'continuityEdit')) {
         continuityEdit = decision.continuityEdit;
         requireValue(continuityChoices.includes(continuityEdit));
@@ -612,7 +627,7 @@ export function createFilmVisualReviewService({ read = readRecord, write = write
     if (!await authorize(input)) throw failure('VISUAL_REVIEW_AUTH_REQUIRED');
     await validateRecoveries();
     if (singleAttempt) await verifyStageBindingClaim(job, shotId, bindingHash, read);
-    const value = { ...claim.value, state: 'reviewed', decision, ...(continuityEdit ? { continuityEdit, continuityEditVersion: paced ? 2 : 1 } : {}), reviewedAt: new Date(now()).toISOString() };
+    const value = { ...claim.value, state: 'reviewed', decision, ...(performance ? {performance} : {}), ...(continuityEdit ? { continuityEdit, continuityEditVersion: paced ? 2 : 1 } : {}), reviewedAt: new Date(now()).toISOString() };
     try { await write(path, value, claim.etag); }
     catch { const recovered = await read(path); if (recovered?.value.state === 'reviewed') return receipt(recovered.value); throw failure('VISUAL_REVIEW_UNCERTAIN'); }
     return receipt(value);
@@ -646,7 +661,12 @@ export async function verifyFilmVisualReceipts({ email, id, manifestHash, manife
     const previous = index > 0 && manifest.shots[index - 1].sceneIndex === shot.sceneIndex;
     const studio = stored?.version === 7, role = studioReviewRole(job, shot.id);
     const expectedCutaway = cutawayReviewBinding(job, shot, previous ? manifest.shots[index - 1] : null);
-    const frameCount = evidence ? (previous ? 10 : 9) : previous ? 4 : 3;
+    const frameCount = visualReviewSampleTimes(job,shot).length + (previous ? 1 : 0);
+    if (stagedDialogue(manifest,shot)) {
+      requireValue(stored?.performance?.picture!=='wrong-speaker' && stored?.binding?.frameHashes?.length===frameCount
+        && stored.binding.frameHashes.every(hash=>HASH.test(hash || ''))
+        && JSON.stringify(performanceProof(stored.performance,shot,proof.bindingHash,stored.binding.frameHashes))===JSON.stringify(proof.performance));
+    } else requireValue(proof.performance===undefined);
     requireValue((stageAware || studio || stored?.version === 1) && stored.binding?.version === stored.version
       && studio === Boolean(role) && (studio ? validStudioEditArtifact(proof.studioEditArtifact, job.studioReviewEdit)
         && JSON.stringify(canonicalStudioArtifact(proof.studioEditArtifact)) === JSON.stringify(canonicalStudioArtifact(studioEditArtifact)) : !proof.studioEditArtifact)

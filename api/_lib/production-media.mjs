@@ -33,7 +33,7 @@ export function validateStoredProductionMedia(job, email) {
   if (job.status !== "completed") throw new ProductionMediaError("This film is not ready to watch yet.", 409);
   const media = job.media;
   if (pacedSeedance(job.manifest) && !verifiedPacedSpeechReceipt({ sha256: media?.sha256,
-    manifestHash: job.manifestHash, audioReview: job.audioReview }, job.manifest)) throw invalidMedia();
+    manifestHash: job.manifestHash, audioReview: job.audioReview, visualReview: job.visualReview }, job.manifest)) throw invalidMedia();
   if (!media || !HASH.test(media.sha256 || "") || media.contentType !== "video/mp4"
     || media.pathname !== `production/media/${ownerHash}/${job.id}/${media.sha256}.mp4`
     || !Number.isSafeInteger(media.sizeBytes) || media.sizeBytes < 16 || media.sizeBytes > MAX_FILM_BYTES

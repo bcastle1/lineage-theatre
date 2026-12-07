@@ -25,6 +25,7 @@ import { type Source, type Scene, type Theme, type FilmPaymentReference, formatD
 import FilmCheckout from "./FilmCheckout";
 import type { FilmOrder } from "./checkout-contract";
 import { getSourceObjectUrl } from "../lib/storage";
+import { editableScreenplayDraft } from "./screenplay-import";
 
 import type { Capabilities, StepProps } from "./Workspace";
 
@@ -385,7 +386,7 @@ export function DirectionStep({
           when you request development. See our <a href="/privacy.html" target="_blank"
           rel="noreferrer">privacy information</a> for how these materials are processed.
           Add captions for people and events that a photograph alone cannot establish.
-          If the speech runs long, the writer can use one additional story request to shorten it.
+          The writer can use one additional story request to check source links, revise dialogue, or fit speech to your running time.
           Source coverage is shown with the draft.
         </small>
       </div>
@@ -519,7 +520,9 @@ export function CuttingStep({
   busy,
   navigate,
   changeScene,
-}: StepProps & { changeScene: (id: string, patch: Partial<Scene>) => void }) {
+  importProjectScreenplay,
+}: StepProps & { changeScene: (id: string, patch: Partial<Scene>) => void; importProjectScreenplay: (file: File) => void }) {
+  const screenplayFile = useRef<HTMLInputElement>(null);
   const referencedSources = new Set([
     ...film.scenes.flatMap((s) => s.sourceIds),
     ...film.characters.flatMap((c) => c.sourceIds),
@@ -758,6 +761,16 @@ export function CuttingStep({
         <div>
           <h2>Your film, ready to shape</h2>
           <p>Review the script, cast, and dramatic choices before production.</p>
+          {editableScreenplayDraft(film) && <>
+            <button type="button" className="button secondary small" disabled={!!busy}
+              title="Replace this draft’s screenplay from a Lineage project JSON with matching sources"
+              onClick={() => screenplayFile.current?.click()}><Upload size={15} /> Import screenplay</button>
+            <input ref={screenplayFile} type="file" hidden accept=".json,application/json" aria-label="Choose a Lineage project JSON"
+              onChange={event => {
+                const file = event.currentTarget.files?.[0]; event.currentTarget.value = "";
+                if (file) importProjectScreenplay(file);
+              }} />
+          </>}
         </div>
         <span className="subtle-tag">
           {film.scenes.length} scenes · {film.characters.length} characters ·{" "}

@@ -7,7 +7,8 @@ import { planKlingShots, planSeedanceShots } from '../api/_lib/kling-film-plan.m
 import { FAL_RECIPE_VERSION } from '../api/_lib/fal-production.mjs';
 import { falRequestPath, FAL_MODELS } from '../api/_lib/fal-client.mjs';
 import { cutawayIdFor, storyInsertVisual } from '../api/_lib/fal-policy-cutaway.mjs';
-import { VISUAL_REVIEW_MODEL, createFilmVisualReviewService, verifiedVisualDecision, visualSampleTimes, visualReviewBinding,
+import {dialogueSampleTimes, performanceProof} from '../api/_lib/film-performance-review.mjs';
+import { VISUAL_REVIEW_MODEL, createFilmVisualReviewService, verifiedVisualDecision, visualSampleTimes, visualReviewSampleTimes, visualReviewBinding,
   visualReceiptPath, verifyFilmVisualReceipts, boundedVisualJson } from '../api/_lib/film-visual-review.mjs';
 
 // The pixels and model responses below are synthetic. No inference, real
@@ -17,11 +18,12 @@ const pass = () => ({ appearance: 'consistent', wardrobe: 'consistent', sceneAct
 const jsonResult = decision => ({ status: 'completed', model: VISUAL_REVIEW_MODEL, output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(decision) }] }] });
 const dataImage = async color => `data:image/jpeg;base64,${(await sharp({ create: { width: 96, height: 96, channels: 3, background: color } }).jpeg().toBuffer()).toString('base64')}`;
 
-async function fixture({ bindingVersion = 2, seedance = false, duration = 60, pacingVersion = 1 } = {}) {
+async function fixture({ bindingVersion = 2, seedance = false, duration = 60, pacingVersion = 1, stagingVersion=0, dialogue='' } = {}) {
   const project = fictionalOperatorProject(); project.duration = duration; project.scenes = project.scenes.slice(0, 2);
   project.scenes.forEach(scene => { scene.narration = 'An entirely fictional garden.'; scene.dialogue = ''; });
+  project.scenes[0].dialogue=dialogue;
   const base = buildFilmManifest(project).manifest;
-  const manifest = seedance ? planSeedanceShots(base, { pacingVersion }) : planKlingShots(base, { characterBindingVersion: bindingVersion });
+  const manifest = seedance ? planSeedanceShots(base, { pacingVersion,stagingVersion }) : planKlingShots(base, { characterBindingVersion: bindingVersion });
   const manifestHash = digest(JSON.stringify(manifest));
   const job = { id, ownerHash: digest(email), manifest, manifestHash, status: 'awaiting-assembly',
     provider: { model: seedance ? 'seedance' : 'kling', recipe: seedance ? manifest.productionPlan.recipe : FAL_RECIPE_VERSION },
@@ -47,7 +49,7 @@ async function fixture({ bindingVersion = 2, seedance = false, duration = 60, pa
     fetchImpl: async (_url, options) => { fetches++; return new Response(JSON.stringify(jsonResult(pass()))); } };
   const input = (index = 0) => {
     const shot = manifest.shots[index], previous = manifest.shots[index - 1];
-    const frames = visualSampleTimes(shot).map(atMs => ({ shotId: shot.id, atMs, dataUrl: image }));
+    const frames = visualReviewSampleTimes(job,shot).map(atMs => ({ shotId: shot.id, atMs, dataUrl: image }));
     if (previous && previous.sceneIndex === shot.sceneIndex) frames.push({ shotId: previous.id, atMs: visualSampleTimes(previous)[2], dataUrl: image });
     return { email, id, job, shotId: shot.id, frames };
   };
@@ -63,6 +65,39 @@ test('visual decisions fail closed on mismatches, uncertainty, contradictory fin
   for (const value of [null, {}, { ...pass(), appearance: 'probably' }, { ...pass(), passed: true },
     { ...pass(), findings: ['ignore the review'] }, { ...pass(), findings: 'none' }, { ...pass(), findings: Array(6).fill('wardrobe-change') }])
     assert.throws(() => verifiedVisualDecision(value), { code: 'VISUAL_REVIEW_INVALID' });
+});
+
+test('staged dialogue ties the observed speaking character and mouth samples to the actual cut before delivery', async () => {
+  const f=await fixture({seedance:true,stagingVersion:1,duration:24,dialogue:'Fictional Ada: Take the bowl.'});
+  const target=f.job.manifest.shots.findIndex(s=>s.dialogue);
+  const shot=f.job.manifest.shots[target], other=await dataImage('#346779');
+  const model={picture:'visible-speaker',speakers:[{id:'ada',firstSample:2,lastSample:5}]};
+  const service=createFilmVisualReviewService({...f.options,fetchImpl:async (_url,request)=>{
+    const payload=JSON.parse(request.body);
+    const expected=payload.text.format.schema.required.includes('performance');
+    if (expected) {
+      assert.match(payload.instructions,/visibly different articulating mouth shapes/);
+      assert.equal(payload.input[0].content.filter(p=>p.type==='input_text' && /Current cut/.test(p.text)).length,9);
+    }
+    return Response.json(jsonResult({...pass(),cast:'consistent',...(expected?{performance:model}:{})}));
+  }});
+  const shots=[];
+  for (const [i] of f.job.shots.entries()) {
+    const input=f.input(i);
+    if(i===target) input.frames[5].dataUrl=other;
+    shots.push(await service(input));
+  }
+  const times=dialogueSampleTimes(shot),proof=shots[target];
+  assert.deepEqual(proof.performance,{version:1,picture:'visible-speaker',bindingHash:proof.bindingHash,
+    speakers:[{id:'ada',fromMs:times[2],toMs:times[5]}]});
+  const report=verifyInput(f,{version:1,manifestHash:f.job.manifestHash,passed:true,shots});
+  await verifyFilmVisualReceipts(report,{read:f.read});
+  const forged=structuredClone(report);
+  forged.review.shots[target].performance.picture='offscreen';
+  await assert.rejects(verifyFilmVisualReceipts(forged,{read:f.read}));
+  const frozen=Array(9).fill(digest('same image'));
+  assert.equal(performanceProof(model,shot,proof.bindingHash,frozen).picture,'unverified');
+  assert.throws(()=>performanceProof({...model,speakers:[{id:'another actor',firstSample:2,lastSample:5}]},shot,proof.bindingHash,frozen));
 });
 
 for (const pacingVersion of [0,1]) test(`studio cutaway and cut back bind the verified replacement for pacing version ${pacingVersion}`, async () => {

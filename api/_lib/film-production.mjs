@@ -205,7 +205,7 @@ export function createFilmProductionService(dependencies = {}) {
   async function preparedManifest(project, email, planningOptions = {}) {
     const built = buildFilmManifest(project);
     try {
-      const planned = adapter.model === "seedance" ? planSeedanceShots(built.manifest,planningOptions)
+      const planned = adapter.model === "seedance" ? planSeedanceShots(built.manifest,{...planningOptions,screenplayText:project.script})
         : adapter.model === "kling" ? planKlingShots(built.manifest, planningOptions) : built.manifest;
       const manifest = await bindProductionPhotos(planned, owner(email), { read,
         ...(dependencies.getSourceBlob ? { getBlob: dependencies.getSourceBlob } : {}) });

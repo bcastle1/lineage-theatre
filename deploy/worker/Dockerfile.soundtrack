@@ -29,6 +29,7 @@ COPY scripts/rebuild-film-soundtrack.mjs scripts/rebuild-film-soundtrack.py scri
 COPY scripts/repair-name-proof.mjs scripts/compare-repair-name-pronunciations.py ./scripts/
 COPY scripts/automatic-film-soundtrack.mjs ./scripts/
 COPY scripts/paced-film-speech.mjs scripts/transcribe-paced-film.py scripts/media-file-hash.mjs ./scripts/
+COPY scripts/dialogue-performance.mjs ./scripts/
 COPY scripts/authored-soundtrack-casting.mjs scripts/approve-film-soundtrack-casting.mjs scripts/inspect-film-soundtrack-fit.mjs ./scripts/
 COPY scripts/adjacent-authored-speech.mjs scripts/diagnose-authored-scene-context.mjs ./scripts/
 

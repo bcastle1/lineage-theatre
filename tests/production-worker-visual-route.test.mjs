@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import sharp from 'sharp';
 import { createProductionWorkerHandler } from '../api/production-worker.mjs';
 import { digest, userPath } from '../api/_lib/auth.mjs';
@@ -9,7 +10,7 @@ import { planKlingShots, planSeedanceShots } from '../api/_lib/kling-film-plan.m
 import { FAL_RECIPE_VERSION, SEEDANCE_RECIPE_VERSION, startFrameIdentity } from '../api/_lib/fal-production.mjs';
 import { falRequestPath, FAL_MODELS } from '../api/_lib/fal-client.mjs';
 import { productionQueuePath } from '../api/_lib/production-queue.mjs';
-import { VISUAL_REVIEW_MODEL, createFilmVisualReviewService, visualSampleTimes, visualReviewBinding, visualReceiptPath } from '../api/_lib/film-visual-review.mjs';
+import { VISUAL_REVIEW_MODEL, createFilmVisualReviewService, visualSampleTimes, visualReviewSampleTimes, visualReviewBinding, visualReceiptPath } from '../api/_lib/film-visual-review.mjs';
 import { createStartFrameReviewService } from '../api/_lib/film-start-frame-review.mjs';
 import { seedanceCanaryIdentity, seedanceCanaryProfile } from '../api/_lib/seedance-operator-canary.mjs';
 import { createFilmPreRenderService, preRenderPath, PRERENDER_FLOW } from '../api/_lib/film-prerender.mjs';
@@ -22,11 +23,13 @@ import { verifyFilmVisualReceipts } from '../api/_lib/film-visual-review.mjs';
 const secret = 'a'.repeat(64), now = 1_800_000_000_000, defaultId = '11111111-1111-4111-8111-111111111111';
 const clone = structuredClone;
 const decision = { appearance: 'consistent', wardrobe: 'consistent', sceneAction: 'consistent', imageIntegrity: 'consistent', findings: [] };
-async function fixture({ operator = false, changeManifest, bindingVersion = 2, startFrame = false, seedance = false, preRender = false, modelDecision } = {}) {
+async function fixture({ operator = false, changeManifest, bindingVersion = 2, startFrame = false, seedance = false, preRender = false,
+  stagedProject, modelDecision } = {}) {
   const email = operator ? OWNER_EMAIL : 'visual-customer@example.invalid';
   const id = operator && seedance ? seedanceCanaryIdentity(email).id : defaultId;
   const seedanceQuote = digest(`${SEEDANCE_RECIPE_VERSION}:seedance:${seedanceCanaryProfile().fixedHash}:1200000:0`);
-  const manifest = seedance ? planSeedanceShots(buildFilmManifest(fictionalOperatorProject()).manifest, {pacingVersion:0}) : planKlingShots(buildFilmManifest(fictionalOperatorProject()).manifest, {
+  const base = buildFilmManifest(stagedProject ?? fictionalOperatorProject()).manifest;
+  const manifest = seedance ? planSeedanceShots(base, stagedProject ? {} : {pacingVersion:0}) : planKlingShots(base, {
     characterBinding: bindingVersion !== null, ...(bindingVersion === null ? {} : { characterBindingVersion: bindingVersion }),
   });
   if (changeManifest) changeManifest(manifest);
@@ -180,6 +183,55 @@ test('studio pre-render visual review uses its exact funded grant and never requ
   assert.equal(f.counts().modelCalls, 1); assert.equal(f.counts().paymentCalls, 0);
   assert.equal(f.records.has(f.orderPath), false);
   assert.ok(f.writes.every(entry => entry.path.startsWith('production/visual-reviews/')));
+});
+
+test('worker route admits nine staged dialogue frames and the tenth boundary only for its funded shot', async () => {
+  const project = fictionalOperatorProject();
+  project.scenes = project.scenes.slice(0, 1);
+  Object.assign(project.scenes[0], { narration: '', dialogue: 'Fictional Ada: Take the bowl.\nFictional Alice: I have it.' });
+  const f = await fixture({ seedance: true, preRender: true, stagedProject: project,
+    modelDecision(payload) {
+      assert.ok(payload.text.format.schema.required.includes('performance'));
+      const scene = JSON.parse(payload.input[0].content[0].text).scene;
+      return { ...decision, cast: 'consistent', performance: { picture: 'visible-speaker',
+        speakers: [{ id: scene.staging.speakerIds[0], firstSample: 2, lastSample: 5 }] } };
+    } });
+  // Deterministic real JPEGs exercise the larger HTTP request envelope.
+  const size = 420;
+  const pixels = createHash('shake256', { outputLength: size * size * 3 }).update('synthetic dialogue frame').digest();
+  const jpeg = await sharp(pixels, { raw: { width: size, height: size, channels: 3 } }).jpeg({ quality: 92 }).toBuffer();
+  const dataUrl = 'data:image/jpeg;base64,' + jpeg.toString('base64');
+  const shots = f.job.manifest.shots;
+  assert.deepEqual(shots.map(shot => shot.staging.speakerIds), [['ada'], ['alice']]);
+  for (const [index, shot] of shots.entries()) {
+    const times = visualReviewSampleTimes(f.job, shot);
+    const frames = times.map((atMs, i) => ({ shotId: shot.id, atMs, dataUrl: i === 5 ? f.body.frames[0].dataUrl : dataUrl }));
+    if (index) frames.push({ shotId: shots[0].id, atMs: visualSampleTimes(shots[0])[2], dataUrl });
+    const body = { ...f.body, shotId: shot.id, frames };
+    assert.equal(frames.length, 9 + index);
+    assert.ok(JSON.stringify(body).length > 1_500_000);
+
+    const withoutProtocol = { ...body }; delete withoutProtocol.workerProtocol;
+    assert.equal((await f.invoke({ body: JSON.stringify(withoutProtocol) })).statusCode, 400);
+    const incomplete = { ...body, frames: frames.slice(0, -1) };
+    assert.notEqual((await f.invoke({ body: JSON.stringify(incomplete) })).statusCode, 200);
+    assert.equal(f.counts().modelCalls, index);
+
+    const result = await f.invoke({ body: JSON.stringify(body) });
+    assert.equal(result.statusCode, 200, JSON.stringify(result.body));
+    assert.deepEqual(result.body.performance, { version: 1, picture: 'visible-speaker', bindingHash: result.body.bindingHash,
+      speakers: [{ id: shot.staging.speakerIds[0], fromMs: times[2], toMs: times[5] }] });
+    assert.equal(f.records.get(result.body.receiptPath).value.binding.frameHashes.length, frames.length);
+    assert.deepEqual((await f.invoke({ body: JSON.stringify(body) })).body, result.body);
+    assert.equal(f.counts().modelCalls, index + 1);
+  }
+  assert.equal(f.counts().paymentCalls, 0);
+
+  const legacy = await fixture({ seedance: true, preRender: true });
+  const oldShot = legacy.job.manifest.shots[0];
+  const wrong = visualReviewSampleTimes(f.job, shots[0]).map(atMs => ({ shotId: oldShot.id, atMs, dataUrl }));
+  assert.equal((await legacy.invoke({ body: { ...legacy.body, frames: wrong } })).statusCode, 400);
+  assert.equal(legacy.counts().modelCalls, 0);
 });
 
 test('revoking a pre-render allowance or queue lease during inference cannot approve the film', async () => {

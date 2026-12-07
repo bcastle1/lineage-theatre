@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { intendedSpeechText, repairCardinalSpan } from '../../shared/film-speech-words.mjs';
+import { verifiedDialoguePerformance } from './dialogue-performance.mjs';
 
 const jsonHash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export const speechWordHash = word => createHash('sha256').update(word).digest('hex');
@@ -70,8 +71,9 @@ export function verifiedPacedSpeechReceipt(report, manifest) {
       || review.originalArtifactSha256 === report.sha256) return false;
   return review.cuts.every((cut, i) => {
     const expected = expectedPacedCut(manifest, manifest.shots[i]);
-    if (!cut || !Object.entries(expected).every(([key, value]) => cut[key] === value)) return false;
-    if (cut.model === 'small.en+medium.en-name-proof') return review.source === 'local-authored'
+    if (!cut || !Object.entries(expected).every(([key, value]) => cut[key] === value)
+      || !verifiedDialoguePerformance(report,manifest,cut,i)) return false;
+    if (cut.model === 'small.en+medium.en-name-proof') return review.source === 'local-authored' && cut.performance?.source!=='retained-native'
       && verifiedNameReads(cut, manifest, manifest.shots[i]);
     return (cut.model === 'small.en' && cut.firstReadSha256 === undefined || cut.model === 'medium.en'
       && expected.wordCount > 0 && isHash(cut.firstReadSha256) && cut.firstReadSha256 !== expected.wordsSha256)
