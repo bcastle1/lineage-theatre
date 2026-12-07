@@ -82,6 +82,11 @@ test('the final offscreen replacement binds the same visual receipt through the 
     inspect:async()=>({...report,sha256:hash(repaired),sizeBytes:repaired.length})});
   assert.equal(verifiedPacedSpeechReceipt(result,manifest),true);
   assert.equal(result.audioReview.cuts[0].performance.source,'offscreen-local');
+  const stagedCasting=structuredClone(result);
+  Object.assign(stagedCasting.audioReview.repair,{casting:'screenplay-role-stock-voices-v1',ageLikeness:'unassessed'});
+  assert.equal(verifiedPacedSpeechReceipt(stagedCasting,manifest),true);
+  stagedCasting.audioReview.repair.ageLikeness='verified';
+  assert.equal(verifiedPacedSpeechReceipt(stagedCasting,manifest),false);
   assert.equal(result.audioReview.cuts[0].performance.bindingHash,idHash);
   assert.equal(verifiedPacedSpeechReceipt({...result,visualReview:visuals},manifest),false);
 });

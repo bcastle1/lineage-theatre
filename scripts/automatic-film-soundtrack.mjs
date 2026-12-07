@@ -15,6 +15,7 @@ import { createRepairSpeechResolver } from './repair-name-proof.mjs';
 import { reviewFilmSpeech } from './review-film-speech.mjs';
 import { readSoundtrackCasting, selectAutomaticSoundtrackCasting, readAutomaticSoundtrackCasting, automaticSoundtrackCastingPath } from './authored-soundtrack-casting.mjs';
 import { createAdjacentAuthoredSpeechContext } from './adjacent-authored-speech.mjs';
+import { stagedFilm } from '../api/_lib/film-performance-review.mjs';
 
 const RECIPE = 'automatic-stock-soundtrack-v1';
 const HASH = /^[a-f0-9]{64}$/;
@@ -37,7 +38,23 @@ const requireValue = (value, reason = 'SOUNDTRACK_BINDING_INVALID') => { if (!va
 // The resulting voice map is part of the durable soundtrack binding.
 const STOCK_VOICES = Object.freeze(['af_heart', 'am_fenrir', 'af_bella', 'am_adam', 'af_nicole', 'am_echo',
   'af_sarah', 'am_liam', 'af_nova', 'am_onyx', 'af_jessica', 'am_puck', 'af_kore', 'am_santa', 'af_aoede', 'am_eric']);
-export function standardFilmVoices(manifest, manifestHash, { stable = false, narratorVoice = 'am_michael' } = {}) {
+
+// Only the character's own stated roles can guide a new stock performance.
+// Stop before dependent phrases such as "teacher of a girl and a boy".
+function stagedVoiceFamily(character) {
+  const role = String(character.role || '').split(/\b(?:of|to|for|with|who|whose|as|in|at|by|from|beside|near)\b/i,1)[0];
+  const opening = String(character.description || '').split(/[.!?]/,1)[0];
+  const subjects = [...role.split(/[,;]|\s+and\s+/i), opening];
+  const families = new Set();
+  for (const subject of subjects) {
+    const ownRole = subject.trim().replace(/^(?:[\p{Lu}][\p{L}'’-]*\s+){0,2}[\p{Lu}][\p{L}'’-]*['’]s\s+/u,'');
+    const term = /^(?:(?:a|an|the|adult|older|elderly|younger|eldest|oldest|youngest|young|infant|teenage|middle-aged)\s+)*(?:(woman|female|girl|daughter|mother|wife|sister|grandmother|granddaughter)|(man|male|boy|son|father|husband|brother|grandfather|grandson))\b/i.exec(ownRole);
+    if (term) families.add(term[1] ? 'af_' : 'am_');
+  }
+  return families.size === 1 ? [...families][0] : null;
+}
+
+export function standardFilmVoices(manifest, manifestHash, { stable = false, narratorVoice = 'am_michael', stagedRepair = false } = {}) {
   const originalCast = manifest?.screenplay?.characters;
   const cast = stable && Array.isArray(originalCast) ? [...originalCast].sort((a, b) => String(a?.id) < String(b?.id) ? -1 : String(a?.id) > String(b?.id) ? 1 : 0) : originalCast;
   requireValue(Array.isArray(cast) && cast.length <= STOCK_VOICES.length, 'STOCK_CAST_UNAVAILABLE');
@@ -53,8 +70,10 @@ export function standardFilmVoices(manifest, manifestHash, { stable = false, nar
   for (const character of cast) {
     const opening = String(character.description || '').split(/[.!?]/, 1)[0];
     const male = /\b(?:man|male)\b/i.test(opening), female = /\b(?:woman|female)\b/i.test(opening);
-    if (male === female) continue;
-    const voice = pool.find(candidate => candidate.startsWith(male ? 'am_' : 'af_') && !assigned.has(candidate));
+    const family = stagedRepair && stagedFilm(manifest) ? stagedVoiceFamily(character)
+      : male === female ? null : male ? 'am_' : 'af_';
+    if (!family) continue;
+    const voice = pool.find(candidate => candidate.startsWith(family) && !assigned.has(candidate));
     requireValue(voice, 'STOCK_CAST_UNAVAILABLE');
     assigned.add(voice); explicit.set(character.id, voice);
   }
