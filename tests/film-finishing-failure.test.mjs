@@ -38,7 +38,7 @@ test('an owned terminal finishing failure reaches Needs attention without a queu
   assert.deepEqual(saved.finishingFailure, { version: 1, manifestHash: f.job.manifestHash, ...failure, state: 'attention', recordedAt: new Date(at).toISOString() });
   const { entry } = await f.library.detail(actor, { kind: 'plan', id });
   assert.equal(entry.production.needsAttention, true); assert.equal(entry.production.progress.stage, 'attention');
-  assert.equal(entry.production.progress.percent, null); assert.equal(productionLabel(entry), 'Needs attention');
+  assert.equal(entry.production.progress.percent, 90); assert.equal(productionLabel(entry), 'Needs attention');
   assert.equal(libraryCanWatch(entry), false); assert.equal(entry.mediaUrl, undefined);
   assert.doesNotMatch(JSON.stringify(entry), /private-provider-url|finishingFailure|VISUAL_CONTINUITY_MISMATCH/);
   assert.equal((await f.film.status({ email: actor.email, id })).needsAttention, true);

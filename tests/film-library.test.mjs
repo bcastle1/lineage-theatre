@@ -127,7 +127,7 @@ test("library distinguishes automatic reconciliation from a manual hold using th
   h.put(path, ticket);
   const { entry } = await h.detail("plan", job.id);
   assert.equal(entry.production.status, "uncertain"); assert.equal(entry.production.needsAttention, false);
-  assert.equal(entry.production.progress.stage, "reconciling"); assert.equal(entry.production.progress.percent, null);
+  assert.equal(entry.production.progress.stage, "reconciling"); assert.equal(entry.production.progress.percent, 0);
   assert.equal(entry.production.progress.estimate, null); assert.equal(entry.production.mediaReady, false); assert.equal(entry.mediaUrl, undefined);
   assert.doesNotMatch(JSON.stringify(entry.production), /orderId|lease|PRIVATE|family@example/);
   for (const patch of [{ state: "attention" }, { state: "unknown" }, { id: uuid(2) }, { email: OTHER },

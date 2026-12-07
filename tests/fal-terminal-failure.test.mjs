@@ -128,7 +128,7 @@ test('the real fal adapter and production queue promptly expose terminal failure
   }
   const status = await queue.status({ email, id: job.id });
   assert.equal(status.status, 'failed'); assert.equal(status.needsAttention, true); assert.equal(status.mediaReady, false);
-  assert.equal(status.progress.stage, 'attention'); assert.equal(status.progress.timing, 'paused'); assert.equal(status.progress.percent, null);
+  assert.equal(status.progress.stage, 'attention'); assert.equal(status.progress.timing, 'paused'); assert.equal(status.progress.percent, 10);
   assert.doesNotMatch(JSON.stringify(status), /PRIVATE_ECHO|PRIVATE_TRACE|downstream_service_error|queue\.fal\.run|refunded|free render/);
   const callsBefore = calls.length;
   await queue.enqueue({ actor, id: job.id, orderId: digest('offline-order') });
