@@ -54,7 +54,7 @@ export function LibraryFilmStatus({ entry, productionAvailable, generationAttemp
       <OriginalPaymentReceipt coverage={entry.coverage} />
     </div>}
     {libraryCanWatch(entry) ? <p>Your video is complete and ready to watch or download below.</p> : <>
-      {entry.production.needsAttention && <p>Production needs attention. Your saved version and payment records remain available.</p>}
+      {entry.production.needsAttention && !preRendered && <p>Production needs attention. Your saved version and payment records remain available.</p>}
       {entry.production.status === "prepared" && entry.kind === "plan" && <p>{covered ? "Your corrected version is saved; follow its production progress below."
         : paid ? "Payment is confirmed. Your paid version is saved; follow its progress below." : "Your production plan is saved. Your video has not been created yet."}</p>}
       {!preRendered && entry.production.shotCount > 0 && ["queued", "submitting", "processing"].includes(entry.production.status) && <p>{entry.production.completedShots} of {entry.production.shotCount} shots complete. Your video is not ready yet.</p>}

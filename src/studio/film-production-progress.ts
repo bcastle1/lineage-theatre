@@ -67,7 +67,10 @@ export function filmProductionProgress(input: FilmProductionProgressInput): Film
   if (estimate && Date.parse(estimate.latestAt) <= now) timing = "delayed";
   if (!authorized) { percent = null; timing = "learning"; stageKey = "waiting"; }
   else if (stageKey === "ready") { percent = 100; timing = "complete"; }
-  else if (stageKey === "attention") { percent = null; timing = "paused"; }
+  else if (stageKey === "attention") {
+    percent = locked && snapshot?.stage === "attention" && snapshot.basis === "confirmed-work" && snapshot.percent !== null && snapshot.percent < 100 ? snapshot.percent : null;
+    timing = "paused";
+  }
   else if (stageKey === "reconciling") { percent = null; timing = "checking"; }
   else { percent = Math.min(99, percent); if (timing === "complete") timing = "learning"; }
   if (timing !== "available") estimate = null;
@@ -96,6 +99,9 @@ export function filmProductionProgress(input: FilmProductionProgressInput): Film
         : timing === "paused" ? "The Lineage Theatre team needs to check this film. Your payment and saved version are safe; you do not need to pay again."
           : timing === "complete" ? "Your finished film is available to watch and download in your library."
           : "Progress follows confirmed production stages. A delivery window appears when enough measured timing is available.");
+  if (locked && stageKey === "attention" && percent !== null) return { percent, stageKey, label: "Confirmed progress",
+    stage: "Awaiting studio review", explanation: "Your completed work is saved. No action or payment is needed.", timing,
+    remaining: "Available after studio review", estimate: null, updatedAt: snapshot?.observedAt ?? null };
   return { percent, label: stageKey === "ready" ? "Production complete" : stageKey === "queued" ? "Production queue" : stageKey === "reconciling" ? "Production status" : "Estimated progress", stageKey, stage: authorized ? locked && stageKey === "ready" ? "Ready to purchase" : titles[stageKey] : "Waiting for payment confirmation",
     explanation, timing, remaining, estimate, updatedAt: snapshot?.observedAt ?? null };
 }

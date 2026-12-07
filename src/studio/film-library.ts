@@ -225,7 +225,7 @@ export function paymentLabel(payment: LibraryPayment): string {
 export function productionLabel(entry: LibraryEntry): string {
   if (libraryCanWatch(entry)) return "Ready to watch";
   const stage = libraryProgressStage(entry);
-  if (entry.production.needsAttention || stage === "attention") return "Needs attention";
+  if (entry.production.needsAttention || stage === "attention") return entry.production.deliveryFlow === "render-before-payment-v1" ? "Studio review" : "Needs attention";
   if (entry.production.artifactReady && entry.production.paymentLocked) return "Ready to purchase";
   if (entry.production.status === "failed") return "Failed";
   if (stage === "reconciling") return "Checking status";
