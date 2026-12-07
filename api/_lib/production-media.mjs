@@ -6,7 +6,7 @@ import { isOwner } from "./access.mjs";
 import { buildFilmManifest, fictionalOperatorProject } from "./film-production.mjs";
 import { planKlingShots, planSeedanceShots, savedSeedancePlanningOptions } from "./kling-film-plan.mjs";
 import { savedKlingPlanningOptions } from "./kling-character-binding.mjs";
-import { parseRange, MAX_FILM_BYTES } from "./archive.mjs";
+import { mediaPath, metadataPath, parseRange, MAX_FILM_BYTES } from "./archive.mjs";
 import { readPaidFilmCorrection } from "./paid-film-correction.mjs";
 import { pacedSeedance, verifiedPacedSpeechReceipt } from './paced-speech-receipt.mjs';
 import { studioInsertReviewBinding } from './studio-insert-review-binding.mjs';
@@ -117,6 +117,36 @@ export async function requireFinishedFilmPayment({ job, email, actor, read, now 
       || new Set(paid.map(payment => payment.id)).size !== paid.length
       || paid.reduce((sum, payment) => sum + payment.allocatedCents, 0) !== order.amountCents) throw paymentRequired();
   } else if (order.checkoutMethod !== undefined || !/^[A-Za-z0-9_-]{1,128}$/.test(order.providerChargeId || "")) throw paymentRequired();
+  return orderId;
+}
+
+export function playbackEditionPath(email, preparedId) {
+  if (typeof preparedId !== "string" || !UUID.test(preparedId)) throw notFound();
+  return `production/playback-editions/${digest(mediaOwner(email))}/${preparedId}.json`;
+}
+
+async function resolvePaidEdition({ job, email, original, orderId, read }) {
+  const record = await read(playbackEditionPath(email, job.id));
+  if (record == null) return original;
+  const edition = record.value;
+  if (edition?.version !== 1 || edition.ownerHash !== job.ownerHash || edition.preparedId !== job.id
+    || edition.filmId !== job.filmId || edition.manifestHash !== job.manifestHash
+    || edition.originalSha256 !== original.sha256 || edition.orderId !== orderId
+    || typeof edition.archiveId !== "string" || !UUID.test(edition.archiveId)
+    || typeof edition.sha256 !== "string" || !HASH.test(edition.sha256)
+    || typeof edition.evidenceSha256 !== "string" || !HASH.test(edition.evidenceSha256)
+    || typeof edition.archiveEtag !== "string" || !/^"[!#-~]{1,200}"$/.test(edition.archiveEtag)
+    || !Number.isSafeInteger(edition.sizeBytes) || edition.sizeBytes < 16 || edition.sizeBytes > MAX_FILM_BYTES
+    || !Number.isFinite(edition.durationSeconds) || edition.durationSeconds <= 0 || edition.durationSeconds > 600) throw invalidMedia();
+
+  const archived = (await read(metadataPath(email, edition.archiveId)))?.value;
+  const pathname = mediaPath(email, edition.archiveId, "video/mp4");
+  if (!archived || archived.ownerEmail !== email || archived.id !== edition.archiveId || archived.pending
+    || archived.duration !== edition.durationSeconds || archived.video?.contentType !== "video/mp4"
+    || archived.video.pathname !== pathname || archived.video.size !== edition.sizeBytes
+    || archived.video.etag !== edition.archiveEtag) throw invalidMedia();
+  return { pathname, contentType: "video/mp4", sizeBytes: edition.sizeBytes, durationSeconds: edition.durationSeconds,
+    sha256: edition.sha256, archiveEtag: edition.archiveEtag };
 }
 
 function exactLength(expected) {
@@ -160,8 +190,10 @@ export async function streamProductionMedia({ req, res, email, id, filmProductio
     if (job?.id !== id) throw notFound();
     // A separate owner-only review route supplies its own immutable preview
     // validator. Ordinary delivery always requires a completed job.
-    const media = await resolveStoredMedia(job, owner);
-    await requireFinishedFilmPayment({ job, email: owner, actor, read, now });
+    const original = await resolveStoredMedia(job, owner);
+    const orderId = await requireFinishedFilmPayment({ job, email: owner, actor, read, now });
+    const media = orderId && resolveStoredMedia === validateStoredProductionMedia
+      ? await resolvePaidEdition({ job, email: owner, original, orderId, read }) : original;
     const etag = `"sha256-${media.sha256}"`;
     let range;
     try {
@@ -185,6 +217,7 @@ export async function streamProductionMedia({ req, res, email, id, filmProductio
       || upstream.blob?.contentType !== media.contentType || upstream.blob?.size !== expectedLength
       || upstream.headers?.get("content-type") !== media.contentType
       || upstream.headers?.get("content-length") !== String(expectedLength)
+      || (media.archiveEtag && (upstream.blob.etag !== media.archiveEtag || upstream.headers?.get("etag") !== media.archiveEtag))
       || upstream.headers?.get("content-range") !== (range?.contentRange ?? null)
       || ![null, "identity"].includes(upstream.headers?.get("content-encoding"))) {
       throw new ProductionMediaError("The finished film could not be loaded safely. Please retry.", 502);
