@@ -9,6 +9,39 @@ import { planKlingShots } from "../api/_lib/kling-film-plan.mjs";
 
 const hash = value => createHash("sha256").update(value).digest("hex");
 
+test('fresh staged repair follows the named character’s own role and keeps one stock voice across that role’s turns', () => {
+  const {manifest} = buildFilmManifest(fictionalOperatorProject());
+  manifest.productionPlan = {provider:'seedance',pacingVersion:1,stagingVersion:1};
+  manifest.screenplay.characters = [
+    {id:'ada',name:'Ada',role:'Cook, emigrant and mother',description:'Dark eyes and a flour-dusted apron.'},
+    {id:'beth',name:'Beth',role:'Youngest daughter, Beth Lane',description:'A child at the table.'},
+    {id:'cory',name:'Cory',role:'Ada’s oldest son',description:'The visitor wears a blue scarf.'},
+  ];
+  for (const [i,shot] of manifest.shots.entries()) {
+    shot.characterIds = ['ada','beth','cory'];
+    shot.dialogue = i === 1 ? 'Cory: I see it.' : 'Beth: Look here.';
+  }
+  const casting = (m,stagedRepair) => standardFilmVoices(m,hash(JSON.stringify(m)),{stable:true,stagedRepair});
+  const legacy = casting(manifest,false), current = casting(manifest,true);
+  assert.match(legacy.characterVoices.beth,/^am_/);
+  assert.match(current.characterVoices.beth,/^af_/);
+  assert.match(current.characterVoices.ada,/^af_/);
+  assert.match(current.characterVoices.cory,/^am_/);
+  assert.notEqual(current.characterVoices.ada,current.characterVoices.beth);
+  const plan = soundtrackPlan({manifest,manifestHash:hash(JSON.stringify(manifest)),...current});
+  const turns = plan.scenes.flatMap(scene=>scene.turns).filter(turn=>turn.speakerId === 'beth');
+  assert.ok(turns.length>=2 && turns.every(turn=>turn.voice===current.characterVoices.beth));
+
+  const historic=structuredClone(manifest);
+  delete historic.productionPlan.stagingVersion;
+  assert.deepEqual(casting(historic,true),legacy);
+  const ambiguous=structuredClone(manifest);
+  ambiguous.screenplay.characters[1].role='Teacher of a daughter and a son';
+  const neutral=structuredClone(ambiguous);
+  neutral.screenplay.characters[1].role='Teacher';
+  assert.deepEqual(casting(ambiguous,true),casting(neutral,true));
+});
+
 function fixture({ silent = false } = {}) {
   const { manifest } = buildFilmManifest(fictionalOperatorProject());
   manifest.targetDurationSeconds = 600;

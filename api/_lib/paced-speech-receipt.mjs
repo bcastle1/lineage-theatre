@@ -78,6 +78,9 @@ export function verifiedPacedSpeechReceipt(report, manifest) {
     : !review.repair || review.repair.attempts !== 1 || !isHash(review.repair.provenanceSha256)
       || !isHash(review.repair.voiceAssignmentsSha256) || !isHash(review.repair.videoStreamSha256)
       || review.originalArtifactSha256 === report.sha256) return false;
+  if (review.repair && ('casting' in review.repair || 'ageLikeness' in review.repair)
+    && (manifest.productionPlan.stagingVersion !== 1 || review.repair.casting !== 'screenplay-role-stock-voices-v1'
+      || review.repair.ageLikeness !== 'unassessed')) return false;
   return review.cuts.every((cut, i) => {
     const expected = expectedPacedCut(manifest, manifest.shots[i]);
     if (!cut || !Object.entries(expected).every(([key, value]) => cut[key] === value)

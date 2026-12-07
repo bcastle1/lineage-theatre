@@ -59,7 +59,8 @@ async function videoStreamHash(ffmpeg, path) {
 async function rebuild({ manifest, manifestHash, work, outputPath, ffmpeg, originalCuts, repairShots, stillOwned }) {
   const directory = join(work, 'paced-soundtrack');
   await mkdir(directory);
-  const voices = standardFilmVoices(manifest, manifestHash, { stable: true });
+  const staged = stagedFilm(manifest);
+  const voices = standardFilmVoices(manifest, manifestHash, { stable: true, stagedRepair: staged });
   const { plan, provenance } = await synthesizePacedSoundtrack({ manifest, manifestHash, voices, directory, ffmpeg, repairShots });
   constructionFiles(provenance, plan);
   const sequence = [];
@@ -89,7 +90,8 @@ async function rebuild({ manifest, manifestHash, work, outputPath, ffmpeg, origi
   const videoHash = await videoStreamHash(ffmpeg, outputPath);
   if (await videoStreamHash(ffmpeg, replacement) !== videoHash) throw failure('SPEECH_AUDIO_EDIT_FAILED');
   return { path: replacement, repair: { attempts: 1, provenanceSha256: jsonHash(provenance),
-    voiceAssignmentsSha256: jsonHash(voices), videoStreamSha256: videoHash } };
+    voiceAssignmentsSha256: jsonHash(voices), videoStreamSha256: videoHash,
+    ...(staged ? {casting:'screenplay-role-stock-voices-v1',ageLikeness:'unassessed'} : {}) } };
 }
 
 async function verifyNameReadings(candidates, compare) {
