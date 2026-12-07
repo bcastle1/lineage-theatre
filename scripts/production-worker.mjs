@@ -337,7 +337,7 @@ async function main() {
   await readPackagedStudioInsert();
   if (args[0] === "--check") {
     process.stdout.write(`${JSON.stringify({ available: readiness.available, provider: readiness.adapter, model: falProductionAdapter.model,
-      recipe: falProductionAdapter.modelVersion, workerProtocol: 2, preRenderAuthorizationVersion: 1, studioReviewEditVersion: 1, studioInsertVersion: 1, pacedSpeechVersion: 1, stagingVersion: 1,
+      recipe: falProductionAdapter.modelVersion, workerProtocol: 2, preRenderAuthorizationVersion: 1, studioReviewEditVersion: 1, studioInsertVersion: 1, pacedSpeechVersion: 1, stagingVersion: 1, cutGroundingVersion: 2,
       storageConfigured: Boolean(process.env.BLOB_READ_WRITE_TOKEN), gaps: readiness.gaps })}\n`);
     return;
   }
@@ -348,7 +348,7 @@ async function main() {
     const old=await readRecord(healthPath);
     await writeRecord(healthPath, {
       version: 1, ready: true, workerProtocol: 2, preRenderAuthorizationVersion: 1, partialCorrectionVersion: 1, partialCorrectionRetryVersion: 1, narrationSuccessorVersion: 1, sceneContextSuccessorVersion: 1, model: falProductionAdapter.model, recipe: falProductionAdapter.modelVersion,
-      referencePhotoVersion: 1, deliveryChecksVersion: 1, visualChecksVersion: 1, studioReviewEditVersion: 1, studioInsertVersion: 1, pacedSpeechVersion: 1, stagingVersion: 1, checkedAt: new Date().toISOString(),
+      referencePhotoVersion: 1, deliveryChecksVersion: 1, visualChecksVersion: 1, studioReviewEditVersion: 1, studioInsertVersion: 1, pacedSpeechVersion: 1, stagingVersion: 1, cutGroundingVersion: 2, checkedAt: new Date().toISOString(),
     }, old?.etag);
   };
   await heartbeat();

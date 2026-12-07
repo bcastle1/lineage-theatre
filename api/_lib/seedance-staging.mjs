@@ -1,3 +1,4 @@
+import { cutGrounding } from './seedance-cut-grounding.mjs';
 import { FILM_DISCLOSURE, parsedAssemblyOverlays } from './film-overlays.mjs';
 import { stagedFilm as stagedSeedance } from './film-performance-review.mjs';
 
@@ -195,6 +196,8 @@ export function stagedCoverage(shot, characters, previous = null, cuts=[shot]) {
 
 export function validateStagedCoverage(manifest) {
   const bad=()=>{throw new Error('The saved shot staging does not match its screenplay.');};
+  const version=manifest?.productionPlan?.cutGroundingVersion;
+  if (version!==undefined && (version!==2 || !stagedSeedance(manifest))) bad();
   if (!stagedSeedance(manifest)) {
     if (manifest?.productionPlan?.stagingVersion!==undefined || manifest?.shots?.some(shot=>shot.staging!==undefined)) bad();
     return;
@@ -210,6 +213,7 @@ export function validateStagedCoverage(manifest) {
     if((shot.sceneParts??1)!==cuts.length || cuts[part-1]!==shot ||
       (index===0 ? shot.sceneIndex!==0 : previous.sceneIndex!==shot.sceneIndex && shot.sceneIndex!==previous.sceneIndex+1)) bad();
     const expected=stagedCoverage(shot,manifest.screenplay.characters,previous,cuts);
+    if(version===2) expected.staging.grounding=cutGrounding(manifest,{...shot,...expected});
     if(shot.visualBeat!==expected.visualBeat || shot.coverage!==expected.coverage || JSON.stringify(shot.staging)!==JSON.stringify(expected.staging))bad();
   }
 }

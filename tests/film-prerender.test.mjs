@@ -190,6 +190,20 @@ test('a saved staged grant waits for both worker capabilities before reserving o
   assert.equal(h.quotes.length, 1);
 });
 
+test('a grounded film waits for a supporting worker before reserving, while a briefly old worker cannot restart an admitted film', async () => {
+  const h=fixture(), path='production/worker-health.json';
+  const health={...(await h.read(path)).value, pacedSpeechVersion:1, stagingVersion:1};
+  const manifest={...h.job.manifest, productionPlan:{provider:'seedance',pacingVersion:1,stagingVersion:1,cutGroundingVersion:2}};
+  h.seed(h.jobPath(id),{...h.job,manifest,manifestHash:digest(JSON.stringify(manifest))});
+  h.seed(path,health);
+  await assert.rejects(h.start(),{code:'PRERENDER_WORKER_REQUIRED'});
+  assert.equal(h.fundingCalls.length,0);
+  h.seed(path,{...health,cutGroundingVersion:2});
+  await h.start();
+  h.seed(path,health);await h.start();
+  assert.equal(h.fundingCalls.length,1);
+});
+
 test('price drift, absent consent, suspended accounts, restricted access and existing orders stop before expense', async () => {
   for (const change of [{ acceptedPriceCents: 1400 }, { productionConsent: false }]) {
     const h = fixture();
@@ -347,7 +361,7 @@ async function interruptedFilm({ historical = false, rejection = true, replaceme
   const lines = ['They loosen the soil.', 'Rain fills the furrows.', 'The first shoots appear.', 'They gather the harvest.'];
   project.scenes.forEach((scene, index) => { scene.narration = lines[index]; scene.dialogue = ''; });
   h.seed('production/worker-health.json', { version: 1, ready: true, model: 'seedance', recipe: SEEDANCE_RECIPE_VERSION,
-    preRenderAuthorizationVersion: 1, deliveryChecksVersion: 1, pacedSpeechVersion: 1, stagingVersion: 1, checkedAt: new Date(time).toISOString() });
+    preRenderAuthorizationVersion: 1, deliveryChecksVersion: 1, pacedSpeechVersion: 1, stagingVersion: 1, cutGroundingVersion: 2, checkedAt: new Date(time).toISOString() });
   const plan = await film.prepare({ email, project, idempotencyKey: 'four-scene-offline-recovery', preparationConsent: true });
   await service.start(actor, { preparedId: plan.id, productionConsent: true, acceptedPriceCents: 1500 });
   const ticketPath = `production/queue/${digest(email)}/${plan.id}.json`, jobPath = h.jobPath(plan.id);
@@ -529,7 +543,7 @@ test('real production and queue services render the immutable unpaid plan once, 
     verifyReservation:async input=>{reservationChecks++;assert.deepEqual(input,reservedInput);return true;},
   }});
   h.seed('production/worker-health.json',{version:1,ready:true,model:'seedance',recipe:SEEDANCE_RECIPE_VERSION,
-    preRenderAuthorizationVersion:1,deliveryChecksVersion:1,pacedSpeechVersion:1,stagingVersion:1,checkedAt:new Date(time).toISOString()});
+    preRenderAuthorizationVersion:1,deliveryChecksVersion:1,pacedSpeechVersion:1,stagingVersion:1,cutGroundingVersion:2,checkedAt:new Date(time).toISOString()});
   const plan=await film.prepare({email,project:fictionalOperatorProject(),idempotencyKey:'new-render-first-pipeline',preparationConsent:true});
   await preRender.start(actor,{preparedId:plan.id,productionConsent:true,acceptedPriceCents:1500});
   const queue=createProductionQueue({read:h.read,write:h.write,film,now:()=>time}),path=`production/queue/${digest(email)}/${plan.id}.json`;

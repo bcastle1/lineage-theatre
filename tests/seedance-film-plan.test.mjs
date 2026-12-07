@@ -14,7 +14,7 @@ test('Seedance US cuts preserve the complete screenplay and timed edit through t
     const { manifest } = buildFilmManifest(project);
     const planned = planSeedanceShots(manifest), plan = falPlan(planned, 'seedance');
     assert.deepEqual(planned.screenplay, manifest.screenplay);
-    assert.deepEqual(planned.productionPlan, { provider: 'seedance', version: 1, visualContinuityVersion: 1, pacingVersion: 1, stagingVersion: 1 });
+    assert.deepEqual(planned.productionPlan, { provider: 'seedance', version: 1, visualContinuityVersion: 1, pacingVersion: 1, stagingVersion: 1, cutGroundingVersion: 2 });
     assert.equal(planned.sound.narration, 'provider-native-audio');
     assert.equal(planned.visualContinuity.characters[0].reference.kind, 'screenplay-description');
     assert.equal(planSeedanceShots(planned), planned);

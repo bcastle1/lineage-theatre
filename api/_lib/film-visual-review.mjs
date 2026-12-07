@@ -1,3 +1,4 @@
+import { cutCastIds, OBJECT_COVERAGE } from './seedance-cut-grounding.mjs';
 import sharp from 'sharp';
 import { STORY_MODEL } from './story.mjs';
 import { digest, readRecord, writeRecord } from './auth.mjs';
@@ -416,7 +417,7 @@ export async function imageData(data) {
   return `data:image/jpeg;base64,${normalized.toString('base64')}`;
 }
 export async function visualReferenceImages(job, shot, { read, selectedPhoto = productionPhotoData, generatedPhoto = falReferenceData }) {
-  const characters = shot.characterIds.map(id => {
+  const characters = cutCastIds(shot).map(id => {
     const character = job.manifest.screenplay.characters.find(c => c.id === id);
     requireValue(character);
     return character;
@@ -437,7 +438,7 @@ export async function visualReferenceImages(job, shot, { read, selectedPhoto = p
   }));
 }
 export function visualReferenceContext(job, shot) {
-  return job.manifest.screenplay.characters.filter(character => shot.characterIds.includes(character.id)).map(character => ({
+  return job.manifest.screenplay.characters.filter(character => cutCastIds(shot).includes(character.id)).map(character => ({
     id: character.id, description: character.description,
     appearanceReference: character.referencePhotoId || !seedancePlan(job.manifest) ? 'supplied-reference-image' : 'description-and-cross-frame-consistency',
   }));
@@ -446,12 +447,15 @@ const instructions = `Review visual continuity for an authorized film production
 export const CAST_REVIEW_DIRECTION = 'Check cast as a separate requirement: each intended visible character may appear at most once in every sample. Reject cloned, extra, merged, or swapped people, including partial people at the frame edges. Follow explicitly scripted off-screen presence; do not demand that an off-screen speaker be visible. Compare the same character and outfit across every supplied sample. If the visible cast cannot be checked, report unverifiable; do not assume consistency.';
 export function visualSceneContext(job, shot) {
   const scene = job.manifest.screenplay?.scenes?.[shot.sceneIndex];
+  const grounding=shot.staging?.grounding;
+  const staging=grounding && (grounding.objectOnly || shot.staging.transition!=='same-scene') ? {...shot.staging, previousAction:null} : shot.staging;
   return { sceneIndex: shot.sceneIndex, title: scene?.title || '', visual: shot.visualBeat || shot.visual,
-    ...(pacedSeedance(job.manifest) ? { coverage: shot.coverage } : {}),
-    ...(job.manifest.productionPlan?.stagingVersion===1 ? {staging:shot.staging} : {}),
+    ...(pacedSeedance(job.manifest) ? { coverage: grounding?.objectOnly ? OBJECT_COVERAGE : shot.coverage } : {}),
+    ...(job.manifest.productionPlan?.stagingVersion===1 ? {staging} : {}),
     narration: shot.narration || '', dialogue: shot.dialogue || [],
-    sceneNarration: scene?.narration || '', sceneDialogue: scene?.dialogue || [], dramatization: shot.dramatization,
-    castIds: shot.characterIds };
+    sceneNarration: shot.staging?.grounding?.objectOnly ? '' : scene?.narration || '',
+    sceneDialogue: shot.staging?.grounding?.objectOnly ? [] : scene?.dialogue || [], dramatization: shot.dramatization,
+    castIds: cutCastIds(shot) };
 }
 export function stageVisualSceneContext(job, shot) {
   const overlays = parsedAssemblyOverlays(shot.visual);
@@ -712,6 +716,7 @@ export function createFilmVisualReviewService({ read = readRecord, write = write
             + (paced ? ' Compare the beginning, middle and end for the specific scripted change. A posed portrait, an empty vista, or a camera zoom alone cannot fulfill a directed interaction or physical event. Mark sceneAction mismatch if the requested action is replaced by a still pose, and unverifiable if its occurrence cannot be judged.' : '')
             + (insert ? ' Independently judge the first-party illustrated insert against scene.visual. Look for the black fabric and its weave, an oak pew, evolving chapel light and a camera glide across nine current samples. Require a period-appropriate, film-quality image, coherent spatial motion and a credible transition. Mark a mismatch for frozen imagery, motionless lighting, people, lettering, absent objects or contradictory style. The original performed gesture was replaced. Do not claim that it or an actor was observed.' : binding.studioInsert?.role === 'preceding' ? ' The preceding same-scene image is an approved wordless fabric insert. Judge the transition and the current shot’s full action, people and wardrobe.' : '')
             + (staged && !independent ? ' Use staging.firstAction and staging.lastAction to check the change the camera was meant to show. Look for the actual handoff, response, movement or visible consequence. Preserve positions and props across a same-scene cut. A new scene may change location, weather, palette and time. A static portrait or unrelated landscape does not satisfy a directed event. Allow a purposeful held reaction or object detail when that is the scripted action.' : '')
+            + (shot.staging?.grounding && !independent ? ' Use the cut’s grounded prop and worn wardrobe details as visual continuity requirements. When objectOnly is true, verify the named object action and keep people out of this shot; do not require scene-wide cast or a neighboring action.' : '')
             + (dialogueReview ? ' '+performanceInstructions : '')
             + (seedancePlan(job.manifest) ? ' For characters without an approved photo, compare the saved description, wardrobe direction and consistency across samples. Do not assume an unseen photographic likeness.' : '') + (checkCast ? ' ' + CAST_REVIEW_DIRECTION : '') + (assembled ? ' ' + assembledInstructions : stageAware ? ' ' + stageInstructions : '')
             + (seedancePlan(job.manifest) && !independent && !shot.characterIds.length ? ' The intended cast list is empty. Evaluate the people actually visible for coherent appearance, anatomy, outfit continuity and duplication, and apply any people or action requirements in the original direction. No named likeness is assigned.' : '')

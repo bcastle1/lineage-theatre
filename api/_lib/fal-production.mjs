@@ -15,6 +15,7 @@ import { createHash } from 'node:crypto';
 import { partialCorrectionExecution } from './partial-film-correction.mjs';
 import { cutawayIdFor, cutawayInput, cutawayOperationIdentity } from './fal-policy-cutaway.mjs';
 import { seedanceCoverage, seedanceSpokenWords } from './seedance-pacing.mjs';
+import { cutCastIds, OBJECT_COVERAGE } from './seedance-cut-grounding.mjs';
 import { stagedSeedance, validateStagedCoverage } from './seedance-staging.mjs';
 
 const HASH = /^[a-f0-9]{64}$/;
@@ -72,7 +73,7 @@ function productionPlan(manifest, model, validatePrompts = true) {
     if (shot.characterIds.some(id => !manifest.screenplay.characters.some(c => c.id === id))) invalid();
     if (seedancePlan) {
       if (new Set(shot.characterIds).size !== shot.characterIds.length) invalid();
-      const usesPhotos = manifest.screenplay.characters.some(c => c.referencePhotoId !== undefined && shot.characterIds.includes(c.id));
+      const usesPhotos = manifest.screenplay.characters.some(c => c.referencePhotoId !== undefined && cutCastIds(shot).includes(c.id));
       return { ...shot, seconds, endpoint: usesPhotos ? FAL_MODELS.seedance : FAL_MODELS.seedanceText };
     }
     return { ...shot, seconds };
@@ -300,8 +301,9 @@ export function startFrameInput(manifest, shot, references) {
 }
 
 function seedancePrompt(manifest, shot, characters) {
+  const grounding=shot.staging?.grounding;
   let photoIndex = 0;
-  const cast = shot.characterIds.map(id => {
+  const cast = cutCastIds(shot).map(id => {
     const character = characters.find(c => c.id === id);
     const photo = character.referencePhotoId !== undefined ? `@Image${++photoIndex}: ` : '';
     return `${photo}${character.name}: ${realisticCreativeText(character.description)}`;
@@ -313,11 +315,15 @@ function seedancePrompt(manifest, shot, characters) {
     if (shot.dialogue) spoken.push(shot.dialogue);
     return [
       `Photorealistic live-action ${manifest.style === 'Documentary' ? 'documentary' : 'cinema'}, ${manifest.era}. Scene: ${shot.title}.`,
-      `Story context, silent: ${shot.providerContext?.filmContext ?? manifest.screenplay.logline}`,
+      ...(!grounding || shot.providerContext ? [`Story context, silent: ${shot.providerContext?.filmContext ?? manifest.screenplay.logline}`] : []),
       ...cast, ...(photoIndex ? [VISUAL_CONTINUITY_DIRECTION] : []),
-      'Cast names identify performers. Use the same faces, age and scripted wardrobe throughout the scene.',
+      grounding?.objectOnly ? 'Frame only the scripted objects and surroundings; keep all people off camera.'
+        : grounding ? 'Cast entries are identity references. Frame only the people required by this action in this setting, using their established faces, age and scripted wardrobe.'
+        : 'Cast names identify performers. Use the same faces, age and scripted wardrobe throughout the scene.',
+      ...(grounding?.props.length ? ['Visible prop continuity for this action: '+grounding.props.join(', ')+'.'] : []),
+      ...(grounding?.wardrobe || []),
       ...(shot.staging ? [
-        ...(shot.staging.previousAction ? [`Preceding image, continuity reference only: ${clean(shot.staging.previousAction)}`] : []),
+        ...(shot.staging.previousAction && (!grounding || (!grounding.objectOnly && shot.staging.transition==='same-scene')) ? [`Preceding image, continuity reference only: ${clean(shot.staging.previousAction)}`] : []),
         shot.staging.transition==='same-scene' ? 'Continue the same scene. Match blocking, wardrobe, screen direction and prop state across this edit.'
           : shot.staging.transition==='scripted-cut' ? 'This is the explicit cut to the next setting within the scene. Start in the new setting from frame one. Carry only the recurring person, item or sound named in the screenplay; never blend the two locations.'
           : shot.staging.transition==='new-scene' ? 'Enter the next scripted scene on its action. Connect a recurring person, gesture or object only where the screenplay carries it across.' : 'Begin on the first scripted action.',
@@ -325,12 +331,13 @@ function seedancePrompt(manifest, shot, characters) {
           : ['Keep light direction and color consistent within this scene until the script changes place, source or time.']),
         ...(shot.staging.audioCue ? [`Scripted sound cue for this cut (follow the production music setting): ${clean(shot.staging.audioCue)}`] : []),
       ] : shot.visualBeat!==shot.visual ? [`Full scene for wardrobe, setting and continuity only: ${clean(shot.visual)}`] : []),
-      `Action for this cut: ${clean(shot.visualBeat)}`, `Camera and performance: ${shot.coverage}`,
-      ...(shot.scenePart>1 ? ['Pick up the action where the preceding cut left it. Do not restage its introduction.'] : []),
+      `Action for this cut: ${clean(shot.visualBeat)}`, 'Camera and performance: '+(grounding?.objectOnly ? OBJECT_COVERAGE : shot.coverage),
+      ...(shot.scenePart>1 && (!grounding || shot.staging.transition==='same-scene') ? ['Pick up the action where the preceding cut left it. Do not restage its introduction.'] : []),
       'Start inside the action. Carry its movement and an observable change through the final frame. Respect any explicitly scripted still image; otherwise avoid posed portraits, repeated establishing views or a frozen end.',
       `Historical boundaries: ${shot.providerContext?.historicalBoundaries ?? (shot.dramatization || 'Do not add undocumented claims.')}`,
       ...(spoken.length ? [
         'Native audio. Perform only the text below, once in order. Labels before colons are silent. Give each named character a distinct consistent voice; synchronize only that character’s mouth. Off-screen narration has no visible speaker.',
+        ...(grounding && shot.dialogue ? ['Play the line during the scripted action and carry the movement to its written conclusion.'] : []),
         ...spoken, `Finish the assigned words before ${(shot.targetDurationMs/1000-0.2).toFixed(2)}s. Keep action and ambience moving afterward. Add no other speech.`,
       ] : ['Native ambience only. Nobody speaks, narrates, mouths words or repeats a previous line.']),
       manifest.sound?.musicRequested ? 'Low instrumental score and scene ambience under the performance; no vocals.' : 'Use natural sound from the scripted action and setting; no music.',
@@ -358,7 +365,7 @@ export function falShotInput(manifest, shot, model, references, startImageUrl) {
   if (manifest.productionPlan?.provider === 'seedance') {
     // References are numbered only for specifically selected photographs, in
     // the same order as the prompt. Other characters use the saved screenplay.
-    const photos = selected.characterIds.filter(id => plan.characters.find(c => c.id === id).referencePhotoId !== undefined)
+    const photos = cutCastIds(selected).filter(id => plan.characters.find(c => c.id === id).referencePhotoId !== undefined)
       .map(id => validatedPhotoDataUrl(references[id]));
     return { prompt: seedancePrompt(manifest, selected, plan.characters), resolution: '1080p', aspect_ratio: '16:9',
       duration: String(selected.seconds), generate_audio: true, codec: 'H264', output_format: 'mp4', bitrate_mode: 'high',
@@ -467,7 +474,8 @@ export function createFalProductionAdapter({ model = 'seedance', recipe = falRec
         throw new Error('Film appearance and wardrobe checks are being updated. Please try again shortly.');
       if (paced && heartbeat.pacedSpeechVersion !== 1)
         throw new Error('Film dialogue checks are being updated. Please try again shortly.');
-      if (stagedSeedance(manifest) && heartbeat.stagingVersion!==1)
+      if ((stagedSeedance(manifest) && heartbeat.stagingVersion!==1)
+        || (manifest.productionPlan?.cutGroundingVersion===2 && heartbeat.cutGroundingVersion!==2))
         throw new Error('Film action checks are being updated. Please try again shortly.');
       if (bound && (![2, KLING_CHARACTER_BINDING_VERSION].includes(heartbeat.characterBindingVersion)
         || heartbeat.characterBindingVersion < klingCharacterBindingVersion(manifest)))
@@ -513,7 +521,7 @@ export function createFalProductionAdapter({ model = 'seedance', recipe = falRec
   async function seedanceInput(manifest, shot, selected, characters) {
     falPlan(manifest, 'seedance');
     const references = {};
-    for (const character of characters.filter(c => c.referencePhotoId !== undefined && selected.characterIds.includes(c.id))) {
+    for (const character of characters.filter(c => c.referencePhotoId !== undefined && cutCastIds(selected).includes(c.id))) {
       const original = await selectedPhoto(manifest, character, { read });
       references[character.id] = await normalizeKlingReference(original, { fetchImpl });
     }
