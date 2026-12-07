@@ -9,6 +9,7 @@ import { OWNER_EMAIL } from "../api/_lib/access.mjs";
 import { createFilmPreRenderService, preRenderPath, PRERENDER_FLOW } from "../api/_lib/film-prerender.mjs";
 import { planSeedanceShots } from "../api/_lib/kling-film-plan.mjs";
 import { SEEDANCE_RECIPE_VERSION } from "../api/_lib/fal-production.mjs";
+import { nativeSpeechReceipt } from './fixtures/paced-speech.mjs';
 
 const EMAIL = "family@example.invalid", OTHER = "other@example.invalid";
 const NOW = Date.parse("2026-09-24T12:00:00Z"), TIME = new Date(NOW).toISOString();
@@ -68,17 +69,17 @@ function fixture(options = {}) {
     organize: (action, kind, id, expectedRevision = 0) => service.organize(account(EMAIL), { action, kind, id, expectedRevision }) };
 }
 
-async function preRenderFixture() {
+async function preRenderFixture({ pacingVersion = 1 } = {}) {
   const h = fixture(), project = fictionalOperatorProject();
   project.id = uuid(180); project.title = "Fictional film created before purchase";
-  const manifest = planSeedanceShots(buildFilmManifest(project).manifest), manifestHash = digest(JSON.stringify(manifest));
+  const manifest = planSeedanceShots(buildFilmManifest(project).manifest, { pacingVersion }), manifestHash = digest(JSON.stringify(manifest));
   const job = { id: uuid(80), ownerHash: digest(EMAIL), filmId: project.id, manifestHash, manifest, mode: "customer", status: "prepared",
     provider: { id: "fal", model: "seedance", recipe: SEEDANCE_RECIPE_VERSION },
     shots: manifest.shots.map(shot => ({ id: shot.id, status: "prepared", requestKey: digest(`${uuid(80)}:${manifestHash}:${shot.id}`) })),
     createdAt: TIME, updatedAt: TIME };
   h.put(productionJobPath(EMAIL, job.id), job);
   h.put("production/worker-health.json", { version: 1, ready: true, model: "seedance", recipe: job.provider.recipe,
-    preRenderAuthorizationVersion: 1, deliveryChecksVersion: 1, checkedAt: TIME });
+    preRenderAuthorizationVersion: 1, deliveryChecksVersion: 1, pacedSpeechVersion: 1, checkedAt: TIME });
   const preRender = createFilmPreRenderService({ ...h.deps,
     env: { QUICKBOOKS_ENVIRONMENT: "production", LINEAGE_PAYMENT_ACCESS: "approved" },
     film: { getPrepared: async ({ email, id }) => clone(h.records.get(productionJobPath(email, id))?.value),
@@ -93,6 +94,7 @@ async function preRenderFixture() {
     const saved = h.complete(job);
     Object.assign(saved.authorization, { budgetCents: grant.maximumCostCents, quoteReference: grant.quoteReference });
     saved.media.durationSeconds = manifest.targetDurationSeconds;
+    if (pacingVersion === 1) saved.audioReview = nativeSpeechReceipt(manifest, manifestHash, saved.media.sha256);
     h.put(productionJobPath(EMAIL, job.id), saved);
     return saved;
   }
@@ -246,6 +248,8 @@ test("missing or changed pre-render grants and malformed completed media cannot 
     h => { h.records.get(preRenderPath(EMAIL, h.job.id)).value.manifestHash = "f".repeat(64); },
     h => { h.records.get(preRenderPath(EMAIL, h.job.id)).value.recipe = "different-recipe"; },
     h => { h.records.get(preRenderPath(EMAIL, h.job.id)).value.amountCents++; },
+    h => { delete h.records.get(productionJobPath(EMAIL, h.job.id)).value.audioReview; },
+    h => { h.records.get(productionJobPath(EMAIL, h.job.id)).value.audioReview.artifactSha256 = digest('different final audio'); },
     h => { h.records.get(productionJobPath(EMAIL, h.job.id)).value.media.pathname = "https://private.invalid/film.mp4"; }];
   for (const change of changes) {
     const h = await preRenderFixture(); h.complete(); change(h);
@@ -260,6 +264,15 @@ test("missing or changed pre-render grants and malformed completed media cannot 
   const entry = (await legacy.detail("plan", job.id)).entry;
   assert.equal(entry.production.deliveryFlow, undefined); assert.notEqual(entry.production.purchaseReady, true);
   assert.equal(entry.production.mediaReady, false); assert.equal(entry.mediaUrl, undefined);
+});
+
+test("previously delivered pre-rendered films retain their library access without a paced transcript receipt", async () => {
+  const h = await preRenderFixture({ pacingVersion: 0 }), saved = h.complete();
+  assert.equal(saved.audioReview, undefined);
+  h.paid(saved);
+  const { entry } = await h.detail('plan', saved.id);
+  assert.equal(entry.production.mediaReady, true);
+  assert.equal(entry.mediaUrl, `/api/studio?action=productionMedia&id=${saved.id}`);
 });
 
 test("archive uploads are paginated separately with existing private media links", async () => {

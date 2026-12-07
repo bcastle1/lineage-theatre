@@ -1,4 +1,5 @@
 import { createVisualContinuity, validateVisualContinuity } from './film-visual-continuity.mjs';
+import { paceSeedanceScene } from './seedance-pacing.mjs';
 import { hasKlingCharacterBinding, KLING_CHARACTER_BINDING_VERSION, KlingCharacterBindingError } from './kling-character-binding.mjs';
 
 // Plan new films before pricing/payment. Never rewrite an already-paid manifest.
@@ -9,17 +10,23 @@ export function planKlingShots(manifest, { visualContinuity = true, characterBin
   return planShots(manifest, 'kling', { visualContinuity, characterBinding, characterBindingVersion });
 }
 
-export function planSeedanceShots(manifest) {
-  return planShots(manifest, 'seedance', { visualContinuity: true, characterBinding: false });
+export function savedSeedancePlanningOptions(manifest) {
+  return { pacingVersion: manifest.productionPlan?.pacingVersion ?? 0 };
 }
 
-function planShots(manifest, provider, { visualContinuity, characterBinding, characterBindingVersion }) {
+export function planSeedanceShots(manifest, { pacingVersion = 1 } = {}) {
+  if (![0,1].includes(pacingVersion)) throw new Error('Unsupported Seedance pacing version.');
+  return planShots(manifest, 'seedance', { visualContinuity: true, characterBinding: false, pacingVersion });
+}
+
+function planShots(manifest, provider, { visualContinuity, characterBinding, characterBindingVersion, pacingVersion }) {
   if (typeof visualContinuity !== 'boolean' || typeof characterBinding !== 'boolean') throw new KlingCharacterBindingError();
   // A prepared/paid plan is already an immutable contract. In particular, do
   // not upgrade a legacy plan or turn the cuts of one scene into new scenes.
   if (manifest.productionPlan) {
     if (manifest.productionPlan.provider !== provider || manifest.productionPlan.version !== 1
-      || (provider === 'seedance' && (manifest.productionPlan.visualContinuityVersion !== 1 || manifest.productionPlan.characterBindingVersion !== undefined)))
+      || (provider === 'seedance' && (manifest.productionPlan.visualContinuityVersion !== 1 || manifest.productionPlan.characterBindingVersion !== undefined
+        || ![undefined,1].includes(manifest.productionPlan.pacingVersion))))
       throw new Error('The saved production plan belongs to a different film recipe.');
     validateVisualContinuity(manifest);
     hasKlingCharacterBinding(manifest);
@@ -36,6 +43,10 @@ function planShots(manifest, provider, { visualContinuity, characterBinding, cha
     // Seedance renders at least four seconds. The paid plan bills that minimum
     // and the final assembly trims the edit handle to the screenplay timeline.
     if (provider === 'seedance' && scene.targetDurationMs < 1000) throw new Error("Each scene needs at least one second. Increase the film length or combine short scenes.");
+    if (provider === 'seedance' && pacingVersion === 1) {
+      shots.push(...paceSeedanceScene(scene));
+      continue;
+    }
     const count = Math.ceil(scene.targetDurationMs / (provider === 'seedance' ? 30000 : 15000));
     if (count === 1) { shots.push({ ...scene }); continue; }
     let speaker = "";
@@ -72,6 +83,7 @@ function planShots(manifest, provider, { visualContinuity, characterBinding, cha
   return { ...manifest, ...(contract ? { visualContinuity: contract } : {}),
     ...(provider === 'seedance' ? { sound: { ...manifest.sound, narration: 'provider-native-audio', dialogue: 'provider-native-audio' } } : {}),
     productionPlan: { provider, version: 1, ...(contract ? { visualContinuityVersion: 1 } : {}),
+      ...(pacingVersion === 1 ? { pacingVersion } : {}),
       ...(characterBinding ? { characterBindingVersion } : {}) },
     shots: shots.map((shot, index) => ({ ...shot, id: `shot-${String(index + 1).padStart(3, "0")}`,
       continuity: { ...shot.continuity, precedingShotId: index ? `shot-${String(index).padStart(3, "0")}` : null } })) };

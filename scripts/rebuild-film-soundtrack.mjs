@@ -122,7 +122,7 @@ export function soundtrackPlan({ manifest, manifestHash, narratorVoice = 'am_mic
     narratorVoice, characterVoices: { ...characterVoices }, speed: 1, scenes };
 }
 
-function buildLocal(plan, directory, { python, ffmpeg, fluidsynth, modelDirectory, soundfont, inspectFit = false }) {
+function buildLocal(plan, directory, { python, ffmpeg, fluidsynth, modelDirectory, soundfont, inspectFit = false, pacedRepair = false }) {
   return new Promise((resolveBuild, reject) => {
     const child = spawn(python, [fileURLToPath(new URL('./rebuild-film-soundtrack.py', import.meta.url))], {
       shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
@@ -147,8 +147,21 @@ function buildLocal(plan, directory, { python, ffmpeg, fluidsynth, modelDirector
         settled = true; clearTimeout(timer); resolveBuild(output);
       } catch { stop('OUTPUT_INVALID'); }
     });
-    child.stdin.end(JSON.stringify({ plan, directory, ffmpeg, fluidsynth, modelDirectory, soundfont, inspectFit }));
+    child.stdin.end(JSON.stringify({ plan, directory, ffmpeg, fluidsynth, modelDirectory, soundfont, inspectFit, pacedRepair }));
   });
+}
+
+export async function synthesizePacedSoundtrack({ manifest, manifestHash, voices, directory, ffmpeg }) {
+  requireValue(manifest?.productionPlan?.provider === 'seedance' && manifest.productionPlan.pacingVersion === 1, 'INPUT_INVALID');
+  const plan = soundtrackPlan({ manifest, manifestHash, ...voices });
+  const output = await buildLocal(plan, directory, { pacedRepair: true, ffmpeg,
+    python: process.env.LINEAGE_TTS_PYTHON || '/opt/soundtrack/bin/python',
+    modelDirectory: process.env.LINEAGE_TTS_MODEL_DIR || '/opt/soundtrack/models/kokoro',
+    fluidsynth: process.env.FLUIDSYNTH_PATH || 'fluidsynth', soundfont: process.env.LINEAGE_SOUNDFONT || '/usr/share/sounds/sf2/FluidR3_GM.sf2' });
+  requireValue(output.voiceAssignments?.narrator === voices.narratorVoice
+    && JSON.stringify(output.voiceAssignments.characters) === JSON.stringify(voices.characterVoices), 'OUTPUT_INVALID');
+  return { plan, provenance: { ...output, narratorVoice: output.voiceAssignments.narrator,
+    characterVoices: output.voiceAssignments.characters, status: 'constructed-needs-review', providerGenerationCalls: 0 } };
 }
 
 // Measure the exact offline synthesis without writing audio or consuming a

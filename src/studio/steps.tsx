@@ -377,14 +377,15 @@ export function DirectionStep({
             disabled={!!busy}
             onChange={(e) => setAiConsent(e.target.checked)}
           />
-          Allow Lineage Theatre's AI tools to read my family story, extracted document text, photo
-          captions, and up to 8 reference photos to develop this film.
+          Allow Lineage Theatre’s AI tools to read my family story, extracted text, source notes,
+          and up to 12 images from my photos and scanned PDF pages to develop this film.
         </label>
         <small>
-          Text, context, and available reference photos are sent to our AI service only
+          Text, notes, and included images are sent to our AI service only
           when you request development. See our <a href="/privacy.html" target="_blank"
           rel="noreferrer">privacy information</a> for how these materials are processed.
           Add captions for people and events that a photograph alone cannot establish.
+          If the speech runs long, the writer can use one additional story request to shorten it.
           Source coverage is shown with the draft.
         </small>
       </div>

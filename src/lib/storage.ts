@@ -103,7 +103,7 @@ export async function getSourceObjectUrl(id: string): Promise<string | null> {
   return stored ? URL.createObjectURL(stored.file) : null;
 }
 
-export async function getSourceBlob(id: string): Promise<Blob | null> {
+export async function getSourceBlob(id: string, projectId?: string): Promise<Blob | null> {
   const db = await openDb();
   const stored = await new Promise<StoredSourceFile | undefined>(
     (resolve, reject) => {
@@ -116,7 +116,7 @@ export async function getSourceBlob(id: string): Promise<Blob | null> {
     },
   );
   db.close();
-  return stored?.file ?? null;
+  return stored && (projectId === undefined || stored.projectId === projectId) ? stored.file : null;
 }
 
 export async function deleteSourceFile(id: string) {

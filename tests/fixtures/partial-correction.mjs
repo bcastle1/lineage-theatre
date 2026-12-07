@@ -23,6 +23,7 @@ export async function partialFixture(options = {}) {
   seed(userPath(email), actor);
   seed('production/worker-health.json', { version: 1, ready: true, model: 'seedance', recipe: SEEDANCE_RECIPE_VERSION,
     workerProtocolVersion: 2, deliveryChecksVersion: 1, preRenderAuthorizationVersion: 1, partialCorrectionVersion: 1,
+    visualChecksVersion: 1, pacedSpeechVersion: 1,
     checkedAt: new Date(clock).toISOString() });
   const media = new Map(), client = createFalClient({ read, write, now, key: 'offline-only', fetchImpl: async (url, init) => {
     calls.push({ url, method: init.method, ...(init.body ? { body: JSON.parse(init.body) } : {}) });
@@ -62,8 +63,10 @@ export async function partialFixture(options = {}) {
       'The fictional sisters slowly walk along the sunny garden path together.',
       'The fictional sisters slowly walk along the sunny garden path together.'][i]; });
   }
-  const prepared = await film.prepare({ email, project, preparationConsent: true, idempotencyKey: 'offline-partial-original-001' });
+  // Recreate the purchased four-shot version on which these recovery grants were issued.
+  const prepared = await film.prepare({ email, project, preparationConsent: true, mode:'operator-test', idempotencyKey: 'offline-partial-original-001' }, {pacingVersion:0});
   const source = (await read(jobPath(prepared.id))).value;
+  source.mode='customer';
   assert.equal(source.shots.length, 4); assert.equal(source.provider.model, 'seedance');
   source.status = 'failed'; source.shots.forEach((shot, i) => { shot.status = i === 2 ? 'failed' : 'completed'; }); seed(jobPath(source.id), source);
   const orderId = digest(`${email}:production:${source.manifestHash}`), cost = (await adapter.validateManifest(source.manifest)).maximumCostCents;

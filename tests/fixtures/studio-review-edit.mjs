@@ -13,7 +13,7 @@ export function studioReviewFixture(options = {}) {
   project.characters = options.namedCast ? project.characters : [];
   project.scenes = project.scenes.map((s,i) => ({...s, characterIds: i === 0 && options.namedCast ? [project.characters[0].id] : [],
     narration: 'Fictional families planted gardens.', dialogue: i === 0 && options.dialogue || '', visual:i === 0 && options.visual || stock }));
-  const manifest = planSeedanceShots(buildFilmManifest(project).manifest), manifestHash = sha(manifest), shotId = manifest.shots[0].id;
+  const manifest = planSeedanceShots(buildFilmManifest(project).manifest,{pacingVersion: options.pacingVersion ?? 0}), manifestHash = sha(manifest), shotId = manifest.shots[0].id;
   const now = () => Date.parse('2026-12-07T00:00:00Z'), timestamp = new Date(now()).toISOString(), records = new Map();
   const seed = (path,value) => records.set(path,{value:structuredClone(value),etag:String(++seq)});
   const read = async path => structuredClone(records.get(path) || null);
@@ -43,7 +43,7 @@ export function studioReviewFixture(options = {}) {
   const prior={version:1,binding,bindingHash,model:VISUAL_REVIEW_MODEL,state:'reviewed',attempts:1,createdAt:timestamp,reviewedAt:timestamp,
     decision:{appearance:'unverifiable',cast:'unverifiable',wardrobe:'mismatch',sceneAction:'consistent',imageIntegrity:'consistent',
       findings:['wardrobe-change','insufficient-visible-evidence'],...options.decision},
-    ...(options.continuityEdit!==undefined?{continuityEdit:options.continuityEdit,continuityEditVersion:1}:{})};
+    ...(options.continuityEdit!==undefined?{continuityEdit:options.continuityEdit,continuityEditVersion:options.pacingVersion===1?2:1}:{})};
   const receiptPath=visualReceiptPath(ownerHash,id,bindingHash), jobPath=`production/jobs/${ownerHash}/${id}.json`,queuePath=`production/queue/${ownerHash}/${id}.json`;
   const proof={version:1,passed:false,manifestHash,shotId,bindingHash,receiptPath,failureReason:'VISUAL_CONTINUITY_MISMATCH'};
   seed(jobPath,job);seed(receiptPath,prior);seed(preRenderPath(email,id),grant);

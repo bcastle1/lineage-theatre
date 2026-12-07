@@ -3,6 +3,9 @@
 !api/
 !api/_lib/
 !api/_lib/*.mjs
+!shared/
+!shared/*.json
+!shared/film-speech-words.mjs
 !scripts/
 !scripts/production-worker.mjs
 !scripts/assemble-film.mjs
@@ -11,6 +14,9 @@
 !scripts/apply-film-text-correction.mjs
 !scripts/apply-studio-review-edit.mjs
 !scripts/transcribe-film.py
+!scripts/paced-film-speech.mjs
+!scripts/media-file-hash.mjs
+!scripts/transcribe-paced-film.py
 !scripts/rebuild-film-soundtrack.mjs
 !scripts/rebuild-film-soundtrack.py
 !scripts/rebuild-film-soundtrack-assets.py

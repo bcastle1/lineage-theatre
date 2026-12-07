@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { digest } from '../api/_lib/auth.mjs';
 import { createFalClient, falRequestPath, FAL_MODELS } from '../api/_lib/fal-client.mjs';
-import { CUTAWAY_ID, cutawayInput, cutawayOperationIdentity, policyMemoryPath, seedancePolicyBinding } from '../api/_lib/fal-policy-cutaway.mjs';
+import { CUTAWAY_ID, STORY_INSERT_ID, cutawayIdFor, cutawayInput, cutawayOperationIdentity, policyMemoryPath, seedancePolicyBinding } from '../api/_lib/fal-policy-cutaway.mjs';
 import { createFalProductionAdapter, falShotInput } from '../api/_lib/fal-production.mjs';
 import { SEEDANCE_RECIPE_VERSION } from '../api/_lib/fal-qualification.mjs';
 import { seedanceCanaryProfile } from '../api/_lib/seedance-operator-canary.mjs';
@@ -16,6 +16,21 @@ const key = digest(`${id}:${manifestHash}:${shot.id}`), identity = digest(`${SEE
 const args = { email, manifest, manifestHash, productionId: id, shot, idempotencyKey: key, providerJobId: `fal-${identity}` };
 const policyBody = { detail: [{ type: 'content_policy_violation', loc: ['body'], input: 'private-echo' }] };
 const grant = () => true;
+
+test('paced replacements move a relevant object and keep rejected source text out of the provider request', () => {
+  const paced = {productionPlan:{provider:'seedance', pacingVersion:1}};
+  const id = cutawayIdFor(paced);
+  assert.equal(id, STORY_INSERT_ID);
+  const shot = { visualBeat: 'A sealed letter slips off a table. KEEP_THIS_PRIVATE', visual: 'A river in the distance.' };
+  const first = cutawayInput(7, id, shot);
+  assert.match(first.prompt, /turns the page/);
+  assert.doesNotMatch(JSON.stringify(first), /KEEP_THIS_PRIVATE|slips off a table|locked-off wide view/);
+  assert.match(cutawayInput(7, id, { visual: 'A cart arrives.' }).prompt, /wooden wheel/);
+  assert.match(cutawayInput(7, id, {}).prompt, /abstract transition/);
+  assert.notEqual(cutawayOperationIdentity(identity,id), cutawayOperationIdentity(identity));
+  assert.equal(cutawayIdFor({productionPlan:{provider:'seedance'}}),CUTAWAY_ID);
+  assert.match(cutawayInput(19).prompt, /locked-off wide view/);
+});
 
 function fixture(options = {}) {
   const records = new Map(), calls = [], requests = [];

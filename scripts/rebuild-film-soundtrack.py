@@ -172,7 +172,7 @@ def original_score(path, seconds):
 
 
 def construct(request):
-    require(request.get('inspectFit') is True, 'SOUNDTRACK_MODEL_RETIRED')
+    require(request.get('inspectFit') is True or request.get('pacedRepair') is True, 'SOUNDTRACK_MODEL_RETIRED')
     sys.addaudithook(offline)
     stage('import-numpy')
     import numpy as np

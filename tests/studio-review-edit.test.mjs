@@ -12,6 +12,14 @@ const find = h => findStudioReviewEditProof(h, h);
 const verify = h => verifyExactStudioReviewEdit(h, h);
 const verifiedCast = { appearance: 'consistent', cast: 'consistent', findings: ['wardrobe-change'] };
 
+test('new productions require explicit advice for an excerpt with motion', async () => {
+  const h=studioReviewFixture({pacingVersion:1,continuityEdit:'middle'});
+  assert.equal((await plan(h))?.policy,'studio-continuity-motion-v1');
+  h.seed(h.receiptPath,{...h.prior,continuityEditVersion:1});
+  assert.equal(await plan(h),null);
+  assert.equal(await plan(studioReviewFixture({pacingVersion:1})),null);
+});
+
 test('authentic legacy wardrobe failure binds the first sampled image and every unchanged provider clip', async () => {
   const h = studioReviewFixture();
   const original = structuredClone(h.records);

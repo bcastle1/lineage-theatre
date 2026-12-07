@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mediaFeedback, readPdfText, textFeedback } from "../src/studio/source-policy.mjs";
+import { mediaFeedback, pagesForVisualReading, readPdfText, textFeedback } from "../src/studio/source-policy.mjs";
 
 test("PDF ingestion retains evidence after page 60 and character 50,000", async () => {
   const visited = [];
@@ -54,7 +54,13 @@ test("entirely scanned PDF does not claim its content was read", async () => {
   });
   assert.equal(result.text, "");
   assert.match(result.extraction, /0 of 1 pages/);
-  assert.match(result.extraction, /scans and pictures need a transcription or context/);
+  assert.match(result.extraction, /With your permission.*available scan pages/);
+});
+
+test("visual reading fills missing text pages within the consented image budget",()=>{
+  assert.deepEqual(pagesForVisualReading(8,"[Page 1]\nA letter\n\n[Page 5]\nThe signature",4),[2,3,4,6]);
+  assert.deepEqual(pagesForVisualReading(400,"",3),[1,2,3]);
+  assert.deepEqual(pagesForVisualReading(2,"[Page 1]\nFirst\n\n[Page 2]\nLast",12),[]);
 });
 
 test("feedback distinguishes empty text from extracted text and media understanding", () => {

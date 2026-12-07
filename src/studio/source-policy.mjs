@@ -16,6 +16,13 @@ function pageList(pages) {
   return pages.slice(0, 8).join(", ") + (pages.length > 8 ? ` and ${pages.length - 8} more` : "");
 }
 
+export function pagesForVisualReading(total, extractedText, budget) {
+  const transcribed = new Set(Array.from(extractedText.matchAll(/^\[Page (\d+)\]\s*$/gm), match=>Number(match[1])));
+  const pages = [];
+  for (let page=1;page<=total && pages.length<budget;page++) if (!transcribed.has(page)) pages.push(page);
+  return pages;
+}
+
 // Read every page. A missing text layer on one page must not discard later evidence.
 export async function readPdfText(document) {
   const sections = [];
@@ -41,7 +48,7 @@ export async function readPdfText(document) {
   }
   const warnings = [];
   if (emptyPages.length)
-    warnings.push(`No extractable text on ${emptyPages.length} page${emptyPages.length === 1 ? "" : "s"} (${pageList(emptyPages)}); scans and pictures need a transcription or context.`);
+    warnings.push(`No extractable text on ${emptyPages.length} page${emptyPages.length === 1 ? "" : "s"} (${pageList(emptyPages)}). With your permission, the story writer can read images of available scan pages. You can also add a transcription or context.`);
   if (failedPages.length)
     warnings.push(`Could not read ${failedPages.length} page${failedPages.length === 1 ? "" : "s"} (${pageList(failedPages)}); add their text separately.`);
   return {

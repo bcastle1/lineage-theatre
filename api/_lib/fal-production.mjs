@@ -13,7 +13,8 @@ import { createRemoteStartFrameReview } from './film-start-frame-client.mjs';
 import { resolveReferenceChoice } from './fal-reference-choice.mjs';
 import { createHash } from 'node:crypto';
 import { partialCorrectionExecution } from './partial-film-correction.mjs';
-import { CUTAWAY_ID, cutawayInput, cutawayOperationIdentity } from './fal-policy-cutaway.mjs';
+import { cutawayIdFor, cutawayInput, cutawayOperationIdentity } from './fal-policy-cutaway.mjs';
+import { seedanceCoverage, seedanceSpokenWords } from './seedance-pacing.mjs';
 
 const HASH = /^[a-f0-9]{64}$/;
 export const FAL_RECIPE_VERSION = 'lineage-realistic-kling-o3-v1';
@@ -30,7 +31,9 @@ export class FalProductionPlanError extends Error {
 function productionPlan(manifest, model, validatePrompts = true) {
   const seedancePlan = manifest?.productionPlan?.provider === 'seedance';
   if (seedancePlan && (model !== 'seedance' || manifest.productionPlan.version !== 1
-    || manifest.productionPlan.visualContinuityVersion !== 1 || manifest.productionPlan.characterBindingVersion !== undefined)) invalid();
+    || manifest.productionPlan.visualContinuityVersion !== 1 || manifest.productionPlan.characterBindingVersion !== undefined
+    || ![undefined,1].includes(manifest.productionPlan.pacingVersion))) invalid();
+  const paced = seedancePlan && manifest.productionPlan.pacingVersion === 1;
   const characterBinding = hasKlingCharacterBinding(manifest);
   if (characterBinding && model !== 'kling') invalid();
   if (!['kling', 'seedance', 'wan'].includes(model) || !manifest || manifest.version !== 1
@@ -52,7 +55,15 @@ function productionPlan(manifest, model, validatePrompts = true) {
     // Leave a small edit handle after the spoken performance. Never speed up
     // narration, omit words, or invent a shorter script to fit a shot.
     const seconds = Math.max(model === 'kling' ? 3 : 4, Math.ceil(shot.targetDurationMs / 1000));
-    if (speech(shot).split(/\s+/).filter(Boolean).length / (shot.targetDurationMs / 1000) > 3.2) invalid();
+    if (paced) {
+      if (!Number.isSafeInteger(shot.sceneIndex) || shot.sceneIndex<0 || typeof shot.narration!=='string' || typeof shot.dialogue!=='string'
+        || ((shot.scenePart!==undefined || shot.sceneParts!==undefined) && (!Number.isSafeInteger(shot.scenePart) || !Number.isSafeInteger(shot.sceneParts)
+          || shot.scenePart<1 || shot.scenePart>shot.sceneParts || shot.sceneParts>200))) invalid();
+      const coverage=seedanceCoverage(shot);
+      if (shot.visualBeat!==coverage.visualBeat || shot.coverage!==coverage.coverage) invalid();
+    } else if (shot.visualBeat!==undefined || shot.coverage!==undefined) invalid();
+    const spokenWords=paced ? seedanceSpokenWords(shot) : speech(shot).split(/\s+/).filter(Boolean).length;
+    if (spokenWords / (shot.targetDurationMs / 1000) > 3.2) invalid();
     if (shot.characterIds.some(id => !manifest.screenplay.characters.some(c => c.id === id))) invalid();
     if (seedancePlan) {
       if (new Set(shot.characterIds).size !== shot.characterIds.length) invalid();
@@ -290,6 +301,29 @@ function seedancePrompt(manifest, shot, characters) {
     const photo = character.referencePhotoId !== undefined ? `@Image${++photoIndex}: ` : '';
     return `${photo}${character.name}: ${realisticCreativeText(character.description)}`;
   });
+  if (manifest.productionPlan.pacingVersion === 1) {
+    const clean = text => realisticCreativeText(text).replace(/\b(?:Small location caption|Caption|Display the following disclosure[^:]{0,120})\s*:\s*["“][^"”]*["”]/gi, '');
+    const spoken = [];
+    if (shot.narration) spoken.push(`Off-screen narrator (consistent natural voice): ${shot.narration}`);
+    if (shot.dialogue) spoken.push(shot.dialogue);
+    return [
+      `Photorealistic live-action ${manifest.style === 'Documentary' ? 'documentary' : 'cinema'}, ${manifest.era}. Scene: ${shot.title}.`,
+      `Story context, silent: ${shot.providerContext?.filmContext ?? manifest.screenplay.logline}`,
+      ...cast, ...(photoIndex ? [VISUAL_CONTINUITY_DIRECTION] : []),
+      'Cast names identify performers. Use the same faces, age and scripted wardrobe throughout the scene.',
+      ...(shot.visualBeat!==shot.visual ? [`Full scene for wardrobe, setting and continuity only: ${clean(shot.visual)}`] : []),
+      `Action for this cut: ${clean(shot.visualBeat)}`, `Camera and performance: ${shot.coverage}`,
+      ...(shot.scenePart>1 ? ['Pick up the action where the preceding cut left it. Do not restage its introduction.'] : []),
+      'Start inside the action. Carry its movement and an observable change through the final frame. Respect any explicitly scripted still image; otherwise avoid posed portraits, repeated establishing views or a frozen end.',
+      `Historical boundaries: ${shot.providerContext?.historicalBoundaries ?? (shot.dramatization || 'Do not add undocumented claims.')}`,
+      ...(spoken.length ? [
+        'Native audio. Perform only the text below, once in order. Labels before colons are silent. Give each named character a distinct consistent voice; synchronize only that character’s mouth. Off-screen narration has no visible speaker.',
+        ...spoken, `Finish the assigned words before ${(shot.targetDurationMs/1000-0.2).toFixed(2)}s. Keep action and ambience moving afterward. Add no other speech.`,
+      ] : ['Native ambience only. Nobody speaks, narrates, mouths words or repeats a previous line.']),
+      manifest.sound?.musicRequested ? 'Low instrumental score and scene ambience under the performance; no vocals.' : 'Use natural sound from the scripted action and setting; no music.',
+      'No embedded captions, titles, logos, watermarks or reference sheets.',
+    ].join('\n');
+  }
   const direction = realisticCreativeText(shot.visual).replace(/\b(?:Small location caption|Caption|Display the following disclosure[^:]{0,120})\s*:\s*[""][^""]*[""]/gi, '');
   return [
     `Photorealistic ${manifest.style === 'Documentary' ? 'documentary' : 'cinema'} set in ${manifest.era}.`,
@@ -408,7 +442,8 @@ export function createFalProductionAdapter({ model = 'seedance', recipe = falRec
   const hasKey = () => Boolean(typeof key === 'function' ? key() : key);
   const checkWorker = async (manifest, plan) => {
     const bound = hasKlingCharacterBinding(manifest);
-    if(requireWorker || bound){
+    const paced = manifest.productionPlan?.provider==='seedance' && manifest.productionPlan.pacingVersion===1;
+    if(requireWorker || bound || paced){
       const heartbeat=(await read('production/worker-health.json'))?.value;
       if(!heartbeatSupports(heartbeat,model,recipe)||heartbeat.deliveryChecksVersion!==1
         ||!Number.isFinite(Date.parse(heartbeat.checkedAt))||now()-Date.parse(heartbeat.checkedAt)>180000||Date.parse(heartbeat.checkedAt)>now())
@@ -417,6 +452,8 @@ export function createFalProductionAdapter({ model = 'seedance', recipe = falRec
         throw new Error('Character photo production is being updated. Please try again shortly.');
       if (manifest.visualContinuity && heartbeat.visualChecksVersion !== 1)
         throw new Error('Film appearance and wardrobe checks are being updated. Please try again shortly.');
+      if (paced && heartbeat.pacedSpeechVersion !== 1)
+        throw new Error('Film dialogue checks are being updated. Please try again shortly.');
       if (bound && (![2, KLING_CHARACTER_BINDING_VERSION].includes(heartbeat.characterBindingVersion)
         || heartbeat.characterBindingVersion < klingCharacterBindingVersion(manifest)))
         throw new Error('Film character binding is being updated. Please try again shortly.');
@@ -482,11 +519,13 @@ export function createFalProductionAdapter({ model = 'seedance', recipe = falRec
     return client.classifyPolicyReceipt({ identity, endpoint: selected.endpoint, account: email, input: body });
   }
   async function runApprovedCutaway(input, { alternativeId, authorizeReplacement } = {}) {
-    if (alternativeId !== CUTAWAY_ID || typeof authorizeReplacement !== 'function' || !qualified()) invalid();
+    if (alternativeId !== cutawayIdFor(input.manifest) || typeof authorizeReplacement !== 'function' || !qualified()) invalid();
     const proof = await classifyPolicyShot(input);
     if (!proof) invalid();
     const { selected, identity } = acceptedShot(input);
-    const body = cutawayInput(selected.seconds), operationIdentity = cutawayOperationIdentity(identity);
+    const shot = input.manifest.shots.find(row => row.id === selected.id);
+    if (!shot) invalid();
+    const body = cutawayInput(selected.seconds, alternativeId, shot), operationIdentity = cutawayOperationIdentity(identity, alternativeId);
     const recovery = { alternativeId, originalIdentity: identity, sourceIdentity: proof.sourceIdentity, sourceRequestId: proof.sourceRequestId,
       fingerprint: proof.fingerprint, operationIdentity, inputHash: digest(JSON.stringify(body)) };
     let saved = await client.get(operationIdentity);

@@ -1,21 +1,18 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { mediaFileHash as studioEditFileHash } from './media-file-hash.mjs';
+export { mediaFileHash as studioEditFileHash } from './media-file-hash.mjs';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { extractVisualFrame } from './review-film-visuals.mjs';
 import { visualSampleTimes } from '../api/_lib/film-visual-review.mjs';
+import { MOTION_EDIT, studioEditPolicy } from '../api/_lib/studio-edit-policy.mjs';
 
 const exec = promisify(execFile);
 const error = () => Object.assign(new Error('The studio continuity edit could not be verified.'), { code: 'STUDIO_EDIT_MEDIA_INVALID' });
 const need = condition => { if (!condition) throw error(); };
 const jsonHash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-export async function studioEditFileHash(path) {
-  const hash = createHash('sha256');
-  for await (const chunk of createReadStream(path)) hash.update(chunk);
-  return hash.digest('hex');
-}
 async function run(binary, args) {
   try {
     const { stdout, stderr } = await exec(binary, args, { windowsHide: true, timeout: 240_000, maxBuffer: 3_000_000 });
@@ -49,7 +46,7 @@ async function clipProfile(probe, path) {
 
 // The sample time is relative to the scripted edit window, as in ordinary
 // visual review. The output keeps the actual provider clip's complete timeline.
-export async function renderStudioStill({ sourcePath, outputPath, sampleAtMs, work,
+async function renderStudioEdit({ sourcePath, outputPath, sampleAtMs, work, motion,
   ffmpeg = process.env.FFMPEG_PATH || 'ffmpeg', ffprobe = process.env.FFPROBE_PATH }) {
   need(Number.isSafeInteger(sampleAtMs) && sampleAtMs >= 0 && resolve(sourcePath) !== resolve(outputPath));
   ffprobe ||= basename(ffmpeg).toLowerCase() === 'ffmpeg.exe' ? join(dirname(ffmpeg), 'ffprobe.exe') : join(dirname(ffmpeg), 'ffprobe');
@@ -63,10 +60,18 @@ export async function renderStudioStill({ sourcePath, outputPath, sampleAtMs, wo
   try {
     // Discard every input frame except the first frame at the exact review
     // timestamp. A centered four-percent push-in keeps one composition.
-    const filter = `select=eq(n\\,0),scale=3840:2160:flags=bicubic+accurate_rnd+bitexact,`
+    const stillFilter = `select=eq(n\\,0),scale=3840:2160:flags=bicubic+accurate_rnd+bitexact,`
       + `zoompan=z='1+0.04*on/${before.frameCount - 1}':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2'`
       + `:d=${before.frameCount}:s=1920x1080:fps=${before.video.avg_frame_rate},setsar=1`;
-    await run(ffmpeg, [...safe, '-ss', (sampleAtMs / 1000).toFixed(3), '-i', source, '-map', '0:v:0', '-an', '-vf', filter,
+    const retained = Math.max(2, Math.ceil(before.frameCount * 0.75));
+    const sampleFrame = Math.round(sampleAtMs * before.frameCount / (before.seconds * 1000));
+    const start = Math.max(0, Math.min(before.frameCount - retained, sampleFrame - Math.floor(retained / 2)));
+    const filter = motion
+      ? `trim=start_frame=${start}:end_frame=${start + retained},setpts=(PTS-STARTPTS)*${before.frameCount}/${retained},`
+        + `fps=${before.video.avg_frame_rate},tpad=stop_mode=clone:stop_duration=1,setsar=1`
+      : stillFilter;
+    const seek = motion ? [] : ['-ss', (sampleAtMs / 1000).toFixed(3)];
+    await run(ffmpeg, [...safe, ...seek, '-i', source, '-map', '0:v:0', '-an', '-vf', filter,
       '-filter_threads', '1', '-frames:v', String(before.frameCount), '-c:v', 'libx264', '-threads:v', '2', '-preset', 'veryfast',
       '-crf', '17', '-x264-params', 'threads=2:lookahead-threads=1', '-pix_fmt', 'yuv420p', '-video_track_timescale', timeScale,
       '-map_metadata', '-1', '-fflags', '+bitexact', '-flags:v', '+bitexact', videoPath]);
@@ -84,7 +89,7 @@ export async function renderStudioStill({ sourcePath, outputPath, sampleAtMs, wo
 export async function applyStudioReviewEdit({ job, clips, work, ffmpeg, ffprobe }) {
   const edit = job.studioReviewEdit, index = job.manifest.shots.findIndex(s => s.id === edit?.shotId);
   const shot = job.manifest.shots[index], source = clips[index], stored = job.shots[index];
-  need(index >= 0 && edit.policy === 'studio-continuity-still-v1' && source?.shotId === shot.id && stored?.id === shot.id
+  need(index >= 0 && edit.policy === studioEditPolicy(job.manifest) && source?.shotId === shot.id && stored?.id === shot.id
     && !source.audioPath && !source.textCorrection && stored.output?.contentType === 'video/mp4' && !stored.output.audio
     && edit.sourceOutputHash === jsonHash(stored.output) && [0, 1, 2].includes(edit.sampleIndex)
     && edit.sampleAtMs === visualSampleTimes(shot)[edit.sampleIndex]
@@ -92,8 +97,9 @@ export async function applyStudioReviewEdit({ job, clips, work, ffmpeg, ffprobe 
     && edit.sourceFrameHashes.every(hash => /^[a-f0-9]{64}$/.test(hash)) && edit.sourceFrameHash === edit.sourceFrameHashes[edit.sampleIndex]);
   const reviewedFrame = await extractVisualFrame({ path: source.path, atMs: edit.sampleAtMs, ffmpeg });
   need(createHash('sha256').update(Buffer.from(reviewedFrame.split(',')[1], 'base64')).digest('hex') === edit.sourceFrameHash);
-  const outputPath = join(work, 'studio-continuity-still.mp4');
-  const rendered = await renderStudioStill({ sourcePath: source.path, outputPath, sampleAtMs: edit.sampleAtMs, work, ffmpeg, ffprobe });
+  const motion = edit.policy === MOTION_EDIT;
+  const outputPath = join(work, motion ? 'studio-continuity-motion.mp4' : 'studio-continuity-still.mp4');
+  const rendered = await renderStudioEdit({ sourcePath: source.path, outputPath, sampleAtMs: edit.sampleAtMs, work, ffmpeg, ffprobe, motion });
   need(!stored.output.sha256 || rendered.sourceSha256 === stored.output.sha256);
   const studioEditArtifact = { sha256: rendered.sha256, sourceSha256: rendered.sourceSha256, shotId: shot.id, policy: edit.policy };
   return { clips: clips.map((row, i) => i === index ? { ...row, path: outputPath } : row), studioEditArtifact };

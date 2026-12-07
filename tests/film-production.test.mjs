@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { buildFilmManifest, createFilmProductionService, fictionalOperatorProject, productionJobPath, validateProviderOutput } from "../api/_lib/film-production.mjs";
 import { userPath, digest } from "../api/_lib/auth.mjs";
-import { planKlingShots } from '../api/_lib/kling-film-plan.mjs';
+import { planKlingShots, planSeedanceShots } from '../api/_lib/kling-film-plan.mjs';
 import { testSeedanceQualification } from './fixtures/seedance-qualification.mjs';
 import { FAL_MODELS } from '../api/_lib/fal-client.mjs';
 import { createFalProductionAdapter, FAL_RECIPE_VERSION, SEEDANCE_RECIPE_VERSION } from '../api/_lib/fal-production.mjs';
@@ -36,6 +36,21 @@ function adapter(overrides = {}) {
 }
 const grant = async ({ manifestHash }) => ({ allowed: true, manifestHash, environment: "production", budgetCents: 300, expiresAt: new Date(at + 600_000).toISOString(), fictionalOnly: false });
 const prepare = (service, overrides = {}) => service.prepare({ email, project: fictionalOperatorProject(), idempotencyKey, preparationConsent: true, ...overrides });
+
+test('an existing Seedance preparation retries and reprices with its original shot plan',async()=>{
+  const data=store(), service=createFilmProductionService({...data,now:()=>at,adapter:adapter({id:'fal',model:'seedance',modelVersion:SEEDANCE_RECIPE_VERSION})});
+  const project={...fictionalOperatorProject(),duration:60};
+  const first=await prepare(service,{project});
+  const path=productionJobPath(email,first.id),saved=data.records.get(path),manifest=planSeedanceShots(buildFilmManifest(project).manifest,{pacingVersion:0});
+  const manifestHash=digest(JSON.stringify(manifest));
+  assert.notEqual(manifestHash,first.manifestHash);
+  saved.value={...saved.value,manifestHash,manifest,shots:manifest.shots.map(shot=>({id:shot.id,status:'prepared'}))};
+  assert.equal((await prepare(service,{project})).manifestHash,manifestHash);
+  const repriced=await service.quoteForPayment(project,{email},{preparedId:first.id,manifestHash,idempotencyKey});
+  assert.equal(repriced.manifestHash,manifestHash);
+  assert.equal((await service.getPrepared({email,id:first.id})).manifest.productionPlan.pacingVersion,undefined);
+  await assert.rejects(prepare(service,{project:{...project,title:'An actual edit'}}),{code:'IDEMPOTENCY_CONFLICT'});
+});
 
 test('cast preflight rejection remains terminal and preserves only fixed diagnostics without another submission', async () => {
   for (const failureCode of ['CAST_START_FRAME_MISMATCH', 'CAST_START_FRAME_GENERATION_FAILED', 'private-provider-response']) {
@@ -593,6 +608,8 @@ test('new paid plans pin Seedance at preparation, quote the same plan and send o
     },
   };
   const rates = { videoMicroUsdPerSecond: 1200000, referenceMicroUsd: 0, expiresAt: new Date(at + 360000).toISOString() };
+  await data.writeRecordImpl('production/worker-health.json',{ready:true,model:'seedance',recipe:SEEDANCE_RECIPE_VERSION,
+    deliveryChecksVersion:1,visualChecksVersion:1,pacedSpeechVersion:1,checkedAt:new Date(at).toISOString()});
   const provider = createFalProductionAdapter({ qualification: testSeedanceQualification(), key: 'offline-only',
     now: () => at, read: data.readRecordImpl, client, pricing: async () => rates });
   const service = createFilmProductionService({ ...data, adapter: provider, now: () => at,

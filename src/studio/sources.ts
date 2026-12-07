@@ -1,9 +1,9 @@
 import type { Source } from "./model";
 import { api } from "./model";
-import { saveSourceFile } from "../lib/storage";
+import { getSourceBlob, saveSourceFile } from "../lib/storage";
 import { uploadMedia } from "./media-library";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
-import { mediaFeedback, readPdfText, textFeedback } from "./source-policy.mjs";
+import { mediaFeedback, pagesForVisualReading, readPdfText, textFeedback } from "./source-policy.mjs";
 
 export async function importSource(
   file: File,
@@ -133,4 +133,79 @@ export async function imageData(blob: Blob): Promise<string> {
   canvas.getContext("2d")!.drawImage(image, 0, 0, canvas.width, canvas.height);
   image.close();
   return canvas.toDataURL("image/jpeg", 0.88);
+}
+
+type StoryImage = {sourceId:string; dataUrl:string; page?:number};
+// Stay within the existing 3.5 MB request envelope even with a full text archive.
+const maxVisuals = 12, maxEncodedLength = 175_000;
+function encodedPage(canvas: HTMLCanvasElement) {
+  let candidate=canvas;
+  while (true) {
+    for (const quality of [0.85,0.7,0.55,0.4]) {
+      const url = candidate.toDataURL("image/jpeg",quality);
+      if (url.startsWith("data:image/jpeg;base64,") && url.length <= maxEncodedLength) return url;
+    }
+    if (Math.max(candidate.width,candidate.height)<=600) return null;
+    const smaller=document.createElement("canvas");
+    smaller.width=Math.max(1,Math.floor(candidate.width*0.75));
+    smaller.height=Math.max(1,Math.floor(candidate.height*0.75));
+    const context=smaller.getContext("2d");
+    if (!context) return null;
+    context.drawImage(candidate,0,0,smaller.width,smaller.height);
+    candidate=smaller;
+  }
+}
+async function originalSource(id:string, projectId:string, email:string) {
+  const local = await getSourceBlob(id,projectId).catch(()=>null);
+  if (local) return local;
+  if (!/^[0-9a-f-]{36}$/i.test(id)) return null;
+  const response = await fetch(`/api/media?action=file&owner=${encodeURIComponent(email)}&id=${encodeURIComponent(id)}`, {credentials:"same-origin"});
+  return response.ok ? response.blob() : null;
+}
+export async function storyImages(sources:Source[],projectId:string,email:string):Promise<StoryImage[]> {
+  const candidates = sources.filter(s=>s.type.startsWith("image/") || s.type === "application/pdf"
+    && (!s.text?.trim() || /No extractable text|Could not read/i.test(s.extraction ?? "")));
+  const results:StoryImage[] = [];
+  for (const [index,source] of candidates.entries()) {
+    if (results.length === maxVisuals) break;
+    // Give later sources a slot before using the remaining slots for one PDF.
+    const budget = Math.max(1, maxVisuals-results.length-(candidates.length-index-1));
+    try {
+      const blob = await originalSource(source.id,projectId,email);
+      if (!blob) continue;
+      const canvas = document.createElement("canvas");
+      if (source.type.startsWith("image/")) {
+        const image = await createImageBitmap(blob);
+        try {
+          const scale = Math.min(1,1600/Math.max(image.width,image.height));
+          canvas.width=Math.max(1,Math.round(image.width*scale)); canvas.height=Math.max(1,Math.round(image.height*scale));
+          const ctx=canvas.getContext("2d"); if (!ctx) continue;
+          ctx.fillStyle="white"; ctx.fillRect(0,0,canvas.width,canvas.height); ctx.drawImage(image,0,0,canvas.width,canvas.height);
+          const dataUrl = encodedPage(canvas);
+          if (dataUrl) results.push({sourceId:source.id,dataUrl});
+        } finally {image.close();}
+        continue;
+      }
+      const pdf = await import("pdfjs-dist");
+      pdf.GlobalWorkerOptions.workerSrc=pdfWorkerUrl;
+      const task = pdf.getDocument({data:await blob.arrayBuffer()});
+      try {
+        const doc = await task.promise;
+        for (const number of pagesForVisualReading(doc.numPages, source.text ?? "", budget)) {
+          let page;
+          try {
+            page = await doc.getPage(number);
+            const natural = page.getViewport({scale:1});
+            const viewport = page.getViewport({scale:1600/Math.max(natural.width,natural.height)});
+            canvas.width=Math.ceil(viewport.width); canvas.height=Math.ceil(viewport.height);
+            await page.render({canvas,viewport}).promise;
+            const dataUrl = encodedPage(canvas);
+            if (dataUrl) results.push({sourceId:source.id,page:number,dataUrl});
+          } catch { /* A damaged page does not discard later evidence. */ }
+          finally {page?.cleanup();}
+        }
+      } finally {await task.destroy();}
+    } catch { /* The server reports only pixels and text actually supplied. */ }
+  }
+  return results;
 }

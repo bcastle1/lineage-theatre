@@ -21,6 +21,9 @@
 !scripts/apply-film-text-correction.mjs
 !scripts/apply-studio-review-edit.mjs
 !scripts/transcribe-film.py
+!scripts/paced-film-speech.mjs
+!scripts/media-file-hash.mjs
+!scripts/transcribe-paced-film.py
 !scripts/automatic-film-soundtrack.mjs
 !scripts/authored-soundtrack-casting.mjs
 !scripts/adjacent-authored-speech.mjs
@@ -35,6 +38,7 @@
 !scripts/compare-repair-name-pronunciations.py
 !shared/
 !shared/*.json
+!shared/film-speech-words.mjs
 !deploy/
 !deploy/worker/
 !deploy/worker/Dockerfile

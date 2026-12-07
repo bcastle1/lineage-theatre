@@ -1,4 +1,5 @@
 import { digest, readRecord, writeRecord } from './auth.mjs';
+import { studioEditPolicy } from './studio-edit-policy.mjs';
 
 const hash = /^[a-f0-9]{64}$/;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -9,7 +10,7 @@ function binding({ email, id, job, studioEditArtifact }) {
   const grant = job?.studioReviewEdit, edit = studioEditArtifact;
   const stored = job?.shots?.find(shot => shot?.id === grant?.shotId);
   need(typeof email === 'string' && email.trim().toLowerCase() === email && uuid.test(id || '') && job?.id === id && job.ownerHash === digest(email)
-    && grant?.policy === 'studio-continuity-still-v1' && grant.preparedId === id && grant.ownerHash === job.ownerHash
+    && grant?.policy === studioEditPolicy(job.manifest) && grant.preparedId === id && grant.ownerHash === job.ownerHash
     && grant.manifestHash === job.manifestHash && edit && Object.keys(edit).sort().join(',') === 'policy,sha256,shotId,sourceSha256'
     && edit.policy === grant.policy && edit.shotId === grant.shotId && hash.test(edit.sha256) && hash.test(edit.sourceSha256)
     && edit.sha256 !== edit.sourceSha256 && stored?.status === 'completed' && stored.output && hash.test(job.manifestHash)

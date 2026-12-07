@@ -440,41 +440,29 @@ export function editorialThemes(film: Film, page = 0): Theme[] {
     }));
 }
 export function editorialPlan(film: Film): Scene[] {
-  const evidence = [film.script, ...film.sources.map((s) => s.text || s.note || "")]
-    .join("\n\n")
-    .trim();
-  const sentences = evidence
-    .match(/[^.!?]+[.!?]+|[^.!?]+$/g)
-    ?.map((x) => x.trim())
-    .filter(Boolean) || [evidence];
-  const count = Math.min(6, Math.max(3, Math.ceil(film.duration / 20)));
-  const group = Math.max(1, Math.ceil(sentences.length / count));
-  const names = [
-    "The world before",
-    "A life takes shape",
-    "The turning point",
-    "What endured",
-    "Across generations",
-    "The legacy today",
-  ];
-  return Array.from({ length: count }, (_, i) => ({
-    id: crypto.randomUUID(),
-    title: names[Math.round((i * 5) / (count - 1))],
-    narration: sentences.slice(i * group, (i + 1) * group).join(" "),
-    characterIds: [],
-    dialogue: "",
-    dramatization:
-      film.factuality === "documentary"
-        ? ""
-        : "Reconstruction to review; no additional facts have been established.",
-    visual:
-      film.style === "Documentary"
-        ? "A slow, restrained move across the original family photograph. Preserve the photograph and its context."
-        : `A respectful, photorealistic reenactment inspired by the supplied family material. Natural light, subtle camera movement. Period: ${film.era || "use only confirmed period details"}.`,
-    sourceIds: film.sources[i % Math.max(1, film.sources.length)]
-      ? [film.sources[i % film.sources.length].id]
-      : [],
-  }));
+  const material = [{ id: "@family-narrative", text: film.script },
+    ...film.sources.flatMap(source => [source.text, source.note].map(text => ({ id: source.id, text })))];
+  const words = (value: string) => value.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  const names = new Set(words(film.ancestor));
+  const byText = new Map<string,{line:string; sourceIds:Set<string>}>();
+  for (const {id,text} of material) {
+    const sentences = (text ?? "").replace(/^\[Page \d+\]\s*$/gmi, "").match(/[^.!?\n]+[.!?]*/gu) ?? [];
+    for (const sentence of sentences) {
+      const line = sentence.trim();
+      const tokens = words(line), key = tokens.join(" ");
+      if (!tokens.some(token=>!names.has(token))) continue;
+      const saved = byText.get(key);
+      if (saved) saved.sourceIds.add(id);
+      else byText.set(key,{line,sourceIds:new Set([id])});
+    }
+  }
+  const passages = [...byText.values()];
+  const count = Math.min(passages.length, 6, Math.max(3, Math.ceil(film.duration/20)));
+  return Array.from({length:count}, (_,i)=>{
+    const lines = passages.slice(Math.floor(i*passages.length/count), Math.floor((i+1)*passages.length/count));
+    return { id:crypto.randomUUID(), title:`Scene ${i+1}`, narration:lines.map(p=>p.line).join(" "),
+      characterIds:[], dialogue:"", dramatization:"", visual:"", sourceIds:[...new Set(lines.flatMap(p=>[...p.sourceIds]))] };
+  });
 }
 export function productionBrief(f: Film) {
   const sourceName = (id: string) =>

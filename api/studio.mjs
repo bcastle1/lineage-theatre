@@ -1,5 +1,5 @@
 import { json, readBody, sameOrigin, getSession, digest, readRecord, limitAction } from "./_lib/auth.mjs";
-import { generateStory, STORY_MODEL } from "./_lib/story.mjs";
+import { generateStory, revisionLimitMessage, screenplayTimingMessage, STORY_MODEL } from "./_lib/story.mjs";
 import { productionReadiness } from "./_lib/production.mjs";
 import { readPricingSettings } from "./_lib/admin.mjs";
 import { filmProduction, FilmProductionError } from "./_lib/film-production.mjs";
@@ -44,6 +44,9 @@ const storyUnavailable="Story development is temporarily unavailable. Your sourc
 // Only known source and screenplay validation feedback may cross the customer boundary.
 const customerValidationMessages=new Set([
   "Add your family materials before developing the film.",
+  "Add readable source text about a family event or reattach the original photos or PDF pages in My sources. A name alone cannot support a screenplay.",
+  "The screenplay could not be matched to its sources and dialogue. Your previous draft is saved.",
+  "The story ideas could not be matched to your source material. Your previous draft is saved.",
   "This draft supports 200 sources. Split this archive into related films; no sources were sent or silently omitted.",
   "Add valid source details before developing the film.",
   "Each family source needs a unique reference. Reimport duplicated or invalid sources.",
@@ -80,6 +83,7 @@ function customerStory(result,action) {
   return {
     ...Object.fromEntries(fields.map(key=>[key,result[key]])),
     sourceCoverage:Object.fromEntries(coverageFields.map(key=>[key,result.sourceCoverage?.[key]])),
+    ...(action==="plan" && result.speechRevised===true ? {speechRevised:true} : {}),
     generatedBy:"Lineage Theatre",
     generatedAt:result.generatedAt,
   };
@@ -256,7 +260,7 @@ export function createStudioHandler(overrides={}) {
       storyRequest=true;
       if(body.storyConsent!==true) return json(res,400,{message:"Confirm that Lineage Theatre may use your family materials for AI-assisted story development."});
       if(!(await limitAction(`story:${email}`,20,3600_000))) return json(res,429,{message:"Your hourly story-development limit is reached. Your current draft is saved."});
-      return json(res,200,customerStory(await generateStory(body),body.action));
+      return json(res,200,customerStory(await generateStory(body,{claimTimingRevision:()=>limitAction(`story:${email}`,20,3600_000)}),body.action));
     }
     if(body.action==="generate") {
       // Never accept payment or invent a provider job before integration.
@@ -264,6 +268,8 @@ export function createStudioHandler(overrides={}) {
     }
     return json(res,400,{message:"Unknown studio action."});
   } catch(e) {
+    if (storyRequest && e?.message===screenplayTimingMessage) return json(res,422,{code:"FILM_SPEECH_TOO_LONG",message:screenplayTimingMessage});
+    if (storyRequest && e?.message===revisionLimitMessage) return json(res,429,{message:revisionLimitMessage});
     if(productionStartRequest)console.warn("PRODUCTION_START_UNAVAILABLE",productionAuthorizationDiagnostic(e));
     // A rejected proof says nothing about an earlier request for this order.
     if(e instanceof CaptchaError) return json(res,e.status,{code:e.code,message:e.message,charged:null});

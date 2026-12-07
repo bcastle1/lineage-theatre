@@ -5,6 +5,7 @@ import { readFile, writeFile, stat, mkdir } from "node:fs/promises";
 import { dirname, extname, resolve, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { verifiedMediaProfile } from "../api/_lib/media-profile.mjs";
+import { mediaFileHash } from './media-file-hash.mjs';
 import { parsedAssemblyOverlays, FILM_DISCLOSURE } from '../api/_lib/film-overlays.mjs';
 
 async function run(binary, args, onStderrLine, cwd) {
@@ -123,12 +124,12 @@ export async function verifyFilmMedia({ manifest, manifestHash, path, ffmpeg = "
   const audio = await audioInfo(ffmpeg, local);
   if (audio.durationSeconds < manifest.targetDurationSeconds - 0.1 || Math.abs(audio.durationSeconds - info.durationSeconds) > 1)
     throw new Error("The returned film audio does not cover its reviewed timeline.");
-  const bytes = await readFile(local);
-  if (bytes.length !== size) throw new Error("The returned film changed during verification.");
+  const sha256 = await mediaFileHash(local);
+  if ((await stat(local)).size !== size) throw new Error("The returned film changed during verification.");
   return { manifestHash, playable: true, technicalSample: false, hasAudio: true,
     verification: "full-video-and-audio-decode", contentReviewed: false,
     width: info.width, height: info.height, frameRate: info.frameRate, durationSeconds: info.durationSeconds,
-    contentType: "video/mp4", sizeBytes: size, sha256: createHash("sha256").update(bytes).digest("hex") };
+    contentType: "video/mp4", sizeBytes: size, sha256 };
 }
 const timecode = ms => {
   const h = Math.floor(ms / 3600000), m = Math.floor(ms % 3600000 / 60000), s = Math.floor(ms % 60000 / 1000), fraction = Math.round(ms % 1000);
@@ -232,8 +233,8 @@ export async function assembleFilm({ manifest, manifestHash, clips, outputPath, 
   if (info.width !== profile.width || info.height !== profile.height || Math.abs(info.frameRate - profile.frameRate) > 0.000001 || !info.hasAudio) throw new Error("The assembled video does not match its reviewed output profile.");
   const audio = await audioInfo(ffmpeg, output);
   if (audio.durationSeconds < manifest.targetDurationSeconds - 0.1) throw new Error("The assembled audio is shorter than the reviewed film.");
-  const bytes = await readFile(output);
-  const report = { manifestHash, playable: true, technicalSample, verification: "FFmpeg fully decoded every source and the assembled output", ...info, contentType: "video/mp4", sizeBytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex"), outputPath: output };
+  const sizeBytes = (await stat(output)).size, sha256 = await mediaFileHash(output);
+  const report = { manifestHash, playable: true, technicalSample, verification: "FFmpeg fully decoded every source and the assembled output", ...info, contentType: "video/mp4", sizeBytes, sha256, outputPath: output };
   await writeFile(`${output}.vtt`, filmCaptions(manifest), { flag: "wx" });
   if (seedance) report.audioReview = { passed: true, source: 'seedance-native', verification: 'audio-decode-and-duration', transcriptVerified: false };
   await writeFile(`${output}.verification.json`, JSON.stringify(report, null, 2), { flag: "wx" });

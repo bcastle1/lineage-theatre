@@ -94,7 +94,7 @@ test("story responses retain screenplay and evidence content but expose only Lin
 test("provider availability, output validation, and unknown failures never echo internal error details",async()=>{
   for(const status of [401,403,404,429,500]) {
     const h=harness({generateStory:body=>generateStory(body,{key:"synthetic-test-key",fetchImpl:async()=>new Response("",{status})})});
-    const result=await h.run("themes",post({storyConsent:true,project:{ancestor:"Fictional Ada",sources:[]}}));
+    const result=await h.run("themes",post({storyConsent:true,project:{ancestor:"Fictional Ada",script:"Ada and Alice shared a garden.",sources:[]}}));
     assert.equal(result.status,503);assert.match(result.body.message,/Story development is temporarily unavailable/);
     assertCustomerSafe(result);
   }

@@ -52,6 +52,13 @@ test('native 1080p studio edit uses the approved scene, preserves every AAC pack
       prior = edited.studioEditArtifact.sha256;
     }
     const valid = job.studioReviewEdit;
+    const paced = { ...job, manifest: { ...job.manifest, productionPlan: { provider: 'seedance', pacingVersion: 1 } } };
+    await assert.rejects(applyStudioReviewEdit({ job: paced, clips, work: root, ffmpeg }), { code: 'STUDIO_EDIT_MEDIA_INVALID' });
+    paced.studioReviewEdit = { ...valid, policy: 'studio-continuity-motion-v1' };
+    const motion = await applyStudioReviewEdit({ job: paced, clips, work: root, ffmpeg });
+    const start = await sampleColor(motion.clips[0].path,0.1), end = await sampleColor(motion.clips[0].path,1.8);
+    assert.ok(start[0] > start[2]+100 && end[2] > end[0]+100);
+    assert.equal(motion.studioEditArtifact.policy,'studio-continuity-motion-v1');
     for (const changes of [{ sampleAtMs: 100 }, { sourceOutputHash: digest('wrong') }, { sourceFrameHash: frameHashes[0] },
       { sourceFrameHash: frameHashes[0], sourceFrameHashes: [frameHashes[0],frameHashes[0],frameHashes[0]] }]) {
       await assert.rejects(applyStudioReviewEdit({ job: { ...job, studioReviewEdit: { ...valid, ...changes } }, clips, work: root, ffmpeg }),
