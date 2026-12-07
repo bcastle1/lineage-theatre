@@ -5,7 +5,6 @@ import { cutawayIdFor, cutawayOperationIdentity } from './fal-policy-cutaway.mjs
 import { FAL_MODELS, falRequestPath } from './fal-client.mjs';
 
 import { GARMENT_GRADE, matchesStudioEditPolicy } from './studio-edit-policy.mjs';
-import { verifyRegisteredGarmentGrade } from './studio-garment-grade.mjs';
 const hash = /^[a-f0-9]{64}$/;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const unknown = () => ({ state: 'unknown', phase: 'studio-review' });
@@ -128,7 +127,10 @@ export async function studioReviewTiming({ job, queue, email, studioFunded, stag
     if (queue.state !== 'pending' || edit.version !== 1 || !matchesStudioEditPolicy(edit, job.manifest) || edit.ownerHash !== job.ownerHash
       || edit.preparedId !== job.id || edit.manifestHash !== job.manifestHash || sha(job.manifest) !== job.manifestHash
       || !hash.test(edit.priorBindingHash || '') || !hash.test(edit.priorReceiptHash || '')) return unknown();
-    if (edit.policy === GARMENT_GRADE) await verifyRegisteredGarmentGrade({ job, email, id: job.id }, { read });
+    if (edit.policy === GARMENT_GRADE) {
+      const { verifyRegisteredGarmentGrade } = await import('./studio-garment-grade.mjs');
+      await verifyRegisteredGarmentGrade({ job, email, id: job.id }, { read });
+    }
     const started = time(job.studioReviewEditStartedAt ?? job.lastCheckedAt);
     if (!Number.isFinite(started) || started > now) return unknown();
     if (!uuid.test(queue.lease?.token || '') || !Number.isFinite(queue.lease.expiresAt) || queue.lease.expiresAt <= now) return scheduled(queue, now);
