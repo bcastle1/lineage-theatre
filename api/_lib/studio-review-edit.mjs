@@ -9,7 +9,8 @@ import { validateProviderOutput } from './film-production.mjs';
 import { verifiedVisualDecision, visualReceiptPath, visualSampleTimes, VISUAL_REVIEW_MODEL } from './film-visual-review.mjs';
 import { validatePrerenderCutaway } from './prerender-cutaway.mjs';
 
-export const STUDIO_REVIEW_EDIT_POLICY = 'studio-continuity-still-v1';
+import { STILL_EDIT, MOTION_EDIT, studioEditPolicy } from './studio-edit-policy.mjs';
+export const STUDIO_REVIEW_EDIT_POLICY = STILL_EDIT;
 const HASH = /^[a-f0-9]{64}$/, UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const sha = value => digest(JSON.stringify(value));
 const ineligible = () => Object.assign(new Error('The visual review does not support a local continuity edit.'), { code: 'STUDIO_REVIEW_EDIT_INELIGIBLE' });
@@ -66,13 +67,13 @@ function editSample(job, shot, prior) {
     && !characters.some(c => !shot.characterIds.includes(c.id) && c.name?.trim() && shot.visual.toLowerCase().includes(c.name.trim().toLowerCase())));
   if (prior.continuityEdit !== undefined || prior.continuityEditVersion !== undefined) {
     const index = ['first','middle','last'].indexOf(prior.continuityEdit);
-    need(prior.continuityEditVersion === 1 && index >= 0);
+    need(prior.continuityEditVersion === (studioEditPolicy(job.manifest) === MOTION_EDIT ? 2 : 1) && index >= 0);
     return index;
   }
   // Earlier reviews lack an editorial recommendation. The built-in, cast-free
   // reenactment has no scripted physical action and asks for gentle camera motion.
   const defaultVisual = `A respectful, photorealistic reenactment inspired by the supplied family material. Natural light, subtle camera movement. Period: ${job.manifest.era || 'use only confirmed period details'}.`;
-  need(!characters.length && !shot.characterIds.length && shot.visual === defaultVisual && !shot.providerContext);
+  need(studioEditPolicy(job.manifest) === STILL_EDIT && !characters.length && !shot.characterIds.length && shot.visual === defaultVisual && !shot.providerContext);
   return 0;
 }
 
@@ -96,7 +97,7 @@ async function markerFor({ email, id, job, proof }, read) {
   if (job.prerenderCutaway) {
     await validatePrerenderCutaway({ email, id, job, shotId: job.prerenderCutaway.shotId }, { read });
   } else need(!job.shots.some(s => s.recovery));
-  return { version: 1, policy: STUDIO_REVIEW_EDIT_POLICY, ownerHash: job.ownerHash, preparedId: id, manifestHash: job.manifestHash,
+  return { version: 1, policy: studioEditPolicy(job.manifest), ownerHash: job.ownerHash, preparedId: id, manifestHash: job.manifestHash,
     shotId: shot.id, priorBindingHash: prior.bindingHash, priorReceiptHash: sha(prior), sourceOutputHash: originalBinding.outputHash,
     sourceFrameHashes: [...originalBinding.frameHashes], sampleIndex, sampleAtMs: visualSampleTimes(shot)[sampleIndex],
     sourceFrameHash: originalBinding.frameHashes[sampleIndex], originalGrantHash: sha(grant),
@@ -116,7 +117,7 @@ export async function planStudioReviewEdit({ email, id, job, proof }, { read = r
 
 export async function verifyExactStudioReviewEdit({ email, id, job }, { read = readRecord } = {}) {
   const marker = job?.studioReviewEdit;
-  need(marker?.version === 1 && marker.policy === STUDIO_REVIEW_EDIT_POLICY && HASH.test(marker.priorBindingHash || ''));
+  need(marker?.version === 1 && marker.policy === studioEditPolicy(job.manifest) && HASH.test(marker.priorBindingHash || ''));
   const proof = { version: 1, passed: false, shotId: marker.shotId, manifestHash: job.manifestHash,
     bindingHash: marker.priorBindingHash, receiptPath: visualReceiptPath(job.ownerHash, id, marker.priorBindingHash) };
   const verified = await markerFor({ email, id, job, proof }, read);

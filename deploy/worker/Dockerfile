@@ -27,6 +27,7 @@ COPY src/studio/hosted-invoice-url.mjs ./src/studio/
 COPY shared/ ./shared/
 COPY scripts/production-worker.mjs scripts/assemble-film.mjs scripts/check-worker-runtime.mjs scripts/check-hosted-reversals.mjs scripts/paid-film-delivery-worker.mjs scripts/review-film-speech.mjs scripts/transcribe-film.py ./scripts/
 COPY scripts/test-kling-production.mjs ./scripts/
+COPY scripts/paced-film-speech.mjs scripts/transcribe-paced-film.py ./scripts/
 COPY scripts/test-kling-quality.mjs ./scripts/
 COPY scripts/automatic-film-soundtrack.mjs scripts/rebuild-film-soundtrack.mjs scripts/rebuild-film-soundtrack.py scripts/repair-name-proof.mjs scripts/compare-repair-name-pronunciations.py ./scripts/
 COPY scripts/authored-soundtrack-casting.mjs scripts/approve-film-soundtrack-casting.mjs scripts/inspect-film-soundtrack-fit.mjs ./scripts/

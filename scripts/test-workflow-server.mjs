@@ -38,6 +38,7 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
+import { expectedPacedCut, pacedSeedance, pacedSpeechMethod } from '../api/_lib/paced-speech-receipt.mjs';
 import net from "node:net";
 import dgram from "node:dgram";
 import dns from "node:dns";
@@ -203,7 +204,7 @@ const syntheticFalAdapter = createFalProductionAdapter({ model: "seedance", qual
 const writeWorkerHeartbeat = async (checkedAt = new Date()) => {
   const previous = await read("production/worker-health.json");
   await write("production/worker-health.json", { version: 1, ready: syntheticWorkerReady, model: "seedance", recipe: SEEDANCE_RECIPE_VERSION,
-    referencePhotoVersion: 1, deliveryChecksVersion: 1, visualChecksVersion: 1, workerProtocol: 2, preRenderAuthorizationVersion: 1,
+    referencePhotoVersion: 1, deliveryChecksVersion: 1, visualChecksVersion: 1, pacedSpeechVersion: 1, workerProtocol: 2, preRenderAuthorizationVersion: 1,
     checkedAt: checkedAt.toISOString(), syntheticFixture: { memoryOnly: true, workerRunning: false } }, previous?.etag);
 };
 if (syntheticProvider) {
@@ -562,6 +563,16 @@ async function advanceSyntheticCheckout(actor, preparedId, stage) {
     next.authorization = { manifestHash: job.manifestHash, environment: 'production', budgetCents: grant.maximumCostCents,
       quoteReference: grant.quoteReference, authorizedAt: timestamp };
     next.media = { pathname, sha256, contentType: 'video/mp4', sizeBytes: websiteBytes.length, durationSeconds: 78.506 };
+    // Model a worker receipt only in this in-memory checkout simulation.
+    if (pacedSeedance(job.manifest)) next.audioReview = {
+      version:1, passed:true, source:'seedance-native', verification:pacedSpeechMethod, transcriptVerified:true,
+      recognizer:'faster-whisper-small.en', manifestHash:job.manifestHash, artifactSha256:sha256,
+      originalArtifactSha256:sha256, providerGenerationCalls:0, repair:null,
+      cuts:job.manifest.shots.map(shot => {
+        const cut=expectedPacedCut(job.manifest,shot);
+        return {...cut,recognizedSha256:cut.wordsSha256};
+      }),
+    };
     next.completedAt = timestamp;
     checkoutMedia.set(pathname, { bytes: websiteBytes, pathname, sha256 });
   }

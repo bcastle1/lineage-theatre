@@ -6,7 +6,7 @@ The [media library](docs/MEDIA-LIBRARY.md) stores new original uploads privately
 
 ## Current capabilities
 
-Customers approve a fixed price and start production before paying. The studio uses ByteDance Seedance 2.5 US through fal for video and native audio. Once the finished film passes delivery checks, the editor and account library offer checkout at the approved price. As soon as QuickBooks confirms payment, the customer can watch or download that film from their library. Existing orders retain their accepted price and terms. [Render before checkout](docs/RENDER-BEFORE-CHECKOUT.md)
+Customers approve a fixed price and start production before paying. The studio uses ByteDance Seedance 2.5 US through fal for video and native audio. For new films, the worker checks the finished soundtrack against the approved words for each cut. If it finds missing or repeated lines, it can perform the script with local stock voices and check the result again. After delivery checks pass, checkout opens at the approved price. As soon as QuickBooks confirms payment, the customer can watch or download the film from their library. [Render before checkout](docs/RENDER-BEFORE-CHECKOUT.md)
 
 MagicLight, LTX and local-video creation are retired for customers. Past films retain their original production records. **Story ideas and screenplays use GPT-6.2 Astra.** The [November 18 status record](#current-status-november-18-2026) documents live tests of the earlier pipeline.
 

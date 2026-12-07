@@ -16,13 +16,13 @@ QuickBooks confirmation is asynchronous. The interface may show “Confirming pa
 
 ## Automatic shot replacement
 
-For a confirmed Seedance content-policy rejection, the worker can start a replacement while other accepted clips are still rendering. It uses an independent landscape and ambient sound. Lineage covers one replacement per film up to $22.80. The saved price and running time stay the same. No additional customer action is needed. The private library shows production progress as a percentage.
+For a confirmed Seedance content-policy rejection, the worker can start a replacement while other accepted clips are rendering. For a new film it selects an independently written moving insert from the scene context, such as a wagon wheel for travel. The original narration and dialogue remain in the sound plan. Lineage covers one replacement per film up to $22.80. The private library continues to show percentage progress.
 
 The studio records an account-specific fingerprint of the rejected provider input. A later matching submission skips that input. The replacement uses a separate request and includes no material from the rejected shot. An ambiguous submission is reconciled against its existing receipt. A second rejection, inadequate funding or failed delivery checks holds the film for studio review.
 
 ## Automatic studio review
 
-The worker starts visual review once the clips are ready. If a wardrobe change breaks continuity and a single composition can still satisfy the screenplay, the reviewer can select a frame during that same check. The worker gives the frame gentle camera movement, preserves the source audio and running time, and reviews the edited footage against the original direction. It keeps the clips already downloaded for this pass. An eligible older hold can resume from its saved review receipt.
+The worker starts visual review once the clips are ready. For a wardrobe-only error in a new film, the reviewer can identify a continuous portion that preserves the scripted action. On eligible cuts without character dialogue the worker retimes that footage to the original shot length, preserves its audio, and submits the edited footage to the same visual checks. Historical grants use their recorded edit policy.
 
 This local correction consumes no additional video generation. The studio pays for visual review. The customer's price stays fixed. An inconclusive review, an unsuitable edit or a second failed check keeps the verified progress visible for studio attention. Purchase opens after the actual film passes its delivery checks.
 

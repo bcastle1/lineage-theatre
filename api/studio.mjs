@@ -44,6 +44,9 @@ const storyUnavailable="Story development is temporarily unavailable. Your sourc
 // Only known source and screenplay validation feedback may cross the customer boundary.
 const customerValidationMessages=new Set([
   "Add your family materials before developing the film.",
+  "Add readable source text about a family event or reattach the original photos or PDF pages in My sources. A name alone cannot support a screenplay.",
+  "The screenplay could not be matched to its sources and dialogue. Your previous draft is saved.",
+  "The story ideas could not be matched to your source material. Your previous draft is saved.",
   "This draft supports 200 sources. Split this archive into related films; no sources were sent or silently omitted.",
   "Add valid source details before developing the film.",
   "Each family source needs a unique reference. Reimport duplicated or invalid sources.",

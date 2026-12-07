@@ -1,10 +1,11 @@
 import { digest } from './auth.mjs';
 import { storedFinishingFailure } from './film-finishing-diagnostics.mjs';
 import { studioReviewRole, validStudioEditArtifact, verifiedVisualDecision, visualReceiptPath, VISUAL_REVIEW_MODEL } from './film-visual-review.mjs';
-import { CUTAWAY_ID, cutawayOperationIdentity } from './fal-policy-cutaway.mjs';
+import { cutawayIdFor, cutawayOperationIdentity } from './fal-policy-cutaway.mjs';
 import { FAL_MODELS, falRequestPath } from './fal-client.mjs';
 
-const policy = 'studio-continuity-still-v1', hash = /^[a-f0-9]{64}$/;
+import { studioEditPolicy } from './studio-edit-policy.mjs';
+const hash = /^[a-f0-9]{64}$/;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const unknown = () => ({ state: 'unknown', phase: 'studio-review' });
 const sha = value => digest(JSON.stringify(value));
@@ -38,14 +39,14 @@ async function replacementTiming({ job, queue, email, studioFunded, now }, read)
   const marker = job.prerenderCutaway, phase = 'replacement', missing = { state: 'unknown', phase };
   if (!studioFunded || !boundTicket(job, queue, email) || queue.authorizationKind !== 'render-before-payment-v1'
     || queue.state !== 'pending' || job.provider?.model !== 'seedance' || sha(job.manifest) !== job.manifestHash
-    || marker.version !== 1 || marker.alternativeId !== CUTAWAY_ID || marker.state === 'failed') return missing;
+    || marker.version !== 1 || marker.alternativeId !== cutawayIdFor(job.manifest) || marker.state === 'failed') return missing;
   const check = { ...scheduled(queue, now), phase };
   if (marker.state === 'planned' || marker.state === 'uncertain') return check;
   const target = job.manifest.shots.find(s => s.id === marker.shotId), original = job.shots.find(s => s.id === marker.shotId);
   const key = digest(`${job.id}:${job.manifestHash}:${marker.shotId}`), identity = digest(`${job.provider.recipe}:seedance:${key}`);
   if (marker.state !== 'processing' || !target || original?.status !== 'failed' || original.requestKey !== key
     || original.providerJobId !== `fal-${identity}` || marker.originalIdentity !== identity || sha(original) !== sha(marker.originalShot)
-    || marker.operationIdentity !== cutawayOperationIdentity(identity) || !hash.test(marker.inputHash || '')) return missing;
+    || marker.operationIdentity !== cutawayOperationIdentity(identity, marker.alternativeId) || !hash.test(marker.inputHash || '')) return missing;
   const [grant, op] = await Promise.all([read(`production/prerender-cutaways/${job.ownerHash}/${job.id}.json`), read(falRequestPath(marker.operationIdentity))])
     .then(rows => rows.map(row => row?.value));
   if (grant?.version !== 1 || grant.kind !== 'prerender-policy-cutaway-v1' || grant.ownerHash !== job.ownerHash
@@ -77,6 +78,7 @@ async function replacementTiming({ job, queue, email, studioFunded, now }, read)
 // Read those immutable bindings directly; never enumerate customers' footage
 // or write progress from a library request.
 async function correctionReview(job, shotId, grantHash, read) {
+  const policy = studioEditPolicy(job.manifest);
   const claim = (await read(`production/visual-review-bindings/${job.ownerHash}/${job.id}/${policy}/${digest(shotId)}.json`))?.value;
   if (!claim) return null;
   if (claim.version !== 1 || claim.policy !== policy || claim.grantHash !== grantHash || claim.shotId !== shotId
@@ -120,7 +122,7 @@ export async function studioReviewTiming({ job, queue, email, studioFunded, stag
       return failure?.state === 'retrying' && queue.state === 'pending' ? scheduled(queue, now) : unknown();
     }
     if (failure?.state === 'attention' || queue.state === 'attention') return unknown();
-    if (queue.state !== 'pending' || edit.version !== 1 || edit.policy !== policy || edit.ownerHash !== job.ownerHash
+    if (queue.state !== 'pending' || edit.version !== 1 || edit.policy !== studioEditPolicy(job.manifest) || edit.ownerHash !== job.ownerHash
       || edit.preparedId !== job.id || edit.manifestHash !== job.manifestHash || sha(job.manifest) !== job.manifestHash
       || !hash.test(edit.priorBindingHash || '') || !hash.test(edit.priorReceiptHash || '')) return unknown();
     const started = time(job.studioReviewEditStartedAt ?? job.lastCheckedAt);

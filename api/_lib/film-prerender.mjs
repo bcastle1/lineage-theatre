@@ -1,4 +1,5 @@
 import { digest, readRecord, writeRecord, userPath } from './auth.mjs';
+import { isUnwrittenOutline, outlineMessage } from './screenplay-readiness.mjs';
 import { accessStatusForUser, isOwner } from './access.mjs';
 import { readPricingSettings } from './admin.mjs';
 import { createFalFunding } from './fal-funding.mjs';
@@ -103,6 +104,7 @@ export function createFilmPreRenderService({ read = readRecord, write = writeRec
       if (job.mode !== 'customer' || job.status !== 'prepared' || job.shots.some(shot => shot.status !== 'prepared') || job.provider?.model !== 'seedance') throw fail();
       if (await read(`payments/orders/${orderIdFor(email, job.manifestHash)}.json`) || await read(`payments/orders/${digest(`${email}:${job.manifestHash}`)}.json`))
         throw fail('ORDER_ALREADY_EXISTS', 'This saved film already has a payment request. Continue with that order.', 409);
+      if (isUnwrittenOutline(job.manifest)) throw fail('SCREENPLAY_NEEDS_DEVELOPMENT', outlineMessage, 422);
       const quote = await service.quoteForProductionBudget({ email, preparedId: id, manifestHash: job.manifestHash, environment: 'production', budgetCents: 100_000_000 });
       const settings = await pricingSettings();
       if (!cents(quote.maximumCostCents) || !cents(quote.providerCostCents) || quote.maximumCostCents < quote.providerCostCents

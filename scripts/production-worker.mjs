@@ -12,6 +12,8 @@ import { createProductionQueue } from "../api/_lib/production-queue.mjs";
 import { createPaymentsService } from "../api/_lib/payments.mjs";
 import { createHostedCheckoutService } from "../api/_lib/hosted-checkout.mjs";
 import { assembleFilm } from "./assemble-film.mjs";
+import { verifyPacedFilmSoundtrack } from './paced-film-speech.mjs';
+import { pacedSeedance, verifiedPacedSpeechReceipt } from '../api/_lib/paced-speech-receipt.mjs';
 import { falProductionAdapter } from "../api/_lib/fal-production.mjs";
 import { createRemoteProductionAuthorization } from "../api/_lib/remote-production-authorization.mjs";
 import { markFinishingFailure } from '../api/_lib/film-finishing-diagnostics.mjs';
@@ -89,7 +91,8 @@ export async function verifyPublishedFilm({ email, id, manifestHash, artifact, m
   try {
   verifiedMediaProfile(artifact);
   if (!artifact || artifact.technicalSample !== false || artifact.playable !== true || artifact.hasAudio !== true
-    || manifest.productionPlan?.provider === 'seedance' && !checkedSeedanceAudio(artifact)
+    || manifest.productionPlan?.provider === 'seedance' && !(pacedSeedance(manifest)
+      ? verifiedPacedSpeechReceipt(artifact, manifest) : checkedSeedanceAudio(artifact))
     || artifact.manifestHash !== manifestHash || !/^[a-f0-9]{64}$/.test(artifact.sha256 || "")
     || artifact.pathname !== `production/media/${digest(email)}/${id}/${artifact.sha256}.mp4`
     || artifact.contentType !== "video/mp4" || !Number.isFinite(artifact.durationSeconds)
@@ -197,6 +200,16 @@ export function createWorkerAssembly({ adapter = unavailableMagicLightAdapter, f
           || seedance && !checkedSeedanceAudio(report)
           || report.hasAudio !== true || report.playable !== true || report.technicalSample !== false)
           throw finishingError('Assembly verification failed.', 'ASSEMBLY_REPORT_INVALID');
+        if (pacedSeedance(job.manifest)) {
+          stage = 'speech-review';
+          bytes = null;
+          report = await verifyPacedFilmSoundtrack({ manifest: job.manifest, manifestHash: job.manifestHash,
+            report, outputPath, work, ffmpeg, stillOwned });
+          bytes = await readFile(outputPath);
+          if (bytes.length > MAX_BYTES || bytes.length !== report.sizeBytes || sha256(bytes) !== report.sha256
+            || !verifiedPacedSpeechReceipt(report, job.manifest))
+            throw finishingError('The verified soundtrack changed.', 'STORED_CHECKSUM_MISMATCH');
+        }
       };
       // This recovery reviews the actual composed ending, including its labels
       // and disclosure. Earlier policies retain their review-before-assembly gate.
@@ -296,7 +309,7 @@ async function main() {
   const readiness = worker.readiness();
   if (args[0] === "--check") {
     process.stdout.write(`${JSON.stringify({ available: readiness.available, provider: readiness.adapter, model: falProductionAdapter.model,
-      recipe: falProductionAdapter.modelVersion, workerProtocol: 2, preRenderAuthorizationVersion: 1, studioReviewEditVersion: 1,
+      recipe: falProductionAdapter.modelVersion, workerProtocol: 2, preRenderAuthorizationVersion: 1, studioReviewEditVersion: 1, pacedSpeechVersion: 1,
       storageConfigured: Boolean(process.env.BLOB_READ_WRITE_TOKEN), gaps: readiness.gaps })}\n`);
     return;
   }
@@ -307,7 +320,7 @@ async function main() {
     const old=await readRecord(healthPath);
     await writeRecord(healthPath, {
       version: 1, ready: true, workerProtocol: 2, preRenderAuthorizationVersion: 1, partialCorrectionVersion: 1, partialCorrectionRetryVersion: 1, narrationSuccessorVersion: 1, sceneContextSuccessorVersion: 1, model: falProductionAdapter.model, recipe: falProductionAdapter.modelVersion,
-      referencePhotoVersion: 1, deliveryChecksVersion: 1, visualChecksVersion: 1, studioReviewEditVersion: 1, checkedAt: new Date().toISOString(),
+      referencePhotoVersion: 1, deliveryChecksVersion: 1, visualChecksVersion: 1, studioReviewEditVersion: 1, pacedSpeechVersion: 1, checkedAt: new Date().toISOString(),
     }, old?.etag);
   };
   await heartbeat();

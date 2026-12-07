@@ -8,6 +8,7 @@ import { createFilmProductionService, fictionalOperatorProject } from '../api/_l
 import { SEEDANCE_RECIPE_VERSION } from '../api/_lib/fal-production.mjs';
 import { createProductionWorkerHandler } from '../api/production-worker.mjs';
 import { createFalFunding, FAL_FUNDING_PATH } from '../api/_lib/fal-funding.mjs';
+import { nativeSpeechReceipt } from './fixtures/paced-speech.mjs';
 
 const email = 'customer@example.invalid', id = '12345678-1234-5678-9876-123456789012', otherId = '22345678-1234-5678-9876-123456789012';
 const actor = { email, role: 'customer', status: 'active', approvedAt: '2026-11-01T00:00:00Z', approvedBy: 'owner@example.invalid' };
@@ -104,6 +105,20 @@ function reservedBudgetFixture() {
   return { ...h, service, start, lease, funding, billingAccount, balanceReads: () => balanceReads,
     debit: cents => { balanceCents -= cents; assert.ok(balanceCents >= 0); } };
 }
+
+test('an unstarted legacy outline repeating only an ancestor name cannot spend studio credit', async () => {
+  const h = fixture(), job = h.job;
+  job.manifest.ancestor = 'Ada Sample';
+  job.manifest.screenplay = { scenes: [
+    { visual: 'A family portrait.', narration: 'Ada Sample. Ada Sample. Ada Sample.', dialogue: '' },
+    { visual: 'A family portrait.', narration: '', dialogue: '' },
+  ] };
+  job.manifestHash = digest(JSON.stringify(job.manifest));
+  h.seed(h.jobPath(id), job);
+  await assert.rejects(h.start(), { code: 'SCREENPLAY_NEEDS_DEVELOPMENT' });
+  assert.equal(h.fundingCalls.length, 0);
+  assert.equal(h.quotes.length, 0);
+});
 
 test('pre-render creates only a studio grant, budget hold and exact queue ticket; restart is idempotent', async () => {
   const h = fixture(), first = await h.start(); await h.start();
@@ -306,7 +321,10 @@ async function interruptedFilm({ historical = false, rejection = true, replaceme
       assert.equal(calls.collects.length, 0, 'Start replacement before waiting for accepted siblings');
       calls.authorizations.push(input); return true;
     } });
-  const project = fictionalOperatorProject(); project.duration = 60; project.scenes.push({ ...project.scenes[0], title: 'Fictional fourth scene' });
+  const project = fictionalOperatorProject(); project.duration = 32; project.scenes.push({ ...project.scenes[0], title: 'Fictional fourth scene' });
+  // Four equal eight-second cuts exercise the interrupted-sibling queue below.
+  const lines = ['They loosen the soil.', 'Rain fills the furrows.', 'The first shoots appear.', 'They gather the harvest.'];
+  project.scenes.forEach((scene, index) => { scene.narration = lines[index]; scene.dialogue = ''; });
   h.seed('production/worker-health.json', { version: 1, ready: true, model: 'seedance', recipe: SEEDANCE_RECIPE_VERSION,
     preRenderAuthorizationVersion: 1, deliveryChecksVersion: 1, checkedAt: new Date(time).toISOString() });
   const plan = await film.prepare({ email, project, idempotencyKey: 'four-scene-offline-recovery', preparationConsent: true });
@@ -315,7 +333,7 @@ async function interruptedFilm({ historical = false, rejection = true, replaceme
   const run = async () => { time += 400_000; return queue.runTicket(ticketPath, { assemble: async ({ job }) => {
     calls.assemblies++; const sha256 = digest('fictional final MP4');
     return { playable: true, manifestHash: job.manifestHash, pathname: `production/media/${digest(email)}/${plan.id}/${sha256}.mp4`,
-      sha256, contentType: 'video/mp4', sizeBytes: 100, durationSeconds: 60, width: 1920, height: 1080, frameRate: 24 };
+      sha256, contentType: 'video/mp4', sizeBytes: 100, durationSeconds: project.duration, width: 1920, height: 1080, frameRate: 24 };
   } }); };
   const saved = async () => (await h.read(jobPath)).value;
   for (let turn = 0; turn < 5; turn++) await run();
@@ -399,6 +417,7 @@ test('real production and queue services render the immutable unpaid plan once, 
   const sha256=digest('in-memory verified demonstration');
   const assemble=async({job})=>{assemblies++;assert.equal([...h.records.keys()].some(path=>path.startsWith('payments/')),false);
     return{playable:true,manifestHash:job.manifestHash,pathname:`production/media/${digest(email)}/${plan.id}/${sha256}.mp4`,
+      audioReview: nativeSpeechReceipt(job.manifest, job.manifestHash, sha256),
       sha256,contentType:'video/mp4',sizeBytes:400,durationSeconds:15,width:1920,height:1080,frameRate:24};};
   for(let pass=0;pass<12&&(await film.getPrepared({email,id:plan.id})).status!=='completed';pass++) {
     await queue.runTicket(path,{assemble});time+=6000;

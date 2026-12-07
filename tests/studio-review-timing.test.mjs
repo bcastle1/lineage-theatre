@@ -5,7 +5,7 @@ import { studioReviewTiming } from '../api/_lib/studio-review-timing.mjs';
 import { createProductionProgress } from '../api/_lib/production-progress.mjs';
 import { studioReviewRole, visualReceiptPath, VISUAL_REVIEW_MODEL } from '../api/_lib/film-visual-review.mjs';
 import { studioReviewFixture } from './fixtures/studio-review-edit.mjs';
-import { CUTAWAY_ID, cutawayOperationIdentity } from '../api/_lib/fal-policy-cutaway.mjs';
+import { cutawayIdFor, cutawayOperationIdentity } from '../api/_lib/fal-policy-cutaway.mjs';
 import { falRequestPath, FAL_MODELS } from '../api/_lib/fal-client.mjs';
 
 const start = Date.parse('2026-12-07T00:00:00Z'), ts = ms => new Date(start + ms).toISOString();
@@ -136,8 +136,8 @@ test('a live accepted replacement uses comparable observed receipts, otherwise e
   makeOp(1, 80_000); makeOp(2, 120_000);
   const original = { id: target.id, requestKey: keys[0], providerJobId: `fal-${identities[0]}`, status: 'failed' };
   job.shots[0] = original;
-  const operationIdentity = cutawayOperationIdentity(identities[0]), inputHash = digest('independent replacement');
-  const marker = job.prerenderCutaway = { version: 1, state:'processing', shotId: target.id, alternativeId: CUTAWAY_ID,
+  const alternativeId = cutawayIdFor(job.manifest), operationIdentity = cutawayOperationIdentity(identities[0], alternativeId), inputHash = digest('independent replacement');
+  const marker = job.prerenderCutaway = { version: 1, state:'processing', shotId: target.id, alternativeId,
     originalIdentity: identities[0], originalShot: structuredClone(original), operationIdentity, inputHash };
   const grant = { ...marker, version:1, kind:'prerender-policy-cutaway-v1',ownerHash:job.ownerHash,productionId:job.id,
     manifestHash:job.manifestHash,originalGrantId:queue.preRenderGrantId,originalShotHash:sha(original) };

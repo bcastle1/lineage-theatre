@@ -2,6 +2,7 @@ import { digest, readRecord } from './auth.mjs';
 import { falPlan, falShotInput, SEEDANCE_RECIPE_VERSION } from './fal-production.mjs';
 import { FAL_MODELS, falRequestPath, falMediaUrl } from './fal-client.mjs';
 import { validateVisualContinuity } from './film-visual-continuity.mjs';
+import { seedanceCoverage } from './seedance-pacing.mjs';
 
 export const PARTIAL_CORRECTION_KIND = 'seedance-single-scene-correction-v1';
 const HASH = /^[a-f0-9]{64}$/, UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -24,6 +25,7 @@ export function buildPartialCorrectionManifest(source, { shotId, visual } = {}) 
     && source.screenplay.scenes[shot.sceneIndex]?.visual === shot.visual && visual !== shot.visual);
   const manifest = structuredClone(source);
   manifest.shots[index].visual = visual;
+  if (manifest.productionPlan.pacingVersion === 1) Object.assign(manifest.shots[index], seedanceCoverage(manifest.shots[index]));
   manifest.screenplay.scenes[shot.sceneIndex].visual = visual;
   const continuity = manifest.visualContinuity.scenes.find(row => row.sceneId === shot.continuity.sourceSceneId);
   check(continuity?.direction === shot.visual); continuity.direction = visual;

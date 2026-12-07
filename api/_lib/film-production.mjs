@@ -5,7 +5,9 @@ import { prepareStory } from "./story.mjs";
 import { verifiedMediaProfile } from "./media-profile.mjs";
 import { createProductionProgress, productionTimingProfile } from "./production-progress.mjs";
 import { falProductionAdapter, falAdapterForSavedProvider } from "./fal-production.mjs";
-import { planKlingShots, planSeedanceShots } from "./kling-film-plan.mjs";
+import { cutawayIdFor } from "./fal-policy-cutaway.mjs";
+import { isUnwrittenOutline, outlineMessage } from "./screenplay-readiness.mjs";
+import { planKlingShots, planSeedanceShots, savedSeedancePlanningOptions } from "./kling-film-plan.mjs";
 import { savedKlingPlanningOptions, klingCharacterBindingVersion } from "./kling-character-binding.mjs";
 import { bindProductionPhotos, ProductionPhotoError } from "./production-photo-reference.mjs";
 import { sanitizeFinishingFailure, storedFinishingFailure } from "./film-finishing-diagnostics.mjs";
@@ -209,7 +211,7 @@ export function createFilmProductionService(dependencies = {}) {
   async function preparedManifest(project, email, planningOptions = {}) {
     const built = buildFilmManifest(project);
     try {
-      const planned = adapter.model === "seedance" ? planSeedanceShots(built.manifest)
+      const planned = adapter.model === "seedance" ? planSeedanceShots(built.manifest,planningOptions)
         : adapter.model === "kling" ? planKlingShots(built.manifest, planningOptions) : built.manifest;
       const manifest = await bindProductionPhotos(planned, owner(email), { read,
         ...(dependencies.getSourceBlob ? { getBlob: dependencies.getSourceBlob } : {}) });
@@ -243,7 +245,7 @@ export function createFilmProductionService(dependencies = {}) {
     const built = buildFilmManifest(fictionalOperatorProject());
     const savedModel = job.provider?.model || adapter.model;
     const fixedManifest = savedModel === "seedance" && job.manifest.productionPlan?.provider === "seedance"
-      ? planSeedanceShots(built.manifest) : savedModel === "kling" ? planKlingShots(built.manifest, savedKlingPlanningOptions(job.manifest)) : built.manifest;
+      ? planSeedanceShots(built.manifest,savedSeedancePlanningOptions(job.manifest)) : savedModel === "kling" ? planKlingShots(built.manifest, savedKlingPlanningOptions(job.manifest)) : built.manifest;
     const fixed = { manifest: fixedManifest, manifestHash: hash(fixedManifest) };
     if (job.manifestHash !== fixed.manifestHash || hash(job.manifest) !== fixed.manifestHash
         || job.filmId !== fixed.manifest.filmId || job.ownerHash !== digest(email)
@@ -255,16 +257,20 @@ export function createFilmProductionService(dependencies = {}) {
     if (mode !== "operator-test" && Object.keys(planningOptions).length) invalid("Customer preparation uses the current production plan.");
     email = owner(email); key(idempotencyKey);
     if (preparationConsent !== true) invalid("Allow your screenplay, cast, and production plan to be saved privately before preparing your film.");
-    const { manifest, manifestHash } = await preparedManifest(project, email, planningOptions);
     // Deterministic request identity makes a lost response safe to retry.
     const seed = digest(`${email}:${idempotencyKey}`);
     const id = `${seed.slice(0, 8)}-${seed.slice(8, 12)}-${seed.slice(12, 16)}-${seed.slice(16, 20)}-${seed.slice(20, 32)}`;
     const path = productionJobPath(email, id);
     const existing = await read(path);
+    const savedOptions=existing?.value.manifest.productionPlan?.provider==="seedance" && adapter.model==="seedance"
+      ? savedSeedancePlanningOptions(existing.value.manifest) : planningOptions;
+    const { manifest, manifestHash } = await preparedManifest(project, email, savedOptions);
     if (existing) {
       if (existing.value.manifestHash !== manifestHash || existing.value.mode !== mode) throw new FilmProductionError("This preparation request belongs to an earlier screenplay. Prepare the changed screenplay as a new request.", 409, "IDEMPOTENCY_CONFLICT");
       return customerJob(existing.value);
     }
+    if (mode === 'customer' && manifest.productionPlan?.pacingVersion === 1 && isUnwrittenOutline(manifest))
+      throw new FilmProductionError(outlineMessage, 422, 'SCREENPLAY_NEEDS_DEVELOPMENT');
     const job = { id, ownerHash: digest(email), filmId: manifest.filmId, manifestHash, manifest, mode,
       ...(adapter.id === "fal" && adapter.model === "seedance" ? { provider: { id: "fal", model: "seedance", recipe: adapter.modelVersion } } : {}),
       status: "prepared", createdAt: stamp(), updatedAt: stamp(), preparationConsentAt: stamp(),
@@ -286,7 +292,8 @@ export function createFilmProductionService(dependencies = {}) {
     // Compare edits using the saved plan's recipe. A newly introduced planning
     // version must not make an unchanged historical screenplay look edited.
     const comparisonOptions = adapter.model === "kling" && job.manifest.productionPlan?.provider === "kling"
-      ? savedKlingPlanningOptions(job.manifest) : {};
+      ? savedKlingPlanningOptions(job.manifest) : adapter.model==="seedance" && job.manifest.productionPlan?.provider==="seedance"
+        ? savedSeedancePlanningOptions(job.manifest) : {};
     if ((await preparedManifest(project, actor.email, comparisonOptions)).manifestHash !== job.manifestHash || (manifestHash !== undefined && manifestHash !== job.manifestHash)) {
       throw new FilmProductionError("This screenplay has changed. Prepare the current version before requesting a price.", 409, "PRODUCTION_PLAN_CHANGED");
     }
@@ -357,7 +364,8 @@ export function createFilmProductionService(dependencies = {}) {
     if (typeof characterBinding !== "boolean") invalid("Choose a supported operator character binding plan.");
     // Only trusted server callers select the historical recipe. Administration
     // does not forward a browser-supplied planning option to this method.
-    return prepare({ email: actor.email, project: fictionalOperatorProject(), idempotencyKey, preparationConsent: true, mode: "operator-test" }, { characterBinding });
+    return prepare({ email: actor.email, project: fictionalOperatorProject(), idempotencyKey, preparationConsent: true, mode: "operator-test" },
+      adapter.model==="seedance" ? {pacingVersion:0} : {characterBinding});
   }
   async function save(path, job, etag) { await write(path, { ...job, revision: job.revision + 1, updatedAt: stamp() }, etag); }
   // One external operation per invocation. A scheduler/owner can resume safely.
@@ -554,7 +562,7 @@ export function createFilmProductionService(dependencies = {}) {
       || typeof adapter.classifyPolicyShot !== 'function' || typeof adapter.runApprovedCutaway !== 'function') return 'ineligible';
     const input = { email, productionId: id, manifestHash, manifest: job.manifest, shot: plan,
       idempotencyKey: shot.requestKey, providerJobId: shot.providerJobId };
-    const alternativeId = 'unpopulated-landscape-v1';
+    const alternativeId = cutawayIdFor(job.manifest);
     if (!marker) {
       const proof = await adapter.classifyPolicyShot(input);
       if (proof?.failureType !== 'content_policy_violation' || !HASH.test(proof.fingerprint || '')

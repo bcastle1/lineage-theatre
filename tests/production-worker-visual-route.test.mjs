@@ -26,7 +26,7 @@ async function fixture({ operator = false, changeManifest, bindingVersion = 2, s
   const email = operator ? OWNER_EMAIL : 'visual-customer@example.invalid';
   const id = operator && seedance ? seedanceCanaryIdentity(email).id : defaultId;
   const seedanceQuote = digest(`${SEEDANCE_RECIPE_VERSION}:seedance:${seedanceCanaryProfile().fixedHash}:1200000:0`);
-  const manifest = seedance ? planSeedanceShots(buildFilmManifest(fictionalOperatorProject()).manifest) : planKlingShots(buildFilmManifest(fictionalOperatorProject()).manifest, {
+  const manifest = seedance ? planSeedanceShots(buildFilmManifest(fictionalOperatorProject()).manifest, {pacingVersion:0}) : planKlingShots(buildFilmManifest(fictionalOperatorProject()).manifest, {
     characterBinding: bindingVersion !== null, ...(bindingVersion === null ? {} : { characterBindingVersion: bindingVersion }),
   });
   if (changeManifest) changeManifest(manifest);

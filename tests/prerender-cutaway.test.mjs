@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { digest, userPath } from '../api/_lib/auth.mjs';
 import { FAL_FUNDING_PATH, createFalFunding } from '../api/_lib/fal-funding.mjs';
 import { falRequestPath, FAL_MODELS } from '../api/_lib/fal-client.mjs';
-import { cutawayInput, cutawayOperationIdentity, CUTAWAY_ID, policyMemoryPath, seedancePolicyBinding } from '../api/_lib/fal-policy-cutaway.mjs';
+import { cutawayInput, cutawayOperationIdentity, cutawayIdFor, policyMemoryPath, seedancePolicyBinding } from '../api/_lib/fal-policy-cutaway.mjs';
 import { buildFilmManifest, fictionalOperatorProject } from '../api/_lib/film-production.mjs';
 import { SEEDANCE_RECIPE_VERSION, falPlan, falShotInput } from '../api/_lib/fal-production.mjs';
 import { planSeedanceShots } from '../api/_lib/kling-film-plan.mjs';
@@ -32,10 +32,10 @@ async function fixture() {
     maximumCostCents: cost, providerCostCents: cost, amountCents: cost * 1.5, markupCents: cost / 2, pricingRevision: 1,
     quoteReference: 'verified quote', createdAt: new Date(now()).toISOString() };
   const requestKey = digest(`${id}:${manifestHash}:${shotId}`), originalIdentity = digest(`${recipe}:seedance:${requestKey}`);
-  const operationIdentity = cutawayOperationIdentity(originalIdentity), sourceRequestId = 'source-request-0001';
+  const alternativeId = cutawayIdFor(manifest), operationIdentity = cutawayOperationIdentity(originalIdentity, alternativeId), sourceRequestId = 'source-request-0001';
   const sourceBody = falShotInput(manifest, source, 'seedance', {}), sourceHash = hash(sourceBody), endpoint = source.endpoint;
   const policy = seedancePolicyBinding(email, endpoint, sourceBody), fingerprint = policy.fingerprint;
-  const marker = { alternativeId: CUTAWAY_ID, originalIdentity, sourceIdentity: originalIdentity, sourceRequestId, fingerprint };
+  const marker = { alternativeId, originalIdentity, sourceIdentity: originalIdentity, sourceRequestId, fingerprint };
   const shot = { id: shotId, status: 'failed', requestKey, providerJobId: `fal-${originalIdentity}` };
   const job = { id, filmId: grant.filmId, manifest, manifestHash, ownerHash: owner, mode: 'customer', status: 'failed',
     provider: { id: 'fal', model: 'seedance', recipe },
@@ -43,7 +43,7 @@ async function fixture() {
     shots: [shot, ...plan.shots.slice(1).map(s => ({ id: s.id, status: 'prepared' }))],
     prerenderCutaway: { version: 1, shotId, ...marker, originalShot: structuredClone(shot), state: 'planned' } };
   const input = { id, productionId: id, email, manifestHash, shotId, ...marker, operationIdentity,
-    inputHash: hash(cutawayInput(source.seconds)), maximumCostCents: source.seconds * 120, leaseToken };
+    inputHash: hash(cutawayInput(source.seconds, alternativeId, manifest.shots[0])), maximumCostCents: source.seconds * 120, leaseToken };
   seed(userPath(email), { email, role: 'customer', status: 'active', approvedBy: 'admin@example.invalid', approvedAt: grant.createdAt });
   seed(jobPath, job); seed(preRenderPath(email, id), grant);
   seed(`production/prerenders/${owner}/active.json`, { ownerHash: owner, preparedId: id, manifestHash });

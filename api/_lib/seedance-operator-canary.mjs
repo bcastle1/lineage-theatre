@@ -13,7 +13,7 @@ const RATE = 1_200_000;
 const requireValue = (value, code) => { if (!value) throw Object.assign(new Error(code), { code }); };
 
 export function seedanceCanaryProfile() {
-  const manifest = planSeedanceShots(buildFilmManifest(fictionalOperatorProject()).manifest);
+  const manifest = planSeedanceShots(buildFilmManifest(fictionalOperatorProject()).manifest,{pacingVersion:0});
   const plan = falPlan(manifest, 'seedance'), fixedHash = digest(JSON.stringify(manifest));
   requireValue(fixedHash === SEEDANCE_CANARY_MANIFEST_HASH && manifest.targetDurationSeconds === 15
     && plan.generatedSeconds === 16 && plan.shots.length === 3 && plan.referenceCount === 0

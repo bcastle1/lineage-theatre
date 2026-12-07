@@ -14,7 +14,7 @@ test('Seedance US cuts preserve the complete screenplay and timed edit through t
     const { manifest } = buildFilmManifest(project);
     const planned = planSeedanceShots(manifest), plan = falPlan(planned, 'seedance');
     assert.deepEqual(planned.screenplay, manifest.screenplay);
-    assert.deepEqual(planned.productionPlan, { provider: 'seedance', version: 1, visualContinuityVersion: 1 });
+    assert.deepEqual(planned.productionPlan, { provider: 'seedance', version: 1, visualContinuityVersion: 1, pacingVersion: 1 });
     assert.equal(planned.sound.narration, 'provider-native-audio');
     assert.equal(planned.visualContinuity.characters[0].reference.kind, 'screenplay-description');
     assert.equal(planSeedanceShots(planned), planned);
@@ -22,7 +22,7 @@ test('Seedance US cuts preserve the complete screenplay and timed edit through t
     assert.throws(() => falPlan(planned, 'kling'));
     assert.equal(plan.referenceCount, 0);
     assert.equal(plan.generatedSeconds, duration);
-    assert.equal(plan.shots.length, Math.ceil(duration / 30));
+    assert.equal(plan.shots.length, Math.round(duration / 7.5));
     let position = 0;
     for (const shot of plan.shots) {
       assert.equal(shot.startMs, position);
@@ -45,8 +45,52 @@ test('Seedance bills its four-second minimum and retains a shorter cut in the ed
   assert.equal(plan.generatedSeconds, 17);
   const input = falShotInput(planned, plan.shots[0], 'seedance', {});
   assert.equal(input.duration, '4');
-  assert.match(input.prompt, /finish before 2\.30s/);
-  assert.match(input.prompt, /Hold the ending through 4s/);
+  assert.match(input.prompt, /Native ambience only/);
+  assert.doesNotMatch(input.prompt, /Hold the ending/);
+});
+
+test('four approved scenes become eight action cuts without extra provider seconds or repeated spoken lines', () => {
+  const p=fictionalOperatorProject();
+  p.duration=60;
+  p.scenes=Array.from({length:4},(_,i)=>({...p.scenes[0],title:'Scene '+i,narration:'Wind moves the paper.',
+    dialogue:`Ada: I found page ${i+1}.\nAlice: Let me see it.`,
+    visual:'Ada opens the notebook on the table. Alice turns the page and points to a drawing.'}));
+  const {manifest}=buildFilmManifest(p);
+  const legacy=planSeedanceShots(manifest,{pacingVersion:0}),fresh=planSeedanceShots(manifest);
+  assert.equal(legacy.shots.length,4);assert.equal(fresh.shots.length,8);
+  const priced=falPlan(fresh,'seedance');
+  assert.equal(priced.generatedSeconds,falPlan(legacy,'seedance').generatedSeconds);
+  assert.equal(planSeedanceShots(legacy),legacy);
+  assert.ok(!falShotInput(legacy,legacy.shots[0],'seedance',{}).prompt.includes('Labels before colons'));
+  for(const [i,scene] of p.scenes.entries()) {
+    const shots=priced.shots.filter(s=>s.sceneIndex===i);
+    assert.deepEqual(shots.map(s=>s.visualBeat),['Ada opens the notebook on the table.','Alice turns the page and points to a drawing.']);
+    assert.notEqual(shots[0].coverage,shots[1].coverage);
+    assert.deepEqual(shots.map(s=>s.dialogue).filter(Boolean).join('\n'),scene.dialogue);
+    assert.equal(shots.map(s=>s.narration).filter(Boolean).join(' '),scene.narration);
+    for(const s of shots) {
+      const payload=falShotInput(fresh,s,'seedance',{});
+      assert.equal(payload.generate_audio,true);assert.equal(s.seconds,s.targetDurationMs/1000);
+      assert.ok(payload.prompt.includes('Action for this cut: '+s.visualBeat));
+      assert.match(payload.prompt,/Labels before colons are silent/);assert.doesNotMatch(payload.prompt,/Hold the ending/);
+      for(const line of scene.dialogue.split('\n'))assert.equal(payload.prompt.includes(line),s.dialogue.includes(line));
+    }
+  }
+  const altered=structuredClone(fresh);altered.shots[0].visualBeat='Other story.';
+  assert.throws(()=>falPlan(altered,'seedance'));
+  const unknown=structuredClone(fresh);unknown.productionPlan.pacingVersion=2;
+  assert.throws(()=>falPlan(unknown,'seedance'));assert.throws(()=>planSeedanceShots(unknown));
+});
+
+test('a natural long line stays in one cut when it fits and silence receives no speech direction',()=>{
+  const p=fictionalOperatorProject();p.duration=60;
+  const line='Fictional Alice: '+Array.from({length:45},(_,i)=>'word'+i).join(' ')+'.';
+  p.scenes=[{...p.scenes[0],narration:'',dialogue:line}];
+  const planned=planSeedanceShots(buildFilmManifest(p).manifest),shots=falPlan(planned,'seedance').shots;
+  assert.equal(shots.filter(s=>s.dialogue===line).length,1);
+  assert.ok(shots.find(s=>s.dialogue).targetDurationMs>=14_063);
+  for(const s of shots.filter(s=>!s.dialogue))assert.match(falShotInput(planned,s,'seedance',{}).prompt,/Native ambience only/);
+  assert.equal(shots.reduce((n,s)=>n+s.targetDurationMs,0),60_000);
 });
 
 test('only the selected photographs enter Seedance and their numbers follow each shot’s cast order', () => {

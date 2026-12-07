@@ -7,11 +7,23 @@ const source = await readFile(new URL("../src/studio/model.ts", import.meta.url)
 const compiled = ts.transpileModule(source, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 },
 }).outputText;
-const { customerProjectBackup, newFilm, normalizeFilm, productionStatusMessage } =
+const { customerProjectBackup, editorialPlan, newFilm, normalizeFilm, productionStatusMessage } =
   await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
 
 const internalAttribution = /magiclight|gpt-6|astra|openai|quickbooks|legacy-vendor/i;
 const persistedCopy = (value) => JSON.parse(JSON.stringify(value));
+
+test("a manual outline preserves the source of each passage and never turns six photo labels into a screenplay",()=>{
+  const f={...newFilm(),ancestor:"Ada Hart",duration:60,script:"Ada Hart",sources:Array.from({length:6},(_,i)=>({
+    id:`photo-${i}`,name:`Archive ${i}.png`,type:"image/png",note:"Ada Hart",text:""}))};
+  assert.deepEqual(editorialPlan(f),[]);
+  f.script="Ada Hart\nAda crossed the frozen river.";
+  f.sources[0].text="Alice carried the lantern."; f.sources[0].note="She hung it beside the landing.";
+  const scenes=editorialPlan(f);
+  assert.deepEqual(scenes.map(s=>s.narration),["Ada crossed the frozen river.","Alice carried the lantern.","She hung it beside the landing."]);
+  assert.deepEqual(scenes.map(s=>s.sourceIds),[["@family-narrative"],["photo-0"],["photo-0"]]);
+  assert.ok(scenes.every(s=>!s.visual && !s.dialogue));
+});
 
 function fixture() {
   return {

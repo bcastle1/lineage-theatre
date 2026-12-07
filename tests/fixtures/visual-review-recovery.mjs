@@ -22,7 +22,7 @@ export function fixture(options = {}) {
   if (options.openingAction) project.scenes[0].visual += ` ${options.openingAction}`;
   if (options.finalAction) project.scenes[3].visual += ` ${options.finalAction}`;
   if (!options.noOverlay) project.scenes[0].visual += ' Title over action: The Fictional Garden. Smaller caption: An imaginary summer.';
-  const manifest = planSeedanceShots(buildFilmManifest(project).manifest), manifestHash = sha(manifest);
+  const manifest = planSeedanceShots(buildFilmManifest(project).manifest, {pacingVersion:0}), manifestHash = sha(manifest);
   assert.equal(manifest.shots.length, 4);
   const job = { id, ownerHash, mode: 'customer', status: 'awaiting-assembly', filmId: manifest.filmId, manifest, manifestHash,
     provider: { id: 'fal', model: 'seedance', recipe: SEEDANCE_RECIPE_VERSION }, revision: 8,

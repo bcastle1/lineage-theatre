@@ -37,8 +37,8 @@ import {
   type Theme,
   type User,
 } from "./model";
-import { getSourceBlob, getSourceObjectUrl } from "../lib/storage";
-import { importSource } from "./sources";
+import { getSourceObjectUrl } from "../lib/storage";
+import { importSource, storyImages } from "./sources";
 
 import { ArchiveStep, DirectionStep, CuttingStep, CreateStep } from "./steps";
 import CloudArchivePanel from "./CloudArchivePanel";
@@ -143,7 +143,9 @@ export default function Workspace({
   const [themePage, setThemePage] = useState(0);
   const [themeOrigin, setThemeOrigin] = useState("");
   const [resultUrl, setResultUrl] = useState("");
-  const [aiConsent, setAiConsent] = useState(false);
+  const [consentedFilmId, setConsentedFilmId] = useState<string | null>(null);
+  const aiConsent = consentedFilmId === activeId;
+  const setAiConsent = (accepted:boolean) => setConsentedFilmId(accepted ? activeId : null);
   const [localLegacy, setLocalLegacy] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [accountBusy, setAccountBusy] = useState(false);
@@ -477,11 +479,10 @@ export default function Workspace({
       return false;
     }
     if (
-      [film.script, ...film.sources.map((s) => s.text || s.note || "")].join("").trim()
-        .length < 80
+      !film.script.trim() && !film.sources.some(s=>s.text?.trim() || s.note?.trim() || s.type.startsWith("image/") || s.type==="application/pdf")
     ) {
       notify(
-        "Add at least a few sentences of family history, or a readable document, before developing the story.",
+        "Add a family memory, source document, or photo before developing the story.",
         "error",
       );
       setStep(0);
@@ -507,55 +508,30 @@ export default function Workspace({
     }
     return true;
   }
-  async function storyImages() {
-    const references: { sourceId: string; dataUrl: string }[] = [];
-    for (const source of film.sources
-      .filter((s) => s.type.startsWith("image"))
-      .slice(0, 8)) {
-      const blob = await getSourceBlob(source.id);
-      if (!blob) continue;
-      try {
-        const bitmap = await createImageBitmap(blob);
-        const canvas = document.createElement("canvas");
-        const scale = Math.min(1, 1000 / Math.max(bitmap.width, bitmap.height));
-        canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-        canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-        canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-        bitmap.close();
-        let quality = 0.8;
-        let dataUrl = canvas.toDataURL("image/jpeg", quality);
-        while (dataUrl.length >= 250000 && quality > 0.3) {
-          quality -= 0.1;
-          dataUrl = canvas.toDataURL("image/jpeg", quality);
-        }
-        if (dataUrl.length < 250000) references.push({ sourceId: source.id, dataUrl });
-      } catch {
-        // Source coverage reports photos without a usable reference.
-      }
-    }
-    return references;
+  function storyProject() {
+    const {title,ancestor,era,script,duration,factuality,sources,selectedThemes}=film;
+    return {title,ancestor,era,script,duration,factuality,sources,selectedThemes};
   }
   async function suggest() {
     if (!allowStory()) return;
     await task("Finding story directions for your film…", async () => {
-      const result = await api<{ themes: Omit<Theme, "id">[]; generatedBy: string }>(
+      const result = await api<{ themes: Omit<Theme, "id">[]; generatedBy: string; sourceCoverage: Film["sourceCoverage"] }>(
         "/api/studio",
         {
           action: "themes",
-          project: film,
+          project: storyProject(),
           storyConsent: true,
-          imageReferences: await storyImages(),
+          imageReferences: await storyImages(film.sources,film.id,user.email),
           exclude: film.themes.map((t) => t.title),
         },
       );
       update({
         themes: result.themes.map((t) => ({ ...t, id: crypto.randomUUID() })),
-        generatedBy: result.generatedBy,
+        ...(!film.scenes.length ? {generatedBy:result.generatedBy,sourceCoverage:result.sourceCoverage} : {}),
       });
       setThemeOrigin("AI story ideas · grounded in the material read");
-      notify(
-        "Your story ideas are ready. Choose a favorite, or let the film develop automatically.",
-      );
+      notify(result.sourceCoverage?.warnings?.length ? `Story ideas are ready. ${result.sourceCoverage.warnings.join(" ")}` :
+        "Your story ideas are ready. Choose a favorite, or let the film develop automatically.");
     });
   }
   async function plan() {
@@ -563,9 +539,7 @@ export default function Workspace({
     await task(
       "Developing your script, cast, and scenes…",
       async () => {
-        const selectedThemes = film.selectedThemes.length
-          ? film.selectedThemes
-          : film.themes.slice(0, 1);
+        const selectedThemes = film.selectedThemes;
         const r = await api<
           Pick<Film, "characters" | "assumptions" | "logline" | "sourceCoverage"> & {
             scenes: Omit<Scene, "id">[];
@@ -574,14 +548,9 @@ export default function Workspace({
           }
         >("/api/studio", {
           action: "plan",
-          project: {
-            ...film,
-            selectedThemes,
-            providerId: "lineage-theatre",
-            quality: "highest",
-          },
+          project: storyProject(),
           storyConsent: true,
-          imageReferences: await storyImages(),
+          imageReferences: await storyImages(film.sources,film.id,user.email),
         });
         const isKnownSource = (id: string) =>
           (id === "@family-narrative" && !!film.script.trim()) ||
@@ -871,8 +840,13 @@ export default function Workspace({
                       }}
                       archivePlan={() => {
                         if (enoughStory()) {
+                          const scenes = editorialPlan(film);
+                          if (!scenes.length) {
+                            notify("A manual outline needs an event or memory in writing. Add the text in My sources, or use Develop my film to read your uploaded images.", "info");
+                            return;
+                          }
                           update({
-                            scenes: editorialPlan(film),
+                            scenes,
                             generatedBy: "Manual outline from source text",
                             characters: [],
                             assumptions: [],
@@ -880,7 +854,7 @@ export default function Workspace({
                           });
                           navigate(2);
                           notify(
-                            "Manual outline created from your source text. Add the cast and dramatic details in the review step.",
+                            "Your source passages are linked to the outline. Write each scene’s action and add its cast or dialogue before production.",
                           );
                         }
                       }}

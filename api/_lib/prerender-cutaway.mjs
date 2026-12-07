@@ -2,7 +2,7 @@ import { digest, readRecord, userPath, writeRecord } from './auth.mjs';
 import { accessStatusForUser, isOwner } from './access.mjs';
 import { FAL_MODELS, falMediaUrl, falRequestPath } from './fal-client.mjs';
 import { createFalFunding, cutawayFundingId } from './fal-funding.mjs';
-import { CUTAWAY_ID, cutawayInput, cutawayOperationIdentity, policyMemoryPath, seedancePolicyBinding } from './fal-policy-cutaway.mjs';
+import { cutawayIdFor, cutawayInput, cutawayOperationIdentity, policyMemoryPath, seedancePolicyBinding } from './fal-policy-cutaway.mjs';
 import { SEEDANCE_RECIPE_VERSION, falPlan, falShotInput } from './fal-production.mjs';
 import { readPreRenderGrant, PRERENDER_FLOW } from './film-prerender.mjs';
 
@@ -21,13 +21,14 @@ async function binding(job, email, shotId, read) {
     && job.authorization?.environment === 'production' && job.authorization.manifestHash === main.manifestHash
     && job.authorization.budgetCents === main.maximumCostCents && job.authorization.quoteReference === main.quoteReference);
   const marker = job.prerenderCutaway, original = marker?.originalShot;
+  const alternativeId = cutawayIdFor(job.manifest);
   const sourceShot = falPlan(job.manifest, 'seedance').shots.find(s => s.id === shotId), shot = job.shots.find(s => s.id === shotId);
   const requestKey = digest(`${job.id}:${job.manifestHash}:${shotId}`);
   const originalIdentity = digest(`${job.provider.recipe}:seedance:${requestKey}`);
   requireValue(sourceShot && shot && original?.id === shotId && original.status === 'failed'
     && original.requestKey === requestKey && original.providerJobId === `fal-${originalIdentity}`
     && marker.version === 1 && marker.shotId === shotId && marker.originalIdentity === originalIdentity
-    && marker.alternativeId === CUTAWAY_ID && hash.test(marker.sourceIdentity) && hash.test(marker.fingerprint)
+    && marker.alternativeId === alternativeId && hash.test(marker.sourceIdentity) && hash.test(marker.fingerprint)
     && /^[\w-]{8,100}$/.test(marker.sourceRequestId || '') && Number.isSafeInteger(sourceShot.targetDurationMs));
   const [policy, receipt, source] = await Promise.all([
     read(policyMemoryPath(main.ownerHash, marker.fingerprint)), read(falRequestPath(originalIdentity)), read(falRequestPath(marker.sourceIdentity)),
@@ -52,9 +53,10 @@ async function binding(job, email, shotId, read) {
   // adapter also checks current published prices before seeking authorization.
   const maximumCostCents = seconds * 120;
   requireValue(maximumCostCents <= 2280 && maximumCostCents <= main.maximumCostCents);
-  const proposal = { productionId: job.id, manifestHash: job.manifestHash, shotId, alternativeId: CUTAWAY_ID,
+  const planShot = job.manifest.shots.find(row => row.id === shotId);
+  const proposal = { productionId: job.id, manifestHash: job.manifestHash, shotId, alternativeId,
     originalIdentity, sourceIdentity: marker.sourceIdentity, sourceRequestId: marker.sourceRequestId, fingerprint: marker.fingerprint,
-    operationIdentity: cutawayOperationIdentity(originalIdentity), inputHash: sha(cutawayInput(seconds)), maximumCostCents };
+    operationIdentity: cutawayOperationIdentity(originalIdentity, alternativeId), inputHash: sha(cutawayInput(seconds, alternativeId, planShot)), maximumCostCents };
   const grant = { version: 1, kind: 'prerender-policy-cutaway-v1', ...proposal, ownerHash: main.ownerHash,
     originalGrantId: main.id, originalGrantHash: sha(main), originalShotHash: sha(original), policyHash: sha(policy),
     originalFundingId: main.fundingId, fundingId: cutawayFundingId(main.fundingId), quoteId: sha(proposal) };

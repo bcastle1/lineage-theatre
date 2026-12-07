@@ -16,11 +16,11 @@ const pass = () => ({ appearance: 'consistent', wardrobe: 'consistent', sceneAct
 const jsonResult = decision => ({ status: 'completed', model: VISUAL_REVIEW_MODEL, output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(decision) }] }] });
 const dataImage = async color => `data:image/jpeg;base64,${(await sharp({ create: { width: 96, height: 96, channels: 3, background: color } }).jpeg().toBuffer()).toString('base64')}`;
 
-async function fixture({ bindingVersion = 2, seedance = false, duration = 60 } = {}) {
+async function fixture({ bindingVersion = 2, seedance = false, duration = 60, pacingVersion = 1 } = {}) {
   const project = fictionalOperatorProject(); project.duration = duration; project.scenes = project.scenes.slice(0, 2);
   project.scenes.forEach(scene => { scene.narration = 'An entirely fictional garden.'; scene.dialogue = ''; });
   const base = buildFilmManifest(project).manifest;
-  const manifest = seedance ? planSeedanceShots(base) : planKlingShots(base, { characterBindingVersion: bindingVersion });
+  const manifest = seedance ? planSeedanceShots(base, { pacingVersion }) : planKlingShots(base, { characterBindingVersion: bindingVersion });
   const manifestHash = digest(JSON.stringify(manifest));
   const job = { id, ownerHash: digest(email), manifest, manifestHash, status: 'awaiting-assembly',
     provider: { model: seedance ? 'seedance' : 'kling', recipe: seedance ? manifest.productionPlan.recipe : FAL_RECIPE_VERSION },
@@ -65,7 +65,7 @@ test('visual decisions fail closed on mismatches, uncertainty, contradictory fin
 });
 
 test('a studio cutaway and the cut back bind their own reviews to the verified replacement', async () => {
-  const f = await fixture({ seedance: true, duration: 120 });
+  const f = await fixture({ seedance: true, duration: 120, pacingVersion: 0 });
   const first = f.job.manifest.shots[0], next = f.job.manifest.shots[1];
   assert.equal(first.sceneIndex, next.sceneIndex);
   const original = visualReviewBinding(f.job, first.id, f.input().frames).bindingHash;

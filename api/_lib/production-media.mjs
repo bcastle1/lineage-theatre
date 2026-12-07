@@ -4,10 +4,11 @@ import { get } from "@vercel/blob";
 import { digest, readRecord, userPath } from "./auth.mjs";
 import { isOwner } from "./access.mjs";
 import { buildFilmManifest, fictionalOperatorProject } from "./film-production.mjs";
-import { planKlingShots, planSeedanceShots } from "./kling-film-plan.mjs";
+import { planKlingShots, planSeedanceShots, savedSeedancePlanningOptions } from "./kling-film-plan.mjs";
 import { savedKlingPlanningOptions } from "./kling-character-binding.mjs";
 import { parseRange, MAX_FILM_BYTES } from "./archive.mjs";
 import { readPaidFilmCorrection } from "./paid-film-correction.mjs";
+import { pacedSeedance, verifiedPacedSpeechReceipt } from './paced-speech-receipt.mjs';
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const HASH = /^[a-f0-9]{64}$/;
@@ -31,6 +32,8 @@ export function validateStoredProductionMedia(job, email) {
   if (!job || !UUID.test(job.id || "") || job.ownerHash !== ownerHash) throw notFound();
   if (job.status !== "completed") throw new ProductionMediaError("This film is not ready to watch yet.", 409);
   const media = job.media;
+  if (pacedSeedance(job.manifest) && !verifiedPacedSpeechReceipt({ sha256: media?.sha256,
+    manifestHash: job.manifestHash, audioReview: job.audioReview }, job.manifest)) throw invalidMedia();
   if (!media || !HASH.test(media.sha256 || "") || media.contentType !== "video/mp4"
     || media.pathname !== `production/media/${ownerHash}/${job.id}/${media.sha256}.mp4`
     || !Number.isSafeInteger(media.sizeBytes) || media.sizeBytes < 16 || media.sizeBytes > MAX_FILM_BYTES
@@ -46,7 +49,7 @@ export async function requireFinishedFilmPayment({ job, email, actor, read, now 
     const current = (await read(userPath(email)))?.value;
     const built = buildFilmManifest(fictionalOperatorProject());
     const fixedManifest = job.provider?.id === "fal" && job.provider.model === "seedance" && job.manifest.productionPlan?.provider === "seedance"
-      ? planSeedanceShots(built.manifest) : job.provider?.id === "fal" && job.provider.model === "kling"
+      ? planSeedanceShots(built.manifest,savedSeedancePlanningOptions(job.manifest)) : job.provider?.id === "fal" && job.provider.model === "kling"
       ? planKlingShots(built.manifest, savedKlingPlanningOptions(job.manifest)) : built.manifest;
     const fixed = { manifest: fixedManifest, manifestHash: digest(JSON.stringify(fixedManifest)) };
     if (!isOwner(actor) || actor.email !== email || actor.mustChangePassword || !isOwner(current)
