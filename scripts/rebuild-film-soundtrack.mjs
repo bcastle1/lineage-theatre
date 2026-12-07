@@ -1,5 +1,6 @@
 // Isolated local soundtrack construction. No payment, Blob, provider, or job API.
 import { spawn } from 'node:child_process';
+import { usesTrailerScore } from '../api/_lib/trailer-score.mjs';
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -155,7 +156,7 @@ export async function synthesizePacedSoundtrack({ manifest, manifestHash, voices
   requireValue(manifest?.productionPlan?.provider === 'seedance' && manifest.productionPlan.pacingVersion === 1, 'INPUT_INVALID');
   // The full-film score is mixed once after any authorized dialogue repair.
   const plan = soundtrackPlan({ manifest, manifestHash, ...voices,
-    ...(manifest.productionPlan.trailerScoreVersion === 1 ? { music: false } : {}) });
+    ...(usesTrailerScore(manifest) ? { music: false } : {}) });
   if (repairShots) {
     requireValue(manifest.productionPlan.stagingVersion === 1 && repairShots instanceof Set && repairShots.size > 0
       && [...repairShots].every(id => plan.scenes.some(scene => scene.shotId === id)), 'INPUT_INVALID');

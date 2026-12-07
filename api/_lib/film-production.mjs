@@ -3,6 +3,7 @@ import { digest, readRecord, writeRecord, userPath } from "./auth.mjs";
 import { isOwner } from "./access.mjs";
 import { prepareStory, requireCinematicProject } from "./story.mjs";
 import { sceneTimings } from "./scene-timing.mjs";
+import { CURRENT_TRAILER_SCORE } from './trailer-score.mjs';
 import { verifiedMediaProfile } from "./media-profile.mjs";
 import { createProductionProgress, productionTimingProfile } from "./production-progress.mjs";
 import { falProductionAdapter, falAdapterForSavedProvider } from "./fal-production.mjs";
@@ -267,7 +268,7 @@ export function createFilmProductionService(dependencies = {}) {
       ? savedSeedancePlanningOptions(existing.value.manifest)
       : !existing && mode === 'customer' && adapter.model === 'seedance' ? {
         trailerVersion: project?.duration < 120 ? 1 : 0,
-        trailerScoreVersion: project?.music === true && project.duration <= 120 ? 1 : 0,
+        trailerScoreVersion: project?.music === true && project.duration <= 120 ? CURRENT_TRAILER_SCORE : 0,
       } : planningOptions;
     const { manifest, manifestHash } = await preparedManifest(project, email, savedOptions);
     if (existing) {

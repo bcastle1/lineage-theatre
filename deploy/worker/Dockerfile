@@ -28,7 +28,7 @@ COPY shared/ ./shared/
 COPY scripts/production-worker.mjs scripts/assemble-film.mjs scripts/trailer-end-card.mjs scripts/check-worker-runtime.mjs scripts/check-hosted-reversals.mjs scripts/paid-film-delivery-worker.mjs scripts/review-film-speech.mjs scripts/transcribe-film.py ./scripts/
 COPY scripts/test-kling-production.mjs ./scripts/
 COPY scripts/paced-film-speech.mjs scripts/transcribe-paced-film.py scripts/media-file-hash.mjs ./scripts/
-COPY scripts/trailer-score.mjs scripts/trailer-score-composition.mjs ./scripts/
+COPY scripts/trailer-score.mjs scripts/trailer-score-composition.mjs scripts/trailer-score-orchestral.mjs ./scripts/
 COPY scripts/dialogue-performance.mjs ./scripts/
 COPY scripts/studio-insert-clip.mjs scripts/grade-film-material.py scripts/register-garment-grade.mjs ./scripts/
 COPY deploy/worker/assets/black-taffeta-chapel-light-v1.mp4 ./deploy/worker/assets/

@@ -327,7 +327,9 @@ export function DirectionStep({
         </fieldset>
         <p className="field-note">
           {isShortTrailerDraft(film)
-            ? "Your trailer opens with a narrator introducing the person and their story. It ends with your film title and “Full Film Coming Soon”."
+            ? film.music
+              ? "Your trailer opens with a narrator introducing the story. One orchestral score carries the dialogue and action into the closing title, “Full Film Coming Soon”."
+              : "Your trailer opens with a narrator introducing the story and ends with your film title and “Full Film Coming Soon”."
             : "Final running time and available film quality will be confirmed before you approve production."}
         </p>
       </div>

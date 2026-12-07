@@ -25,6 +25,7 @@
 !scripts/paced-film-speech.mjs
 !scripts/trailer-score.mjs
 !scripts/trailer-score-composition.mjs
+!scripts/trailer-score-orchestral.mjs
 !scripts/dialogue-performance.mjs
 !scripts/media-file-hash.mjs
 !scripts/transcribe-paced-film.py

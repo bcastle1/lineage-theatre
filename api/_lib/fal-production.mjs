@@ -17,7 +17,7 @@ import { cutawayIdFor, cutawayInput, cutawayOperationIdentity } from './fal-poli
 import { seedanceCoverage, seedanceSpokenWords } from './seedance-pacing.mjs';
 import { cutCastIds, OBJECT_COVERAGE } from './seedance-cut-grounding.mjs';
 import { stagedSeedance, validateStagedCoverage } from './seedance-staging.mjs';
-import { usesTrailerScore } from './trailer-score.mjs';
+import { trailerScoreWorkerSupports, usesTrailerScore } from './trailer-score.mjs';
 import { validateTrailerFormat } from './trailer-format.mjs';
 
 const HASH = /^[a-f0-9]{64}$/;
@@ -315,7 +315,8 @@ function seedancePrompt(manifest, shot, characters) {
   if (manifest.productionPlan.pacingVersion === 1) {
     // Save authored effects such as a latch or running water for the native
     // recording; instrumental cues belong to the single final score.
-    const cue = manifest.productionPlan.trailerScoreVersion === 1
+    const scored = usesTrailerScore(manifest);
+    const cue = scored
       ? (shot.staging?.audioCue || '').split(/(?<=[.!?])\s+/u).filter(line =>
         !/\b(?:music|musical|score|underscore|melody|theme|motif|instrumental|orchestra\w*|strings|fiddle|violin|piano|cello|harp|sings?|singing)\b/iu.test(line)).join(' ')
       : shot.staging?.audioCue;
@@ -351,7 +352,7 @@ function seedancePrompt(manifest, shot, characters) {
         ...(grounding && shot.dialogue ? ['Play the line during the scripted action and carry the movement to its written conclusion.'] : []),
         ...spoken, `Finish the assigned words before ${(shot.targetDurationMs/1000-0.2).toFixed(2)}s. Keep action and ambience moving afterward. Add no other speech.`,
       ] : ['Native ambience only. Nobody speaks, narrates, mouths words or repeats a previous line.']),
-      manifest.productionPlan.trailerScoreVersion === 1 ? 'Record only clean synchronized speech and natural sounds from the action and setting. No music, singing, or underscore; the studio scores the whole film after the edit.'
+      scored ? 'Record only clean synchronized speech and natural sounds from the action and setting. No music, singing, or underscore; the studio scores the whole film after the edit.'
         : manifest.sound?.musicRequested ? 'Low instrumental score and scene ambience under the performance; no vocals.' : 'Use natural sound from the scripted action and setting; no music.',
       'No embedded captions, titles, logos, watermarks or reference sheets.',
     ].join('\n');
@@ -489,7 +490,7 @@ export function createFalProductionAdapter({ model = 'seedance', recipe = falRec
       if ((stagedSeedance(manifest) && heartbeat.stagingVersion!==1)
         || (manifest.productionPlan?.cutGroundingVersion===2 && heartbeat.cutGroundingVersion!==2)
         || (manifest.productionPlan?.trailerVersion===1 && heartbeat.trailerVersion!==1)
-        || (manifest.productionPlan?.trailerScoreVersion===1 && heartbeat.trailerScoreVersion!==1))
+        || !trailerScoreWorkerSupports(manifest,heartbeat))
         throw new Error('Film action checks are being updated. Please try again shortly.');
       if (bound && (![2, KLING_CHARACTER_BINDING_VERSION].includes(heartbeat.characterBindingVersion)
         || heartbeat.characterBindingVersion < klingCharacterBindingVersion(manifest)))

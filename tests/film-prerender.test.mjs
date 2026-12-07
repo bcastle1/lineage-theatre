@@ -204,6 +204,26 @@ test('a grounded film waits for a supporting worker before reserving, while a br
   assert.equal(h.fundingCalls.length,1);
 });
 
+test('orchestral funding waits for the exact score capability while a frozen chamber film still accepts its legacy worker', async () => {
+  for (const version of [1,2]) {
+    const h=fixture(), path='production/worker-health.json';
+    const health={...(await h.read(path)).value,pacedSpeechVersion:1,stagingVersion:1,trailerScoreVersion:1};
+    const manifest={...h.job.manifest,productionPlan:{provider:'seedance',pacingVersion:1,stagingVersion:1,trailerScoreVersion:version}};
+    h.seed(h.jobPath(id),{...h.job,manifest,manifestHash:digest(JSON.stringify(manifest))});
+    h.seed(path,health);
+    if (version===2) {
+      for (const capabilities of [{},{trailerScoreVersions:[1]},{trailerScoreVersions:'1,2'}]) {
+        h.seed(path,{...health,...capabilities});
+        await assert.rejects(h.start(),{code:'PRERENDER_WORKER_REQUIRED'});
+        assert.equal(h.fundingCalls.length,0);
+      }
+      h.seed(path,{...health,trailerScoreVersions:[1,2]});
+    }
+    await h.start();
+    assert.equal(h.fundingCalls.length,1);
+  }
+});
+
 test('price drift, absent consent, suspended accounts, restricted access and existing orders stop before expense', async () => {
   for (const change of [{ acceptedPriceCents: 1400 }, { productionConsent: false }]) {
     const h = fixture();

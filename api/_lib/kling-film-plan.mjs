@@ -1,7 +1,7 @@
 import { createVisualContinuity, validateVisualContinuity } from './film-visual-continuity.mjs';
 import { paceSeedanceScene } from './seedance-pacing.mjs';
 import { cutGrounding } from './seedance-cut-grounding.mjs';
-import { trailerScoreEligible, usesTrailerScore } from './trailer-score.mjs';
+import { TRAILER_SCORE_VERSIONS, trailerScoreEligible, usesTrailerScore } from './trailer-score.mjs';
 import { applyTrailerFormat, trailerFormatEligible, validateTrailerFormat } from './trailer-format.mjs';
 import { authoredSceneWindows, stagedCoverage, sourceDialoguePositions, validateStagedCoverage } from './seedance-staging.mjs';
 import { hasKlingCharacterBinding, KLING_CHARACTER_BINDING_VERSION, KlingCharacterBindingError } from './kling-character-binding.mjs';
@@ -24,7 +24,7 @@ export function planSeedanceShots(manifest, { pacingVersion = 1, stagingVersion 
   trailerScoreVersion = 0, trailerVersion = 0, screenplayText } = {}) {
   if (![0,1].includes(pacingVersion) || ![0,1].includes(stagingVersion) || stagingVersion>pacingVersion || ![0,2].includes(cutGroundingVersion) || (cutGroundingVersion && !stagingVersion))
     throw new Error('Unsupported Seedance staging or pacing version.');
-  if (![0,1].includes(trailerScoreVersion) || trailerScoreVersion && (!stagingVersion || !trailerScoreEligible(manifest)))
+  if (trailerScoreVersion !== 0 && (!TRAILER_SCORE_VERSIONS.includes(trailerScoreVersion) || !stagingVersion || !trailerScoreEligible(manifest)))
     throw new Error('Unsupported trailer score plan.');
   if (![0,1].includes(trailerVersion) || trailerVersion && (!stagingVersion || !trailerFormatEligible(manifest))) throw new Error('Unsupported trailer format.');
   const source = trailerVersion && !manifest.productionPlan ? applyTrailerFormat(manifest) : manifest;

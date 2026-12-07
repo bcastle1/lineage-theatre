@@ -115,13 +115,13 @@ export function verifiedPacedSpeechReceipt(report, manifest) {
       || !verifiedDialoguePerformance(report,manifest,cut,i)) return false;
     if (cut.model === 'scored-wordless-cross-check-v1') {
       const observed = cut.wordlessScore, cue = review.trailerScore;
-      return expected.wordCount===0 && cue?.version===1 && observed?.cueSha256===cue.cueSha256
+      return expected.wordCount===0 && cue && cue.version===manifest.productionPlan.trailerScoreVersion && observed?.cueSha256===cue.cueSha256
         && observed.dryArtifactSha256===cue.inputSha256 && isHash(cut.firstReadSha256) && cut.firstReadSha256!==expected.wordsSha256
         && [observed.drySmallSha256,observed.dryMediumSha256,observed.finalMediumSha256,cut.recognizedSha256].every(value=>value===expected.wordsSha256);
     }
     if (cut.model === 'instrumental-pcm-reconstruction-v1') {
       const observed=cut.wordlessScore, cue=review.trailerScore;
-      return expected.wordCount===0 && cue?.version===1 && observed?.cueSha256===cue.cueSha256
+      return expected.wordCount===0 && cue && cue.version===manifest.productionPlan.trailerScoreVersion && observed?.cueSha256===cue.cueSha256
         && observed.dryArtifactSha256===cue.inputSha256 && observed.finalArtifactSha256===report.sha256
         && observed.startMs===expected.startMs && observed.durationMs===expected.durationMs && expected.durationMs<=30000
         && observed.zeroStereoFrames===expected.durationMs*48 && observed.dryPcmSha256===zeroStereoPcmHash(expected.durationMs)

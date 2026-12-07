@@ -5,7 +5,7 @@ import { constants } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { mediaFileHash } from './media-file-hash.mjs';
-import { usesTrailerScore } from '../api/_lib/trailer-score.mjs';
+import { trailerScoreRecipe,usesTrailerScore } from '../api/_lib/trailer-score.mjs';
 
 const execute = promisify(execFile);
 const soundfont = () => process.env.LINEAGE_SOUNDFONT || '/usr/share/sounds/sf2/FluidR3_GM.sf2';
@@ -64,11 +64,13 @@ async function pictureHash(ffmpeg,path) {
 // separately authorized dry dialogue repair without changing its orchestration.
 export async function createTrailerScore({manifest,manifestHash,work,ffmpeg}) {
   if (!usesTrailerScore(manifest) || hash(JSON.stringify(manifest)) !== manifestHash) throw new Error('Invalid trailer score plan.');
-  const { composeTrailerScore } = await import('./trailer-score-composition.mjs');
+  const version = manifest.productionPlan.trailerScoreVersion;
+  const compose = version === 1 ? (await import('./trailer-score-composition.mjs')).composeTrailerScore
+    : (await import('./trailer-score-orchestral.mjs')).composeOrchestralTrailerScore;
   const duration = manifest.targetDurationSeconds;
   const directory = await mkdtemp(join(work,'trailer-score-'));
   const prefix = name => join(directory,name);
-  const midi = composeTrailerScore({durationSeconds:duration,seed:manifestHash});
+  const midi = compose({durationSeconds:duration,seed:manifestHash});
   if (!Buffer.isBuffer(midi) || midi.length<32 || midi.length>1024*1024) throw new Error('Invalid trailer composition.');
   await writeFile(prefix('composition.mid'),midi,{flag:'wx'});
   await run(synth(),['-ni','-C','0','-R','1','-g','0.4','-r','48000','-T','wav','-O','s16','-F',prefix('performance.wav'),soundfont(),prefix('composition.mid')]);
@@ -86,7 +88,7 @@ export async function createTrailerScore({manifest,manifestHash,work,ffmpeg}) {
   const silence = await ff(['-i',cue,'-af','silencedetect=noise=-52dB:d=1.2','-f','null','-']);
   if (/silence_start:/.test(silence.stderr)) throw new Error('Trailer score has a sustained gap.');
   const [cueSha256,soundfontSha256] = await Promise.all([mediaFileHash(cue),mediaFileHash(soundfont())]);
-  const stem = {version:1,recipe:'original-chamber-score-v1',manifestHash,durationMs:duration*1000,
+  const stem = {version,recipe:trailerScoreRecipe(version),manifestHash,durationMs:duration*1000,
     midiSha256:hash(midi),cueSha256,soundfontSha256,providerGenerationCalls:0};
   let renderNumber = 0;
   return async input => {

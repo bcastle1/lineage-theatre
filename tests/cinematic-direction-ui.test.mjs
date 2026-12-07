@@ -22,6 +22,8 @@ test("new film development offers running time and explains dramatization withou
     for (const duration of [30, 60, 90, 119]) {
       assert.match(develop({ ...film, duration }), /Full Film Coming Soon/);
     }
+    assert.match(develop({ ...film, duration: 60, music: true }), /One orchestral score/);
+    assert.doesNotMatch(develop({ ...film, duration: 60, music: false }), /orchestral score/);
     assert.doesNotMatch(develop({ ...film, duration: 120 }), /Full Film Coming Soon/);
     assert.doesNotMatch(develop({ ...film, duration: 60, outputId: "finished" }), /Full Film Coming Soon/);
     const legacy = develop({ ...film, style: "Documentary", factuality: "documentary" });
