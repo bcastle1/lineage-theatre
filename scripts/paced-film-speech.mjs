@@ -166,12 +166,12 @@ export async function verifyPacedFilmSoundtrack({ manifest, manifestHash, report
     }
     throw failure('SPEECH_SCRIPT_MISMATCH');
   }
-  async function review(path, locallyAuthored = false) {
+  async function review(path, locallyAuthored = false, scored) {
     if (!await stillOwned()) throw failure('WORKER_CLAIM_EXPIRED');
-    async function readCuts(model, indices) {
+    async function readCuts(model, indices, sourcePath = path) {
       let observed;
       const timedIndices = indices.filter(i => openingCuts.has(i) || stagedDialogue(manifest,manifest.shots[i]));
-      try { observed = await transcribe(path, expected, { model, indices, timedIndices }); }
+      try { observed = await transcribe(sourcePath, expected, { model, indices, timedIndices }); }
       catch { throw failure('SPEECH_RECOGNITION_FAILED'); }
       if (!Array.isArray(observed) || observed.length !== indices.length) throw failure('SPEECH_RECOGNITION_FAILED');
       return observed.map((result,j) => {
@@ -209,6 +209,30 @@ export async function verifyPacedFilmSoundtrack({ manifest, manifestHash, report
       }
       if (candidates.length) await verifyNameReadings(candidates, compare);
     }
+    // An instrumental passage can sound like words to a single recognizer.
+    // Recheck only that passage on the released mix and its exact unscored
+    // source. Any corroborated speech stays a mismatch for ordinary repair.
+    const wordless = scored?.proof ? checked.flatMap((cut,i) => !cut.wordCount && cut.recognizedSha256!==cut.wordsSha256 ? [i] : []) : [];
+    if (wordless.length) {
+      if (await studioEditFileHash(scored.dryPath)!==scored.proof.inputSha256 || await studioEditFileHash(path)!==scored.proof.outputSha256)
+        throw failure('SPEECH_AUDIO_EDIT_FAILED');
+      const quiet = text => canonicalSpeech(text || '').length === 0;
+      const finalRead = await readCuts('medium.en',wordless);
+      const candidates = wordless.filter((_,j) => quiet(finalRead[j]));
+      if (candidates.length) {
+        if (!await stillOwned()) throw failure('WORKER_CLAIM_EXPIRED');
+        const small = await readCuts('small.en',candidates,scored.dryPath);
+        if (!await stillOwned()) throw failure('WORKER_CLAIM_EXPIRED');
+        const medium = await readCuts('medium.en',candidates,scored.dryPath);
+        for (const [j,i] of candidates.entries()) {
+          if (!quiet(small[j]) || !quiet(medium[j])) continue;
+          const cut = checked[i], empty = jsonHash([]);
+          checked[i]={...cut,model:'scored-wordless-cross-check-v1',firstReadSha256:cut.recognizedSha256,recognizedSha256:empty,
+            wordlessScore:{cueSha256:scored.proof.cueSha256,dryArtifactSha256:scored.proof.inputSha256,
+              drySmallSha256:empty,dryMediumSha256:empty,finalMediumSha256:empty}};
+        }
+      }
+    }
     return checked;
   }
   const mixScore = usesTrailerScore(manifest) ? await prepareScore({manifest,manifestHash,work,ffmpeg}) : null;
@@ -220,10 +244,10 @@ export async function verifyPacedFilmSoundtrack({ manifest, manifestHash, report
     if (media.sha256 !== mixed.proof.outputSha256 || mixed.proof.inputSha256 !== dry.sha256
       || media.width !== dry.width || media.height !== dry.height || Math.abs(media.frameRate - dry.frameRate) > .000001)
       throw failure('SPEECH_AUDIO_EDIT_FAILED');
-    return {path:mixed.path,media:{...dry,...media},proof:mixed.proof};
+    return {path:mixed.path,dryPath:path,media:{...dry,...media},proof:mixed.proof};
   }
   const first = await withScore(outputPath,report);
-  let selected = first, cuts = await review(first.path), repair = null;
+  let selected = first, cuts = await review(first.path,false,first), repair = null;
   if (staged) repairShots = selectStagedRepairs(manifest, manifestHash, cuts, visualReview);
   async function bindPerformances(replacementPath) {
     if (!staged) return;
@@ -245,7 +269,7 @@ export async function verifyPacedFilmSoundtrack({ manifest, manifestHash, report
     if (final.width !== report.width || final.height !== report.height || Math.abs(final.frameRate - report.frameRate) > .000001)
       throw failure('SPEECH_AUDIO_EDIT_FAILED');
     selected = await withScore(replacement.path,final);
-    cuts = await review(selected.path, true);
+    cuts = await review(selected.path, true,selected);
     if (cuts.some(cut => cut.recognizedSha256 !== cut.wordsSha256 && !cut.nameEvidence)) throw failure('SPEECH_SCRIPT_MISMATCH');
     await bindPerformances(selected.path);
     repair = replacement.repair;

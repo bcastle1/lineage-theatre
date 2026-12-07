@@ -107,6 +107,12 @@ export function verifiedPacedSpeechReceipt(report, manifest) {
     const expected = expectedPacedCut(manifest, manifest.shots[i]);
     if (!cut || !Object.entries(expected).every(([key, value]) => cut[key] === value)
       || !verifiedDialoguePerformance(report,manifest,cut,i)) return false;
+    if (cut.model === 'scored-wordless-cross-check-v1') {
+      const observed = cut.wordlessScore, cue = review.trailerScore;
+      return expected.wordCount===0 && cue?.version===1 && observed?.cueSha256===cue.cueSha256
+        && observed.dryArtifactSha256===cue.inputSha256 && isHash(cut.firstReadSha256) && cut.firstReadSha256!==expected.wordsSha256
+        && [observed.drySmallSha256,observed.dryMediumSha256,observed.finalMediumSha256,cut.recognizedSha256].every(value=>value===expected.wordsSha256);
+    }
     if (cut.model === 'small.en+medium.en-name-proof') return review.source === 'local-authored' && cut.performance?.source!=='retained-native'
       && verifiedNameReads(cut, manifest, manifest.shots[i]);
     return (cut.model === 'small.en' && cut.firstReadSha256 === undefined || cut.model === 'medium.en'

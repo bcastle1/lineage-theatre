@@ -74,6 +74,7 @@ test('the final scored and music-off trailers must actually speak the opening fi
   for (const music of [false,true]) {
     const project={...fictionalOperatorProject(),ancestor:'Mira Stone',title:'The family lamp',duration:60,music};
     project.scenes[0].narration='Mira Stone carries the family lamp.';
+    project.scenes.at(-1).narration='';
     for(const scene of project.scenes)scene.dialogue='';
     const manifest=planSeedanceShots(buildFilmManifest(project).manifest,{trailerVersion:1,trailerScoreVersion:Number(music)});
     const manifestHash=hash(JSON.stringify(manifest)),card=manifest.trailer.endCard,opening=manifest.trailer.opening;
@@ -107,6 +108,36 @@ test('the final scored and music-off trailers must actually speak the opening fi
     assert.ok(observed.every(bytes=>bytes.endsWith(' with original score')===music));
     const stale=structuredClone(verified);delete stale.audioReview.trailerEndCard;
     assert.equal(verifiedPacedSpeechReceipt(stale,manifest),false);
+    if (music) {
+      const silentIndex=manifest.shots.length-1;
+      for (const issue of ['none','final-medium','dry-small','dry-medium']) {
+        await writeFile(outputPath,dry);
+        const checks=[];
+        const contested={...deps,
+          transcribe:async(path,cuts,options)=>{
+            const result=await deps.transcribe(path,cuts,options);
+            const j=options.indices.indexOf(silentIndex);
+            if (j!==-1) {
+              const label=(path===outputPath?'dry-':'final-')+(options.model==='small.en'?'small':'medium');
+              checks.push(label);
+              result[j]=label==='final-small' || label===issue ? 'Unexpected words.' : '';
+            }
+            return result;
+          },
+          build:async()=>{throw new Error('No verified alternate performance in this fixture.');},
+        };
+        if (issue!=='none') {
+          await assert.rejects(verifyPacedFilmSoundtrack(args,contested),{code:'FILM_SPEECH_REVIEW_REQUIRED'});
+          continue;
+        }
+        const reconciled=await verifyPacedFilmSoundtrack(args,contested);
+        assert.deepEqual(checks,['final-small','final-medium','dry-small','dry-medium']);
+        assert.equal(reconciled.audioReview.cuts[silentIndex].model,'scored-wordless-cross-check-v1');
+        assert.equal(verifiedPacedSpeechReceipt(reconciled,manifest),true);
+        const altered=structuredClone(reconciled);altered.audioReview.cuts[silentIndex].wordlessScore.dryArtifactSha256=hash('other source');
+        assert.equal(verifiedPacedSpeechReceipt(altered,manifest),false);
+      }
+    }
     await writeFile(outputPath,dry);delay=1700;
     await assert.rejects(verifyPacedFilmSoundtrack(args,deps),{code:'FILM_SPEECH_REVIEW_REQUIRED'});
   }
