@@ -25,7 +25,7 @@ import { type Source, type Scene, type Theme, type FilmPaymentReference, formatD
 import FilmCheckout from "./FilmCheckout";
 import type { FilmOrder } from "./checkout-contract";
 import { getSourceObjectUrl } from "../lib/storage";
-import { editableScreenplayDraft } from "./screenplay-import";
+import { editableScreenplayDraft, isShortTrailerDraft } from "./model";
 
 import type { Capabilities, StepProps } from "./Workspace";
 
@@ -318,21 +318,17 @@ export function DirectionStep({
                 />
                 <span>{formatDuration(s)}</span>
                 <small>
-                  {!runningTimes.includes(s)
-                    ? "Kept from this draft"
-                    : s === 120
-                      ? "Short film · recommended"
-                      : s <= 60
-                        ? "Trailer"
-                        : "Extended family story"}
+                  {s < 120 ? "Trailer" : s === 120 ? "Short film · recommended"
+                    : runningTimes.includes(s) ? "Extended family story" : "Kept from this draft"}
                 </small>
               </label>
             ))}
           </div>
         </fieldset>
         <p className="field-note">
-          Final running time and available film quality will be confirmed before you
-          approve production.
+          {isShortTrailerDraft(film)
+            ? "Your trailer opens with a narrator introducing the person and their story. It ends with your film title and “Full Film Coming Soon”."
+            : "Final running time and available film quality will be confirmed before you approve production."}
         </p>
       </div>
       <div className="ai-consent">

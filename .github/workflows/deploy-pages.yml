@@ -41,12 +41,13 @@ jobs:
       - name: Install media test runtime
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends ffmpeg
+          sudo apt-get install --yes --no-install-recommends ffmpeg fluidsynth fluid-soundfont-gm
 
       - name: Authentication, story and source tests
         run: pnpm test
         env:
           FFMPEG_PATH: ffmpeg
+          LINEAGE_TEST_TRAILER_MEDIA: "1"
 
       # Offline workflow simulator: real handlers over loopback with in-memory
       # storage and in-process fakes for fal, the worker and QuickBooks. The

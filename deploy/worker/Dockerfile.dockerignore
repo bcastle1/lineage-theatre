@@ -13,6 +13,7 @@
 !scripts/test-kling-production.mjs
 !scripts/test-kling-quality.mjs
 !scripts/assemble-film.mjs
+!scripts/trailer-end-card.mjs
 !scripts/check-worker-runtime.mjs
 !scripts/check-hosted-reversals.mjs
 !scripts/paid-film-delivery-worker.mjs
@@ -22,6 +23,8 @@
 !scripts/apply-studio-review-edit.mjs
 !scripts/transcribe-film.py
 !scripts/paced-film-speech.mjs
+!scripts/trailer-score.mjs
+!scripts/trailer-score-composition.mjs
 !scripts/dialogue-performance.mjs
 !scripts/media-file-hash.mjs
 !scripts/transcribe-paced-film.py

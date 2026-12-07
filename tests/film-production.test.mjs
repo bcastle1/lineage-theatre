@@ -631,7 +631,7 @@ test('new paid plans pin Seedance at preparation, quote the same plan and send o
   };
   const rates = { videoMicroUsdPerSecond: 1200000, referenceMicroUsd: 0, expiresAt: new Date(at + 360000).toISOString() };
   await data.writeRecordImpl('production/worker-health.json',{ready:true,model:'seedance',recipe:SEEDANCE_RECIPE_VERSION,
-    deliveryChecksVersion:1,visualChecksVersion:1,pacedSpeechVersion:1,stagingVersion:1,cutGroundingVersion:2,checkedAt:new Date(at).toISOString()});
+    deliveryChecksVersion:1,visualChecksVersion:1,pacedSpeechVersion:1,stagingVersion:1,cutGroundingVersion:2,trailerVersion:1,trailerScoreVersion:1,checkedAt:new Date(at).toISOString()});
   const provider = createFalProductionAdapter({ qualification: testSeedanceQualification(), key: 'offline-only',
     now: () => at, read: data.readRecordImpl, client, pricing: async () => rates });
   const service = createFilmProductionService({ ...data, adapter: provider, now: () => at,

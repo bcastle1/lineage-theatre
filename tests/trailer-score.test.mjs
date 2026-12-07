@@ -1,0 +1,113 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { createHash } from 'node:crypto';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { buildFilmManifest,fictionalOperatorProject } from '../api/_lib/film-production.mjs';
+import { planSeedanceShots,savedSeedancePlanningOptions } from '../api/_lib/kling-film-plan.mjs';
+import { falShotInput } from '../api/_lib/fal-production.mjs';
+import { trailerScoreEligible,verifiedTrailerScore } from '../api/_lib/trailer-score.mjs';
+import { createTrailerScore,hasTrailerScoreRuntime,trailerScoreFilters } from '../scripts/trailer-score.mjs';
+import { verifyFilmMedia } from '../scripts/assemble-film.mjs';
+import { verifyPacedFilmSoundtrack } from '../scripts/paced-film-speech.mjs';
+import { verifiedPacedSpeechReceipt } from '../api/_lib/paced-speech-receipt.mjs';
+
+const execute=promisify(execFile);
+const ffmpeg=process.env.FFMPEG_PATH||'ffmpeg';
+const hash=value=>createHash('sha256').update(value).digest('hex');
+const source=duration=>buildFilmManifest({...fictionalOperatorProject(),duration,music:true}).manifest;
+
+test('new short score separates provider performances from music and historical preparations reproduce their original native score request',()=>{
+  for (const duration of [15,30,45,60,90,119,120]) {
+    const base=source(duration), scored=planSeedanceShots(base,{trailerScoreVersion:1}), old=planSeedanceShots(base);
+    assert.equal(trailerScoreEligible(base),true);
+    const request=plan=>falShotInput(plan,plan.shots[0],'seedance').prompt;
+    assert.match(request(scored),/No music, singing/);
+    assert.match(request(old),/Low instrumental score/);
+    assert.deepEqual(planSeedanceShots(base,savedSeedancePlanningOptions(old)),old);
+    assert.deepEqual(planSeedanceShots(base,savedSeedancePlanningOptions(scored)),scored);
+  }
+  for (const base of [source(121),{...source(60),style:'Documentary'},{...source(60),sound:{musicRequested:false}}])
+    assert.throws(()=>planSeedanceShots(base,{trailerScoreVersion:1}),/Unsupported trailer score/);
+});
+
+test('actual mix ducks the instrumental under dialogue and keeps the production voice at its original level',async t=>{
+  const work=await mkdtemp(join(tmpdir(),'trailer-duck-'));t.after(()=>rm(work,{recursive:true,force:true}));
+  const shots=[{startMs:0,targetDurationMs:2000},{startMs:2000,targetDurationMs:3000,dialogue:'Mira: Come home.'},{startMs:5000,targetDurationMs:3000}];
+  const filter=trailerScoreFilters(shots);
+  const path=join(work,'mix.wav');
+  await execute(ffmpeg,['-v','error','-f','lavfi','-i',"aevalsrc='if(between(t,2,5),0.3*sin(2*PI*1200*t),0)':s=48000:d=8",
+    '-f','lavfi','-i','aevalsrc=0.12*sin(2*PI*400*t):s=48000:d=8','-filter_complex',filter,'-map','[final]','-c:a','pcm_f32le',path]);
+  const {stdout}=await execute(ffmpeg,['-v','error','-i',path,'-ac','1','-ar','48000','-f','f32le','-'],{encoding:'buffer',maxBuffer:3e6});
+  function toneAt(seconds,hz) {
+    let x=0,y=0;const count=12000,start=Math.round(seconds*48000);
+    for(let i=0;i<count;i++){const v=stdout.readFloatLE((start+i)*4),p=2*Math.PI*hz*i/48000;x+=v*Math.cos(p);y+=v*Math.sin(p);}
+    return Math.hypot(x,y)*2/count;
+  }
+  const open=toneAt(1,400),spoken=toneAt(3.5,400),release=toneAt(7,400);
+  assert.ok(open>0.09 && spoken<open*.6 && spoken>0.006 && release>open*.9,'audible, ducked and recovered bed');
+  assert.ok(Math.abs(toneAt(3.5,1200)-.3)<.025,'preserved native voice');
+});
+
+test('the final scored and music-off trailers must actually speak the opening first and retain verified end lettering',async t=>{
+  const work=await mkdtemp(join(tmpdir(),'trailer-final-'));t.after(()=>rm(work,{recursive:true,force:true}));
+  for (const music of [false,true]) {
+    const project={...fictionalOperatorProject(),ancestor:'Mira Stone',title:'The family lamp',duration:60,music};
+    project.scenes[0].narration='Mira Stone carries the family lamp.';
+    for(const scene of project.scenes)scene.dialogue='';
+    const manifest=planSeedanceShots(buildFilmManifest(project).manifest,{trailerVersion:1,trailerScoreVersion:Number(music)});
+    const manifestHash=hash(JSON.stringify(manifest)),card=manifest.trailer.endCard,opening=manifest.trailer.opening;
+    const outputPath=join(work,'film-'+music+'.mp4'),dry=Buffer.from('synthetic original production video');
+    const media=bytes=>({manifestHash,sha256:hash(bytes),sizeBytes:bytes.length,width:320,height:180,frameRate:24,durationSeconds:60});
+    const report={...media(dry),trailerEndCard:{version:1,verified:true,samples:2,startMs:card.startMs,endMs:card.endMs}};
+    const args={manifest,manifestHash,report,outputPath,work,ffmpeg,stillOwned:async()=>true};
+    let delay=0;
+    const observed=[];
+    const deps={
+      prepareScore:async()=>{assert.equal(music,true);return async input=>{
+        const source=await readFile(input),mixed=Buffer.concat([source,Buffer.from(' with original score')]),path=join(work,'mixed.mp4');
+        await writeFile(path,mixed);
+        return {path,proof:{version:1,recipe:'original-chamber-score-v1',manifestHash,durationMs:60000,midiSha256:hash('midi'),
+          cueSha256:hash('cue'),soundfontSha256:hash('font'),videoStreamSha256:hash('picture'),inputSha256:hash(source),outputSha256:hash(mixed),providerGenerationCalls:0}};
+      };},
+      inspect:async({path})=>media(await readFile(path)),
+      transcribe:async(path,_cuts,{indices,timedIndices})=>{
+        observed.push(await readFile(path,'utf8'));
+        return indices.map(i=>{const s=manifest.shots[i],text=s.narration,words=text.split(/\s+/).filter(Boolean);
+          if(!timedIndices.includes(i))return text;
+          return {text,words:words.map((word,j)=>({word,fromMs:delay+100+j*270,toMs:delay+250+j*270}))};
+        });
+      },
+      build:()=>assert.fail('Should preserve the native spoken performance.'),
+    };
+    await writeFile(outputPath,dry);
+    const verified=await verifyPacedFilmSoundtrack(args,deps);
+    assert.equal(verifiedPacedSpeechReceipt(verified,manifest),true);assert.ok(opening.durationMs>=2500);
+    assert.equal(Boolean(verified.audioReview.trailerScore),music);
+    assert.ok(observed.every(bytes=>bytes.endsWith(' with original score')===music));
+    const stale=structuredClone(verified);delete stale.audioReview.trailerEndCard;
+    assert.equal(verifiedPacedSpeechReceipt(stale,manifest),false);
+    await writeFile(outputPath,dry);delay=1700;
+    await assert.rejects(verifyPacedFilmSoundtrack(args,deps),{code:'FILM_SPEECH_REVIEW_REQUIRED'});
+  }
+});
+
+test('the packaged instruments render one complete stereo cue and preserve the reviewed picture bitstream',async t=>{
+  if (!await hasTrailerScoreRuntime()) return t.skip('Worker FluidSynth and licensed FluidR3 soundfont are required.');
+  const work=await mkdtemp(join(tmpdir(),'trailer-score-'));t.after(()=>rm(work,{recursive:true,force:true}));
+  const manifest=planSeedanceShots(source(15),{trailerScoreVersion:1}),manifestHash=hash(JSON.stringify(manifest));
+  const mix=await createTrailerScore({manifest,manifestHash,work,ffmpeg});
+  const dry=join(work,'dry.mp4');
+  await execute(ffmpeg,['-v','error','-f','lavfi','-i','color=black:s=320x180:r=24','-f','lavfi','-i','anullsrc=r=48000:cl=stereo',
+    '-t','15','-c:v','libx264','-c:a','aac',dry]);
+  const {path,proof}=await mix(dry),report=await verifyFilmMedia({manifest,manifestHash,path,ffmpeg});
+  assert.equal(verifiedTrailerScore({...report,audioReview:{trailerScore:proof}},manifest),true);
+  assert.equal(verifiedTrailerScore({...report,audioReview:{}},manifest),false);
+  assert.equal(verifiedTrailerScore({...report,audioReview:{trailerScore:{...proof,outputSha256:proof.inputSha256}}},manifest),false);
+  assert.ok(Math.abs(report.durationSeconds-15)<.1);
+  const {stderr}=await execute(ffmpeg,['-hide_banner','-i',path,'-af','silencedetect=noise=-55dB:d=1','-f','null','-']);
+  assert.doesNotMatch(stderr,/silence_start:/);
+});

@@ -7,6 +7,8 @@ import { fileURLToPath } from "node:url";
 import { verifiedMediaProfile } from "../api/_lib/media-profile.mjs";
 import { mediaFileHash } from './media-file-hash.mjs';
 import { parsedAssemblyOverlays, FILM_DISCLOSURE } from '../api/_lib/film-overlays.mjs';
+import { validateTrailerFormat } from '../api/_lib/trailer-format.mjs';
+import { trailerEndEvents, verifyTrailerEndCard } from './trailer-end-card.mjs';
 
 async function run(binary, args, onStderrLine, cwd) {
   return new Promise((resolveRun, reject) => {
@@ -146,12 +148,16 @@ const assTime = ms => {
 const assText = text => text.replaceAll('\\', '＼').replaceAll('{', '｛').replaceAll('}', '｝').replace(/[\r\n\u0000-\u001f]/g, ' ');
 export function filmOverlayAss(manifest) {
   const events = [];
+  const trailer = validateTrailerFormat(manifest);
+  const label = text => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
   for (const shot of manifest.shots) {
     const captions = parsedAssemblyOverlays(shot.visual), seen = new Set();
     const part = shot.scenePart ?? 1, parts = shot.sceneParts ?? 1;
     if (captions.length && (!Number.isSafeInteger(part) || !Number.isSafeInteger(parts) || part < 1 || part > parts || parts > 200))
       throw new Error('The saved title direction has an invalid scene-part timeline.');
     for (const caption of captions) {
+      if (trailer && caption.style === 'EndCard' && shot === manifest.shots.at(-1)
+        && [trailer.endCard.title,trailer.endCard.subtitle,`${trailer.endCard.title} ${trailer.endCard.subtitle}`].some(text => label(text) === label(caption.text))) continue;
       // Split production cuts retain the original scene direction. Ordinary
       // titles appear once; the end card occupies the last four seconds.
       if ((caption.style === 'EndCard' ? part !== parts : part !== 1) || seen.has(caption.text)) continue;
@@ -170,6 +176,7 @@ export function filmOverlayAss(manifest) {
     events.push(`Dialogue: 1,${start},${end},DisclosureBand,,0,0,0,,{\\an7\\pos(0,945)\\bord0\\shad0\\p1}m 0 0 l 1920 0 l 1920 135 l 0 135{\\p0}`);
     events.push(`Dialogue: 2,${start},${end},Disclosure,,0,0,0,,${DISCLOSURE}`);
   }
+  if (trailer) events.push(...trailerEndEvents(trailer.endCard, assTime, assText));
   if (!events.length) return null;
   return `[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\nWrapStyle: 0\nScaledBorderAndShadow: yes\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Location,DejaVu Sans,38,&H00FFFFFF,&H00FFFFFF,&H80000000,&H80000000,0,0,0,0,100,100,0,0,3,10,0,7,80,80,70,1\nStyle: Opening,DejaVu Sans,64,&H00FFFFFF,&H00FFFFFF,&H80000000,&H80000000,0,0,0,0,100,100,0,0,3,12,0,5,180,180,70,1\nStyle: Title,DejaVu Sans,42,&H00FFFFFF,&H00FFFFFF,&H80000000,&H80000000,0,0,0,0,100,100,0,0,3,10,0,8,180,180,70,1\nStyle: EndCard,DejaVu Sans,52,&H00FFFFFF,&H00FFFFFF,&H80000000,&H80000000,0,0,0,0,100,100,0,0,3,12,0,5,180,180,70,1\nStyle: DisclosureBand,DejaVu Sans,1,&H00000000,&H00000000,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1\nStyle: Disclosure,DejaVu Sans,34,&H00FFFFFF,&H00FFFFFF,&H90000000,&H90000000,0,0,0,0,100,100,0,0,3,12,0,2,180,180,70,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n${events.join('\n')}\n`;
 }
@@ -235,6 +242,7 @@ export async function assembleFilm({ manifest, manifestHash, clips, outputPath, 
   if (audio.durationSeconds < manifest.targetDurationSeconds - 0.1) throw new Error("The assembled audio is shorter than the reviewed film.");
   const sizeBytes = (await stat(output)).size, sha256 = await mediaFileHash(output);
   const report = { manifestHash, playable: true, technicalSample, verification: "FFmpeg fully decoded every source and the assembled output", ...info, contentType: "video/mp4", sizeBytes, sha256, outputPath: output };
+  if (manifest.trailer) report.trailerEndCard = await verifyTrailerEndCard({ffmpeg,outputPath:output,card:manifest.trailer.endCard,ass:overlays,...profile});
   await writeFile(`${output}.vtt`, filmCaptions(manifest), { flag: "wx" });
   if (seedance) report.audioReview = { passed: true, source: clips.some(clip => clip.studioInsert) ? 'seedance-and-studio' : 'seedance-native', verification: 'audio-decode-and-duration', transcriptVerified: false };
   await writeFile(`${output}.verification.json`, JSON.stringify(report, null, 2), { flag: "wx" });

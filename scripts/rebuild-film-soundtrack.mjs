@@ -153,7 +153,9 @@ function buildLocal(plan, directory, { python, ffmpeg, fluidsynth, modelDirector
 
 export async function synthesizePacedSoundtrack({ manifest, manifestHash, voices, directory, ffmpeg, repairShots }) {
   requireValue(manifest?.productionPlan?.provider === 'seedance' && manifest.productionPlan.pacingVersion === 1, 'INPUT_INVALID');
-  const plan = soundtrackPlan({ manifest, manifestHash, ...voices });
+  // The full-film score is mixed once after any authorized dialogue repair.
+  const plan = soundtrackPlan({ manifest, manifestHash, ...voices,
+    ...(manifest.productionPlan.trailerScoreVersion === 1 ? { music: false } : {}) });
   if (repairShots) {
     requireValue(manifest.productionPlan.stagingVersion === 1 && repairShots instanceof Set && repairShots.size > 0
       && [...repairShots].every(id => plan.scenes.some(scene => scene.shotId === id)), 'INPUT_INVALID');

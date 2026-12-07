@@ -361,7 +361,7 @@ async function interruptedFilm({ historical = false, rejection = true, replaceme
   const lines = ['They loosen the soil.', 'Rain fills the furrows.', 'The first shoots appear.', 'They gather the harvest.'];
   project.scenes.forEach((scene, index) => { scene.narration = lines[index]; scene.dialogue = ''; });
   h.seed('production/worker-health.json', { version: 1, ready: true, model: 'seedance', recipe: SEEDANCE_RECIPE_VERSION,
-    preRenderAuthorizationVersion: 1, deliveryChecksVersion: 1, pacedSpeechVersion: 1, stagingVersion: 1, cutGroundingVersion: 2, checkedAt: new Date(time).toISOString() });
+    preRenderAuthorizationVersion: 1, deliveryChecksVersion: 1, pacedSpeechVersion: 1, stagingVersion: 1, cutGroundingVersion: 2, trailerVersion:1,trailerScoreVersion:1,checkedAt: new Date(time).toISOString() });
   const plan = await film.prepare({ email, project, idempotencyKey: 'four-scene-offline-recovery', preparationConsent: true });
   await service.start(actor, { preparedId: plan.id, productionConsent: true, acceptedPriceCents: 1500 });
   const ticketPath = `production/queue/${digest(email)}/${plan.id}.json`, jobPath = h.jobPath(plan.id);
@@ -543,7 +543,7 @@ test('real production and queue services render the immutable unpaid plan once, 
     verifyReservation:async input=>{reservationChecks++;assert.deepEqual(input,reservedInput);return true;},
   }});
   h.seed('production/worker-health.json',{version:1,ready:true,model:'seedance',recipe:SEEDANCE_RECIPE_VERSION,
-    preRenderAuthorizationVersion:1,deliveryChecksVersion:1,pacedSpeechVersion:1,stagingVersion:1,cutGroundingVersion:2,checkedAt:new Date(time).toISOString()});
+    preRenderAuthorizationVersion:1,deliveryChecksVersion:1,pacedSpeechVersion:1,stagingVersion:1,cutGroundingVersion:2,trailerVersion:1,trailerScoreVersion:1,checkedAt:new Date(time).toISOString()});
   const plan=await film.prepare({email,project:fictionalOperatorProject(),idempotencyKey:'new-render-first-pipeline',preparationConsent:true});
   await preRender.start(actor,{preparedId:plan.id,productionConsent:true,acceptedPriceCents:1500});
   const queue=createProductionQueue({read:h.read,write:h.write,film,now:()=>time}),path=`production/queue/${digest(email)}/${plan.id}.json`;

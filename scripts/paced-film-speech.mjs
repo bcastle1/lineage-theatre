@@ -8,12 +8,14 @@ import { markFinishingFailure } from '../api/_lib/film-finishing-diagnostics.mjs
 import { standardFilmVoices, constructionFiles } from './automatic-film-soundtrack.mjs';
 import { synthesizePacedSoundtrack } from './rebuild-film-soundtrack.mjs';
 import { pacedSeedance, expectedPacedCut, verifiedPacedSpeechReceipt, canonicalSpeech, pacedSpeechMethod,
-  pacedNameTokens, speechWordHash, speechSequenceHash } from '../api/_lib/paced-speech-receipt.mjs';
+  pacedNameTokens, speechWordHash, speechSequenceHash, verifiedTrailerOpening, verifiedTrailerEndCard } from '../api/_lib/paced-speech-receipt.mjs';
 import { exactNamePhonemes } from './repair-name-proof.mjs';
 import { verifyFilmMedia } from './assemble-film.mjs';
 import { mediaFileHash as studioEditFileHash } from './media-file-hash.mjs';
 import { stagedFilm, stagedDialogue } from '../api/_lib/dialogue-performance.mjs';
 import { selectStagedRepairs, makeDialoguePerformance, measureRetainedDialogue } from './dialogue-performance.mjs';
+import { usesTrailerScore } from '../api/_lib/trailer-score.mjs';
+import { createTrailerScore } from './trailer-score.mjs';
 
 const execute = promisify(execFile);
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -129,18 +131,46 @@ async function verifyNameReadings(candidates, compare) {
 
 export async function verifyPacedFilmSoundtrack({ manifest, manifestHash, report, outputPath, work, ffmpeg, stillOwned, visualReview=report?.visualReview },
   { transcribe = recognize, build = rebuild, inspect = verifyFilmMedia, compare = exactNamePhonemes,
-    measure = measureRetainedDialogue } = {}) {
+    measure = measureRetainedDialogue, prepareScore = createTrailerScore } = {}) {
   if (!pacedSeedance(manifest) || jsonHash(manifest) !== manifestHash || report.manifestHash !== manifestHash
     || !isHash(report.sha256)) throw failure('SPEECH_SHOT_INVALID');
   if (!await stillOwned()) throw failure('WORKER_CLAIM_EXPIRED');
   const expected = manifest.shots.map(shot => expectedPacedCut(manifest, shot));
+  if (!verifiedTrailerEndCard(report.trailerEndCard,manifest)) throw failure('SPEECH_SHOT_INVALID');
   const staged = stagedFilm(manifest), timed = new Map();
+  const openingWords = manifest.trailer ? canonicalSpeech(manifest.trailer.opening.text) : [];
+  const openingCuts = new Set();
+  if (openingWords.length) {
+    let count = 0;
+    for (const [i,cut] of expected.entries()) {
+      if (!cut.wordCount) continue;
+      openingCuts.add(i); count += cut.wordCount;
+      if (count > openingWords.length) break;
+    }
+  }
   let repairShots;
+  function openingProof() {
+    if (!openingWords.length) return undefined;
+    const observations = [...openingCuts].flatMap(i => (timed.get(i) || []).map(w => ({
+      text:w.word,start:expected[i].startMs+w.fromMs,end:expected[i].startMs+w.toMs,
+    })));
+    // Whisper may attach punctuation to words or split hyphenated names.
+    // Canonicalize the whole prefix, including compound numbers, before
+    // binding its actual first/last timestamps to the screenplay.
+    for (let end=0; end<Math.min(observations.length,64); end++) {
+      const heard = canonicalSpeech(observations.slice(0,end+1).map(w=>w.text).join(' '));
+      if (speechSequenceHash(heard) !== speechSequenceHash(openingWords)) continue;
+      const proof = {version:1,wordsSha256:speechSequenceHash(heard),wordCount:heard.length,firstWordMs:observations[0].start,
+        lastWordMs:observations[end].end,nextWordMs:observations[end+1]?.start ?? null};
+      if (verifiedTrailerOpening(proof,manifest,expected)) return proof;
+    }
+    throw failure('SPEECH_SCRIPT_MISMATCH');
+  }
   async function review(path, locallyAuthored = false) {
     if (!await stillOwned()) throw failure('WORKER_CLAIM_EXPIRED');
     async function readCuts(model, indices) {
       let observed;
-      const timedIndices = indices.filter(i => stagedDialogue(manifest,manifest.shots[i]));
+      const timedIndices = indices.filter(i => openingCuts.has(i) || stagedDialogue(manifest,manifest.shots[i]));
       try { observed = await transcribe(path, expected, { model, indices, timedIndices }); }
       catch { throw failure('SPEECH_RECOGNITION_FAILED'); }
       if (!Array.isArray(observed) || observed.length !== indices.length) throw failure('SPEECH_RECOGNITION_FAILED');
@@ -181,7 +211,19 @@ export async function verifyPacedFilmSoundtrack({ manifest, manifestHash, report
     }
     return checked;
   }
-  let cuts = await review(outputPath), repair = null, verified = report;
+  const mixScore = usesTrailerScore(manifest) ? await prepareScore({manifest,manifestHash,work,ffmpeg}) : null;
+  async function withScore(path, dry) {
+    if (!mixScore) return {path, media:dry};
+    if (!await stillOwned()) throw failure('WORKER_CLAIM_EXPIRED');
+    const mixed = await mixScore(path);
+    const media = await inspect({manifest,manifestHash,path:mixed.path,ffmpeg});
+    if (media.sha256 !== mixed.proof.outputSha256 || mixed.proof.inputSha256 !== dry.sha256
+      || media.width !== dry.width || media.height !== dry.height || Math.abs(media.frameRate - dry.frameRate) > .000001)
+      throw failure('SPEECH_AUDIO_EDIT_FAILED');
+    return {path:mixed.path,media:{...dry,...media},proof:mixed.proof};
+  }
+  const first = await withScore(outputPath,report);
+  let selected = first, cuts = await review(first.path), repair = null;
   if (staged) repairShots = selectStagedRepairs(manifest, manifestHash, cuts, visualReview);
   async function bindPerformances(replacementPath) {
     if (!staged) return;
@@ -189,7 +231,7 @@ export async function verifyPacedFilmSoundtrack({ manifest, manifestHash, report
       if (!stagedDialogue(manifest,shot)) continue;
       if (!await stillOwned()) throw failure('WORKER_CLAIM_EXPIRED');
       const source=!replacementPath ? 'native-pair' : repairShots.has(shot.id) ? 'offscreen-local' : 'retained-native';
-      const measurement=source==='retained-native' ? await measure(outputPath,replacementPath,shot,ffmpeg) : undefined;
+      const measurement=source==='retained-native' ? await measure(first.path,replacementPath,shot,ffmpeg) : undefined;
       cuts[index].performance = makeDialoguePerformance({manifest,manifestHash,index,visualReview,source,timed:timed.get(index),measurement});
     }
   }
@@ -202,20 +244,25 @@ export async function verifyPacedFilmSoundtrack({ manifest, manifestHash, report
     const final = await inspect({ manifest, manifestHash, path: replacement.path, ffmpeg });
     if (final.width !== report.width || final.height !== report.height || Math.abs(final.frameRate - report.frameRate) > .000001)
       throw failure('SPEECH_AUDIO_EDIT_FAILED');
-    cuts = await review(replacement.path, true);
+    selected = await withScore(replacement.path,final);
+    cuts = await review(selected.path, true);
     if (cuts.some(cut => cut.recognizedSha256 !== cut.wordsSha256 && !cut.nameEvidence)) throw failure('SPEECH_SCRIPT_MISMATCH');
-    await bindPerformances(replacement.path);
-    if (await studioEditFileHash(replacement.path) !== final.sha256 || !await stillOwned()) throw failure('SPEECH_AUDIO_EDIT_FAILED');
-    await rename(replacement.path, outputPath);
+    await bindPerformances(selected.path);
     repair = replacement.repair;
-    verified = { ...report, sha256: final.sha256, sizeBytes: final.sizeBytes, durationSeconds: final.durationSeconds };
   } else await bindPerformances();
+  const verified = { ...report, sha256:selected.media.sha256, sizeBytes:selected.media.sizeBytes, durationSeconds:selected.media.durationSeconds };
+  if (selected.path !== outputPath) {
+    if (await studioEditFileHash(selected.path) !== verified.sha256 || !await stillOwned()) throw failure('SPEECH_AUDIO_EDIT_FAILED');
+    await rename(selected.path,outputPath);
+  }
   if ((await stat(outputPath)).size !== verified.sizeBytes || await studioEditFileHash(outputPath) !== verified.sha256)
     throw failure('SPEECH_AUDIO_EDIT_FAILED');
   const result = { ...verified, ...(staged ? {visualReview}:{}), audioReview: { version: 1, passed: true,
     source: repair ? 'local-authored' : report.audioReview?.source === 'seedance-and-studio' ? 'seedance-and-studio' : 'seedance-native',
     verification: pacedSpeechMethod, transcriptVerified: true, recognizer: 'faster-whisper', manifestHash,
-    artifactSha256: verified.sha256, originalArtifactSha256: report.sha256, providerGenerationCalls: 0, cuts, repair } };
+    artifactSha256: verified.sha256, originalArtifactSha256: first.media.sha256, providerGenerationCalls: 0, cuts, repair,
+    ...(selected.proof ? {trailerScore:selected.proof} : {}),
+    ...(openingWords.length ? {trailerOpening:openingProof(),trailerEndCard:report.trailerEndCard} : {}) } };
   if (!verifiedPacedSpeechReceipt(result, manifest)) throw failure('SPEECH_REVIEW_REQUIRED');
   return result;
 }

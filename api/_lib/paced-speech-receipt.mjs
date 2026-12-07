@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { intendedSpeechText, repairCardinalSpan } from '../../shared/film-speech-words.mjs';
 import { verifiedDialoguePerformance } from './dialogue-performance.mjs';
+import { verifiedTrailerScore } from './trailer-score.mjs';
+import { validateTrailerFormat } from './trailer-format.mjs';
 import { STUDIO_INSERT_ASSET } from './studio-insert-asset.mjs';
 
 const jsonHash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -9,6 +11,25 @@ export const speechSequenceHash = words => jsonHash(words.map(speechWordHash));
 const isHash = value => /^[a-f0-9]{64}$/.test(value || '');
 export const pacedSpeechMethod = 'final-aac-shot-transcription-v1';
 export const pacedSeedance = manifest => manifest?.productionPlan?.provider === 'seedance' && manifest.productionPlan.pacingVersion === 1;
+
+export function verifiedTrailerOpening(proof,manifest,cuts) {
+  let trailer;
+  try { trailer = validateTrailerFormat(manifest); } catch { return false; }
+  if (!trailer) return proof === undefined;
+  const words = canonicalSpeech(trailer.opening.text);
+  const hasNext = cuts.reduce((sum,cut)=>sum+cut.wordCount,0)>words.length;
+  return proof?.version === 1 && proof.wordsSha256 === speechSequenceHash(words) && proof.wordCount === words.length
+    && Number.isInteger(proof.firstWordMs) && proof.firstWordMs >= 0 && proof.firstWordMs <= 1200
+    && Number.isInteger(proof.lastWordMs) && proof.lastWordMs > proof.firstWordMs && proof.lastWordMs <= trailer.opening.durationMs+350
+    && (hasNext ? Number.isInteger(proof.nextWordMs) && proof.nextWordMs >= Math.max(proof.lastWordMs-100,trailer.opening.durationMs-350)
+      && proof.nextWordMs <= manifest.targetDurationSeconds*1000 : proof.nextWordMs === null);
+}
+
+export function verifiedTrailerEndCard(proof,manifest) {
+  const card = manifest.trailer?.endCard;
+  return !card ? proof === undefined : proof?.version === 1 && proof.verified === true && proof.samples === 2
+    && proof.startMs === card.startMs && proof.endMs === card.endMs;
+}
 
 export function canonicalSpeech(text) {
   const tokens = text.normalize('NFKD').toLowerCase().replace(/\p{M}/gu, '')
@@ -61,11 +82,12 @@ function verifiedNameReads(cut, manifest, shot) {
 export function verifiedPacedSpeechReceipt(report, manifest) {
   const review = report?.audioReview;
   if (!pacedSeedance(manifest) || !Array.isArray(manifest.shots) || !manifest.shots.length || manifest.shots.length > 200
-    || !review || !isHash(report.sha256) || report.manifestHash !== jsonHash(manifest) || review.version !== 1 || review.passed !== true
+    || !review || !isHash(report.sha256) || report.manifestHash !== jsonHash(manifest) || !verifiedTrailerScore(report, manifest) || review.version !== 1 || review.passed !== true
     || review.verification !== pacedSpeechMethod || review.transcriptVerified !== true || review.recognizer !== 'faster-whisper'
     || review.manifestHash !== report.manifestHash || review.artifactSha256 !== report.sha256
     || !isHash(review.originalArtifactSha256) || !['seedance-native', 'seedance-and-studio', 'local-authored'].includes(review.source)
     || review.providerGenerationCalls !== 0 || !Array.isArray(review.cuts) || review.cuts.length !== manifest.shots.length) return false;
+  if (!verifiedTrailerOpening(review.trailerOpening,manifest,review.cuts) || !verifiedTrailerEndCard(review.trailerEndCard,manifest)) return false;
   const inserted = report.visualReview?.shots?.filter(shot => shot.studioInsert?.role === 'current') || [];
   if (inserted.length || review.source === 'seedance-and-studio') {
     const proof = inserted[0], shot = manifest.shots.find(shot => shot.id === proof?.shotId);

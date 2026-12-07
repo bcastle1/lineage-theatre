@@ -79,7 +79,7 @@ async function preRenderFixture({ pacingVersion = 1 } = {}) {
     createdAt: TIME, updatedAt: TIME };
   h.put(productionJobPath(EMAIL, job.id), job);
   h.put("production/worker-health.json", { version: 1, ready: true, model: "seedance", recipe: job.provider.recipe,
-    preRenderAuthorizationVersion: 1, deliveryChecksVersion: 1, pacedSpeechVersion: 1, stagingVersion: 1, cutGroundingVersion: 2, checkedAt: TIME });
+    preRenderAuthorizationVersion: 1, deliveryChecksVersion: 1, pacedSpeechVersion: 1, stagingVersion: 1, cutGroundingVersion: 2, trailerVersion:1,trailerScoreVersion:1,checkedAt: TIME });
   const preRender = createFilmPreRenderService({ ...h.deps,
     env: { QUICKBOOKS_ENVIRONMENT: "production", LINEAGE_PAYMENT_ACCESS: "approved" },
     film: { getPrepared: async ({ email, id }) => clone(h.records.get(productionJobPath(email, id))?.value),

@@ -215,6 +215,8 @@ export function createFilmProductionService(dependencies = {}) {
       return { manifest, manifestHash: hash(manifest) };
     } catch (error) {
       if (error instanceof ProductionPhotoError) throw new FilmProductionError(error.message, error.status, error.code);
+      if (error?.status === 422 && ['INVALID_TRAILER_FORMAT','FILM_SPEECH_TOO_LONG'].includes(error.code))
+        throw new FilmProductionError(error.message,error.status,error.code);
       throw error;
     }
   }
@@ -262,7 +264,11 @@ export function createFilmProductionService(dependencies = {}) {
     // A retry must reproduce the exact treatment on an already frozen plan.
     if (!existing && mode === "customer") requireCinematicProject(project);
     const savedOptions=existing?.value.manifest.productionPlan?.provider==="seedance" && adapter.model==="seedance"
-      ? savedSeedancePlanningOptions(existing.value.manifest) : planningOptions;
+      ? savedSeedancePlanningOptions(existing.value.manifest)
+      : !existing && mode === 'customer' && adapter.model === 'seedance' ? {
+        trailerVersion: project?.duration < 120 ? 1 : 0,
+        trailerScoreVersion: project?.music === true && project.duration <= 120 ? 1 : 0,
+      } : planningOptions;
     const { manifest, manifestHash } = await preparedManifest(project, email, savedOptions);
     if (existing) {
       if (existing.value.manifestHash !== manifestHash || existing.value.mode !== mode) throw new FilmProductionError("This preparation request belongs to an earlier screenplay. Prepare the changed screenplay as a new request.", 409, "IDEMPOTENCY_CONFLICT");
