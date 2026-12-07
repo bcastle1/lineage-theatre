@@ -24,6 +24,7 @@ export const VISUAL_EVIDENCE_POLICY = 'expanded-visual-evidence-v3';
 export const VISUAL_EDITORIAL_POLICY = 'visual-editorial-recovery-v4';
 export const VISUAL_FINAL_EDITORIAL_POLICY = 'final-scene-editorial-recovery-v5';
 export const ASSEMBLED_REVIEW_POLICY = 'assembled-ending-review-v6';
+export const STUDIO_EDIT_POLICY = 'studio-continuity-still-v1';
 const evidenceTarget = (job, shot) => job.visualEvidenceRecovery?.shotId === shot.id;
 export const visualReviewSampleTimes = (job, shot) => job.visualEditorialRecovery || evidenceTarget(job, shot)
   ? [.05, .15, .25, .35, .5, .65, .75, .85, .95].map(fraction => Math.round(shot.targetDurationMs * fraction))
@@ -51,6 +52,10 @@ export const castVisualReviewSchema = { type: 'object', additionalProperties: fa
   properties: { ...visualReviewSchema.properties, cast: { type: 'string', enum: states },
     findings: { type: 'array', items: { type: 'string', enum: castCodes }, maxItems: 5 } },
   required: [...dimensions, 'cast', 'findings'] };
+const continuityChoices = ['none', 'first', 'middle', 'last'];
+const continuityAdviceSchema = { ...castVisualReviewSchema,
+  properties: { ...castVisualReviewSchema.properties, continuityEdit: { type: 'string', enum: continuityChoices } },
+  required: [...castVisualReviewSchema.required, 'continuityEdit'] };
 export const stageVisualReviewSchema = { type: 'object', additionalProperties: false,
   properties: { ...castVisualReviewSchema.properties, observations: { type: 'array', minItems: 5, maxItems: 10,
     items: { type: 'object', additionalProperties: false,
@@ -215,7 +220,50 @@ async function validateReviewCutaway(email, job, read, validate) {
   requireValue(await validate({ email, id: job.id, job, shotId: job.prerenderCutaway.shotId }, { read }));
 }
 const readCutaway = async (input, deps) => (await import('./prerender-cutaway.mjs')).validatePrerenderCutaway(input, deps);
-export function visualReviewBinding(job, shotId, frames, assembledArtifact) {
+const readStudioEdit = async (input, deps) => (await import('./studio-review-edit.mjs')).verifyExactStudioReviewEdit(input, deps);
+const readStudioArtifact = async (input, deps) => (await import('./studio-review-edit-artifact.mjs')).verifyStudioEditArtifact(input, deps);
+export function studioReviewRole(job, shotId) {
+  const marker = job?.studioReviewEdit;
+  if (!marker) return null;
+  const shots = job.manifest.shots, i = shots.findIndex(shot => shot.id === shotId);
+  if (i < 0) return null;
+  if (shotId === marker.shotId) return 'current';
+  return i > 0 && shots[i - 1].id === marker.shotId && shots[i - 1].sceneIndex === shots[i].sceneIndex ? 'preceding' : null;
+}
+export function validStudioEditArtifact(artifact, marker) {
+  return Boolean(marker?.policy === STUDIO_EDIT_POLICY && artifact && Object.keys(artifact).sort().join(',') === 'policy,sha256,shotId,sourceSha256'
+    && artifact.policy === marker.policy && artifact.shotId === marker.shotId && HASH.test(artifact.sha256 || '')
+    && HASH.test(artifact.sourceSha256 || '') && artifact.sha256 !== artifact.sourceSha256);
+}
+function canonicalStudioArtifact({ policy, shotId, sha256, sourceSha256 }) { return { policy, shotId, sha256, sourceSha256 }; }
+function studioBinding(job, original, artifact, role) {
+  const marker = job.studioReviewEdit;
+  requireValue(validStudioEditArtifact(artifact, marker) && marker.version === 1 && marker.ownerHash === job.ownerHash
+    && marker.preparedId === job.id && marker.manifestHash === job.manifestHash && HASH.test(marker.priorBindingHash || '')
+    && HASH.test(marker.priorReceiptHash || '') && (role === 'current' ? original.outputHash : original.precedingOutputHash) === marker.sourceOutputHash
+    && !job.visualReviewRecovery && !job.assembledVisualReviewRecovery);
+  if (role === 'current' && original.precedingOutputHash) {
+    requireValue(marker.sourceFrameHashes?.length === 4 && original.frameHashes[3] === marker.sourceFrameHashes[3]);
+  }
+  return { ...original, version: 7, policy: marker.policy, role, studioEditArtifact: canonicalStudioArtifact(artifact),
+    grantHash: digest(JSON.stringify(marker)), priorBindingHash: marker.priorBindingHash, priorReceiptHash: marker.priorReceiptHash };
+}
+async function validateStudioReview(input, read, editFor, artifactFor) {
+  const { job, studioEditArtifact } = input;
+  if (!job.studioReviewEdit) { requireValue(!studioEditArtifact); return; }
+  try {
+    const verified = await editFor(input, { read });
+    requireValue(verified && digest(JSON.stringify(verified)) === digest(JSON.stringify(job.studioReviewEdit)));
+    if (studioEditArtifact) {
+      requireValue(validStudioEditArtifact(studioEditArtifact, verified));
+      requireValue(await artifactFor(input, { read }));
+    }
+  } catch (error) {
+    if (['STUDIO_EDIT_ARTIFACT_INVALID', 'STUDIO_REVIEW_EDIT_INELIGIBLE'].includes(error?.code)) throw failure('VISUAL_REVIEW_INVALID');
+    throw error;
+  }
+}
+export function visualReviewBinding(job, shotId, frames, assembledArtifact, studioEditArtifact) {
   requireValue(job?.manifest?.visualContinuity?.version === 1 && HASH.test(job.manifestHash || '')
     && digest(JSON.stringify(job.manifest)) === job.manifestHash);
   const index = job.manifest.shots.findIndex(shot => shot.id === shotId), shot = job.manifest.shots[index];
@@ -223,7 +271,8 @@ export function visualReviewBinding(job, shotId, frames, assembledArtifact) {
   requireValue(shot && stored?.id === shot.id && stored.status === 'completed' && stored.output);
   const previous = index > 0 && job.manifest.shots[index - 1].sceneIndex === shot.sceneIndex ? job.manifest.shots[index - 1] : null;
   const assembled = job.assembledVisualReviewRecovery?.shotId === shotId;
-  requireValue(assembled === Boolean(assembledArtifact));
+  const role = studioReviewRole(job, shotId);
+  requireValue(assembled === Boolean(assembledArtifact) && Boolean(role) === Boolean(studioEditArtifact) && !(role && assembled));
   const expected = [...visualReviewSampleTimes(job, shot).map(atMs => ({ shotId, atMs: atMs + (assembled ? shot.startMs : 0) })),
     ...(previous ? [{ shotId: previous.id, atMs: visualSampleTimes(previous)[2] + (assembled ? previous.startMs : 0) }] : [])];
   requireValue(Array.isArray(frames) && frames.length === expected.length);
@@ -245,6 +294,10 @@ export function visualReviewBinding(job, shotId, frames, assembledArtifact) {
     outputHash: digest(JSON.stringify(stored.output)),
     precedingOutputHash: previous ? digest(JSON.stringify(job.shots[index - 1].output)) : null, frameHashes: originalHashes,
     ...cutawayReviewBinding(job, shot, previous) };
+  if (role) {
+    const binding = studioBinding(job, originalBinding, studioEditArtifact, role);
+    return { binding, bindingHash: digest(JSON.stringify(binding)), shot, previous, originalBinding };
+  }
   const stageBinding = recoveryBinding(job, originalBinding, shot);
   const priorBinding = job.visualEditorialRecovery ? editorialBinding(job, stageBinding, shot, hashes, expected.map(row => row.atMs))
     : evidenceTarget(job, shot) ? evidenceBinding(job, stageBinding, shot, hashes, expected.map(row => row.atMs)) : stageBinding;
@@ -256,7 +309,10 @@ export const visualReceiptPath = (ownerHash, id, bindingHash) => {
   return `production/visual-reviews/${ownerHash}/${id}/${bindingHash}.json`;
 };
 function stageBindingClaim(job, shotId, bindingHash) {
-  requireValue(job.visualReviewRecovery && HASH.test(bindingHash || '') && job.shots.some(shot => shot.id === shotId));
+  requireValue(HASH.test(bindingHash || '') && job.shots.some(shot => shot.id === shotId));
+  if (studioReviewRole(job, shotId)) return { path: `production/visual-review-bindings/${job.ownerHash}/${job.id}/${STUDIO_EDIT_POLICY}/${digest(shotId)}.json`,
+    value: { version: 1, policy: STUDIO_EDIT_POLICY, grantHash: digest(JSON.stringify(job.studioReviewEdit)), manifestHash: job.manifestHash, shotId, bindingHash } };
+  requireValue(job.visualReviewRecovery);
   const evidence = job.visualEvidenceRecovery?.shotId === shotId;
   const finalEditorial = job.visualFinalEditorialRecovery?.shotId === shotId;
   const assembled = job.assembledVisualReviewRecovery?.shotId === shotId;
@@ -268,6 +324,19 @@ function stageBindingClaim(job, shotId, bindingHash) {
 async function verifyStageBindingClaim(job, shotId, bindingHash, read) {
   const claim = stageBindingClaim(job, shotId, bindingHash), saved = await read(claim.path);
   requireValue(saved?.etag && digest(JSON.stringify(saved.value)) === digest(JSON.stringify(claim.value)));
+}
+async function verifyEditedBoundary(job, binding, read) {
+  if (binding.version !== 7 || binding.role !== 'preceding') return;
+  const editedShotId = job.studioReviewEdit.shotId;
+  const claim = (await read(stageBindingClaim(job, editedShotId, job.studioReviewEdit.priorBindingHash).path))?.value;
+  requireValue(claim && HASH.test(claim.bindingHash || ''));
+  await verifyStageBindingClaim(job, editedShotId, claim.bindingHash, read);
+  const prior = (await read(visualReceiptPath(job.ownerHash, job.id, claim.bindingHash)))?.value;
+  requireValue(prior?.state === 'reviewed' && prior.version === 7 && prior.attempts === 1 && prior.binding?.role === 'current'
+    && prior.bindingHash === claim.bindingHash && digest(JSON.stringify(prior.binding)) === claim.bindingHash
+    && prior.binding.shotId === editedShotId && prior.binding.grantHash === binding.grantHash
+    && JSON.stringify(prior.binding.studioEditArtifact) === JSON.stringify(binding.studioEditArtifact)
+    && prior.binding.frameHashes[2] === binding.frameHashes.at(-1) && verifiedVisualDecision(prior.decision, true).passed);
 }
 export async function imageData(data) {
   const bytes = Buffer.from(data.slice(data.indexOf(',') + 1), 'base64');
@@ -384,38 +453,48 @@ const readAssembled = async (job, read) => {
   const { readAssembledReviewRecovery } = await import('./film-assembled-review-recovery.mjs');
   return readAssembledReviewRecovery(job, { read });
 };
-async function validateRecoveryPhase(job, read, checks) {
+async function validateRecoveryPhase(input, read, checks, cutawayFor, studioEditFor, studioArtifactFor) {
   // One immutable/current record is fetched once within this phase. Every call
   // creates a fresh cache: approval, pre-claim and post-inference never share it.
   const pending = new Map();
   const phaseRead = path => { if (!pending.has(path)) pending.set(path, Promise.resolve().then(() => read(path))); return pending.get(path); };
-  await Promise.all(checks.map(async ([lookup, marker]) => requireValue(Boolean(await lookup(job, phaseRead)) === Boolean(job[marker]))));
+  const { job, email } = input;
+  await Promise.all([validateReviewCutaway(email, job, phaseRead, cutawayFor), validateStudioReview(input, phaseRead, studioEditFor, studioArtifactFor),
+    ...checks.map(async ([lookup, marker]) => requireValue(Boolean(await lookup(job, phaseRead)) === Boolean(job[marker])))]);
 }
 
 export function createFilmVisualReviewService({ read = readRecord, write = writeRecord, fetchImpl = fetch,
   key = () => process.env.OPENAI_API_KEY, now = Date.now, selectedPhoto = productionPhotoData,
   generatedPhoto = falReferenceData, authorize = async () => false, recoveryFor = readRecovery, evidenceFor = readEvidence,
-  editorialFor = readEditorial, finalEditorialFor = readFinalEditorial, assembledFor = readAssembled, cutawayFor = readCutaway } = {}) {
+  editorialFor = readEditorial, finalEditorialFor = readFinalEditorial, assembledFor = readAssembled, cutawayFor = readCutaway,
+  studioEditFor = readStudioEdit, studioArtifactFor = readStudioArtifact } = {}) {
   return async input => {
-    const { email, id, job, shotId, frames, assembledArtifact } = input;
-    const validateRecoveries = () => Promise.all([validateReviewCutaway(email, job, read, cutawayFor),
-      validateRecoveryPhase(job, read, [[recoveryFor, 'visualReviewRecovery'], [evidenceFor, 'visualEvidenceRecovery'],
-      [editorialFor, 'visualEditorialRecovery'], [finalEditorialFor, 'visualFinalEditorialRecovery'], [assembledFor, 'assembledVisualReviewRecovery']])]);
+    const { email, id, job, shotId, frames, assembledArtifact, studioEditArtifact } = input;
+    const validateRecoveries = () => validateRecoveryPhase(input, read, [[recoveryFor, 'visualReviewRecovery'], [evidenceFor, 'visualEvidenceRecovery'],
+      [editorialFor, 'visualEditorialRecovery'], [finalEditorialFor, 'visualFinalEditorialRecovery'], [assembledFor, 'assembledVisualReviewRecovery']],
+      cutawayFor, studioEditFor, studioArtifactFor);
     requireValue(job.ownerHash === digest(email) && job.id === id
       && job.provider?.model === (seedancePlan(job.manifest) ? 'seedance' : 'kling'));
     if (!await authorize(input)) throw failure('VISUAL_REVIEW_AUTH_REQUIRED');
     await validateRecoveries();
-    const { binding, bindingHash, shot, originalBinding } = visualReviewBinding(job, shotId, frames, assembledArtifact);
-    const assembled = binding.version === 6, finalEditorial = binding.version >= 5, editorial = binding.version >= 4, evidence = binding.version >= 3, stageAware = binding.version >= 2;
+    const { binding, bindingHash, shot, originalBinding } = visualReviewBinding(job, shotId, frames, assembledArtifact, studioEditArtifact);
+    await verifyEditedBoundary(job, binding, read);
+    const assembled = binding.version === 6, finalEditorial = [5, 6].includes(binding.version), editorial = [4, 5, 6].includes(binding.version);
+    const evidence = [3, 4, 5, 6].includes(binding.version), stageAware = [2, 3, 4, 5, 6].includes(binding.version);
+    const studio = binding.version === 7, singleAttempt = stageAware || studio;
+    const context = visualSceneContext(job, shot);
+    const requestAdvice = binding.version === 1 && input.preRenderReview === true && seedancePlan(job.manifest) && !job.studioReviewEdit
+      && binding.cutaway?.role !== 'current' && !context.dialogue.length && !context.sceneDialogue.length;
     const checkCast = reviewsCast(job.manifest);
     const path = visualReceiptPath(job.ownerHash, id, bindingHash);
     const old = await read(path);
     const receipt = value => {
       requireValue(value?.version === binding.version && acceptsVisualReceiptModel(job, value.model) && value.state === 'reviewed'
-        && (!stageAware || value.attempts === 1)
+        && (!singleAttempt || value.attempts === 1)
         && value.bindingHash === bindingHash && digest(JSON.stringify(value.binding)) === bindingHash);
       const { passed } = stageAware ? verifiedStageVisualDecision(value.decision, frames.length, evidence) : verifiedVisualDecision(value.decision, checkCast);
-      return { version: 1, ...(stageAware ? { reviewVersion: binding.version } : {}), bindingHash, manifestHash: job.manifestHash, shotId, passed, receiptPath: path,
+      return { version: 1, ...(singleAttempt ? { reviewVersion: binding.version } : {}), bindingHash, manifestHash: job.manifestHash, shotId, passed, receiptPath: path,
+        ...(studio ? { studioEditArtifact: binding.studioEditArtifact } : {}),
         ...(assembled ? { assembledArtifact: binding.assembledArtifact } : {}),
         ...(finalEditorial ? { editorialRevision: finalEditorialRevision(job, shot) }
           : editorial && editorialRevision(job, shot) ? { editorialRevision: editorialRevision(job, shot) } : {}),
@@ -438,10 +517,10 @@ export function createFilmVisualReviewService({ read = readRecord, write = write
       }
     }
     if (old?.value.state === 'reviewed') {
-      if (stageAware) await verifyStageBindingClaim(job, shotId, bindingHash, read);
+      if (singleAttempt) await verifyStageBindingClaim(job, shotId, bindingHash, read);
       return receipt(old.value);
     }
-    if (stageAware && old) throw failure('VISUAL_REVIEW_UNCERTAIN');
+    if (singleAttempt && old) throw failure('VISUAL_REVIEW_UNCERTAIN');
     if (old && (old.value.state !== 'rate-limited' || old.value.attempts >= 2
       || old.value.bindingHash !== bindingHash)) throw failure('VISUAL_REVIEW_UNCERTAIN');
     if (old && old.value.retryAt > now()) throw failure('VISUAL_REVIEW_RATE_LIMITED');
@@ -461,7 +540,7 @@ export function createFilmVisualReviewService({ read = readRecord, write = write
       { type: 'input_image', image_url: await imageData(frame.dataUrl), detail: 'high' });
     if (!await authorize(input)) throw failure('VISUAL_REVIEW_AUTH_REQUIRED');
     await validateRecoveries();
-    if (stageAware) {
+    if (singleAttempt) {
       // The allowance is per clip, not per JPEG encoding. Freeze the first
       // exact frame binding before inference; a different binding cannot buy
       // another review of this shot under the same recovery.
@@ -476,7 +555,7 @@ export function createFilmVisualReviewService({ read = readRecord, write = write
     catch { const recovered = await read(path); if (recovered?.value.state === 'reviewed') return receipt(recovered.value); throw failure('VISUAL_REVIEW_UNCERTAIN'); }
     const claim = await read(path);
     requireValue(claim?.value?.state === 'submitting' && claim.value.version === binding.version && claim.value.model === VISUAL_REVIEW_MODEL
-      && (!stageAware || claim.value.attempts === 1)
+      && (!singleAttempt || claim.value.attempts === 1)
       && claim.value.bindingHash === bindingHash && digest(JSON.stringify(claim.value.binding)) === bindingHash
       && typeof claim.etag === 'string' && claim.etag.length > 0);
     let result;
@@ -487,13 +566,16 @@ export function createFilmVisualReviewService({ read = readRecord, write = write
           instructions: instructions + (landscape ? ' The current cut is an intentional landscape interlude. Check the absence of people, clothing, buildings and lettering in every current sample, the setting and action, and image integrity. A visible person or garment contradicts this direction. Evaluate the preceding frame as the transition into the interlude.'
             : binding.cutaway?.role === 'preceding' ? ' The preceding frame is an intentional landscape interlude. Evaluate the current shot against its own saved action, cast and wardrobe. The cut back from an empty landscape is intentional.' : '')
             + (seedancePlan(job.manifest) ? ' For characters without an approved photo, compare the saved description, wardrobe direction and consistency across samples. Do not assume an unseen photographic likeness.' : '') + (checkCast ? ' ' + CAST_REVIEW_DIRECTION : '') + (assembled ? ' ' + assembledInstructions : stageAware ? ' ' + stageInstructions : '')
+            + (seedancePlan(job.manifest) && !landscape && !shot.characterIds.length ? ' The intended cast list is empty. Evaluate the people actually visible for coherent appearance, anatomy, outfit continuity and duplication, and apply any people or action requirements in the original direction. No named likeness is assigned.' : '')
+            + (studio ? ` The ${binding.role === 'current' ? 'current cut' : 'preceding same-scene frame'} uses a documentary hold with subtle camera movement taken from the original footage. Evaluate the actual samples against all original scene, action, wardrobe, cast and image requirements.` : '')
+            + (requestAdvice ? ' Evaluate the unedited frames and record the original decision first. For continuityEdit, choose none unless there is a wardrobe mismatch and one of the three current samples could independently fulfill the complete original visual direction using only that still and a subtle camera movement for the entire cut. Required physical or narrative action must remain visible; never suggest a freeze for action that must unfold. If specific characters are assigned, their appearance and cast must be consistent and the proposed sample must retain all required people, outfits and performances. Only choose first, middle or last when that exact current-cut sample would genuinely correct the wardrobe issue without creating other issues. Exclude the preceding frame from these choices.' : '')
             + (seedancePlan(job.manifest) ? ' The authoritative appearanceReference field states which evidence was actually supplied. When it is description-and-cross-frame-consistency, no portrait was supplied: evaluate visible consistency across these samples and the descriptive traits. A creative description referring to a supplied or labeled portrait does not create that missing reference, and photographic likeness is not being verified. Do not fail solely because that absent portrait cannot be compared. All physical scene, cast, wardrobe, image integrity and action requirements still apply; retain unverifiable or mismatch when the samples do not establish them.' : '')
-            + (editorial ? ' When an editorialRevision is present, it is an approved change to the requested scene action. Evaluate the effective scene.visual, which contains that revised action, rather than requiring the superseded originalAction in the audit record. This is a changed editorial requirement, not evidence the original micro-action occurred. It does not waive any other action, cast, appearance, clothing or image-integrity requirement, and it never requires a pass.' : ''), input: [{ role: 'user', content }], text: { format: { type: 'json_schema', name: 'film_visual_review', strict: true, schema: evidence ? evidenceVisualReviewSchema : stageAware ? stageVisualReviewSchema : checkCast ? castVisualReviewSchema : visualReviewSchema } } }) });
+            + (editorial ? ' When an editorialRevision is present, it is an approved change to the requested scene action. Evaluate the effective scene.visual, which contains that revised action, rather than requiring the superseded originalAction in the audit record. This is a changed editorial requirement, not evidence the original micro-action occurred. It does not waive any other action, cast, appearance, clothing or image-integrity requirement, and it never requires a pass.' : ''), input: [{ role: 'user', content }], text: { format: { type: 'json_schema', name: 'film_visual_review', strict: true, schema: requestAdvice ? continuityAdviceSchema : evidence ? evidenceVisualReviewSchema : stageAware ? stageVisualReviewSchema : checkCast ? castVisualReviewSchema : visualReviewSchema } } }) });
       if (!response.ok) {
         await response.body?.cancel();
         // A confirmed rate-limit rejection is not an executed review. Retry at
         // most once after backoff; transport/5xx ambiguity remains held.
-        if (response.status === 429 && !stageAware) {
+        if (response.status === 429 && !singleAttempt) {
           await write(path, { ...claim.value, state: 'rate-limited', retryAt: now() + 60_000 }, claim.etag);
           throw failure('VISUAL_REVIEW_RATE_LIMITED');
         }
@@ -505,13 +587,23 @@ export function createFilmVisualReviewService({ read = readRecord, write = write
         && !result.output?.some(item => item.type === 'refusal' || item.content?.some(part => part.type === 'refusal')));
     } catch (error) { if (error?.code === 'VISUAL_REVIEW_RATE_LIMITED') throw error; throw failure('VISUAL_REVIEW_UNCERTAIN'); }
     const raw = result.output?.flatMap(item => item.content || []).filter(item => item.type === 'output_text').map(item => item.text).join('');
-    let decision;
-    try { decision = JSON.parse(raw); if (stageAware) verifiedStageVisualDecision(decision, frames.length, evidence); else verifiedVisualDecision(decision, checkCast); }
+    let decision, continuityEdit;
+    try {
+      decision = JSON.parse(raw);
+      if (requestAdvice && Object.hasOwn(decision, 'continuityEdit')) {
+        continuityEdit = decision.continuityEdit;
+        requireValue(continuityChoices.includes(continuityEdit));
+        delete decision.continuityEdit;
+        if (decision.wardrobe !== 'mismatch' || decision.sceneAction !== 'consistent' || decision.imageIntegrity !== 'consistent'
+          || shot.characterIds.length && (decision.appearance !== 'consistent' || decision.cast !== 'consistent')) continuityEdit = 'none';
+      }
+      if (stageAware) verifiedStageVisualDecision(decision, frames.length, evidence); else verifiedVisualDecision(decision, checkCast);
+    }
     catch { throw failure('VISUAL_REVIEW_UNCERTAIN'); }
     if (!await authorize(input)) throw failure('VISUAL_REVIEW_AUTH_REQUIRED');
     await validateRecoveries();
-    if (stageAware) await verifyStageBindingClaim(job, shotId, bindingHash, read);
-    const value = { ...claim.value, state: 'reviewed', decision, reviewedAt: new Date(now()).toISOString() };
+    if (singleAttempt) await verifyStageBindingClaim(job, shotId, bindingHash, read);
+    const value = { ...claim.value, state: 'reviewed', decision, ...(continuityEdit ? { continuityEdit, continuityEditVersion: 1 } : {}), reviewedAt: new Date(now()).toISOString() };
     try { await write(path, value, claim.etag); }
     catch { const recovered = await read(path); if (recovered?.value.state === 'reviewed') return receipt(recovered.value); throw failure('VISUAL_REVIEW_UNCERTAIN'); }
     return receipt(value);
@@ -519,19 +611,23 @@ export function createFilmVisualReviewService({ read = readRecord, write = write
 }
 
 export async function verifyFilmVisualReceipts({ email, id, manifestHash, manifest, review, artifact }, { read = readRecord, recoveryFor = readRecovery,
-  evidenceFor = readEvidence, editorialFor = readEditorial, finalEditorialFor = readFinalEditorial, assembledFor = readAssembled, cutawayFor = readCutaway } = {}) {
-  if (!manifest.visualContinuity) return;
-  requireValue(review?.version === 1 && review.manifestHash === manifestHash && review.passed === true
+  evidenceFor = readEvidence, editorialFor = readEditorial, finalEditorialFor = readFinalEditorial, assembledFor = readAssembled, cutawayFor = readCutaway,
+  studioEditFor = readStudioEdit, studioArtifactFor = readStudioArtifact } = {}) {
+  if (!manifest.visualContinuity) { requireValue(!artifact?.studioEditArtifact); return; }
+  requireValue(digest(JSON.stringify(manifest)) === manifestHash && review?.version === 1 && review.manifestHash === manifestHash && review.passed === true
     && Array.isArray(review.shots) && review.shots.length === manifest.shots.length);
   const job = (await read(`production/jobs/${digest(email)}/${id}.json`))?.value;
   requireValue(job?.manifestHash === manifestHash && digest(JSON.stringify(job.manifest)) === manifestHash
     && job.ownerHash === digest(email) && job.shots?.length === manifest.shots.length);
-  const validateRecoveries = () => Promise.all([validateReviewCutaway(email, job, read, cutawayFor),
-    validateRecoveryPhase(job, read, [[recoveryFor, 'visualReviewRecovery'], [evidenceFor, 'visualEvidenceRecovery'],
-    [editorialFor, 'visualEditorialRecovery'], [finalEditorialFor, 'visualFinalEditorialRecovery'], [assembledFor, 'assembledVisualReviewRecovery']])]);
+  const studioEditArtifact = artifact?.studioEditArtifact;
+  requireValue(Boolean(job.studioReviewEdit) === Boolean(studioEditArtifact));
+  const validateRecoveries = () => validateRecoveryPhase({ email, id, job, studioEditArtifact }, read,
+    [[recoveryFor, 'visualReviewRecovery'], [evidenceFor, 'visualEvidenceRecovery'], [editorialFor, 'visualEditorialRecovery'],
+      [finalEditorialFor, 'visualFinalEditorialRecovery'], [assembledFor, 'assembledVisualReviewRecovery']], cutawayFor, studioEditFor, studioArtifactFor);
   await validateRecoveries();
   const assembledArtifact = job.assembledVisualReviewRecovery ? validatedAssembledArtifact(job,
     { sha256: artifact?.sha256, sizeBytes: artifact?.sizeBytes, durationSeconds: artifact?.durationSeconds }) : undefined;
+  let editedLastFrame;
   for (const [index, shot] of manifest.shots.entries()) {
     const proof = review.shots[index];
     requireValue(proof.shotId === shot.id && proof.passed === true && proof.manifestHash === manifestHash
@@ -539,19 +635,22 @@ export async function verifyFilmVisualReceipts({ email, id, manifestHash, manife
     const stored = (await read(proof.receiptPath))?.value;
     const assembled = stored?.version === 6, finalEditorial = [5, 6].includes(stored?.version), editorial = [4, 5, 6].includes(stored?.version), evidence = [3, 4, 5, 6].includes(stored?.version), stageAware = [2, 3, 4, 5, 6].includes(stored?.version);
     const previous = index > 0 && manifest.shots[index - 1].sceneIndex === shot.sceneIndex;
+    const studio = stored?.version === 7, role = studioReviewRole(job, shot.id);
     const expectedCutaway = cutawayReviewBinding(job, shot, previous ? manifest.shots[index - 1] : null);
     const frameCount = evidence ? (previous ? 10 : 9) : previous ? 4 : 3;
-    requireValue((stageAware || stored?.version === 1) && stored.binding?.version === stored.version
+    requireValue((stageAware || studio || stored?.version === 1) && stored.binding?.version === stored.version
+      && studio === Boolean(role) && (studio ? validStudioEditArtifact(proof.studioEditArtifact, job.studioReviewEdit)
+        && JSON.stringify(canonicalStudioArtifact(proof.studioEditArtifact)) === JSON.stringify(canonicalStudioArtifact(studioEditArtifact)) : !proof.studioEditArtifact)
       && editorial === Boolean(job.visualEditorialRecovery)
       && assembled === (job.assembledVisualReviewRecovery?.shotId === shot.id)
       && JSON.stringify(proof.assembledArtifact) === JSON.stringify(assembled ? assembledArtifact : undefined)
       && finalEditorial === (job.visualFinalEditorialRecovery?.shotId === shot.id)
       && evidence === Boolean(job.visualEditorialRecovery || evidenceTarget(job, shot))
       && JSON.stringify(proof.editorialRevision) === JSON.stringify(finalEditorial ? finalEditorialRevision(job, shot) : editorial ? editorialRevision(job, shot) : undefined)
-      && (stageAware ? proof.reviewVersion === stored.version && Boolean(job.visualReviewRecovery) : proof.reviewVersion === undefined
+      && (studio ? proof.reviewVersion === 7 : stageAware ? proof.reviewVersion === stored.version && Boolean(job.visualReviewRecovery) : proof.reviewVersion === undefined
         && job.visualReviewRecovery?.shotId !== shot.id
         && !job.visualReviewRecovery?.textCorrections?.some(value => value.shotId === shot.id))
-      && (!stageAware || stored.attempts === 1)
+      && (!(stageAware || studio) || stored.attempts === 1)
       && acceptsVisualReceiptModel(job, stored.model) && stored.state === 'reviewed' && stored.bindingHash === proof.bindingHash
       && digest(JSON.stringify(stored.binding)) === proof.bindingHash && stored.binding.manifestHash === manifestHash
       && stored.binding.shotId === shot.id && job.shots[index].id === shot.id && job.shots[index].status === 'completed'
@@ -560,10 +659,18 @@ export async function verifyFilmVisualReceipts({ email, id, manifestHash, manife
       && stored.binding.precedingOutputHash === (previous
         ? digest(JSON.stringify(job.shots[index - 1].output)) : null)
       && (stageAware ? verifiedStageVisualDecision(stored.decision, frameCount, evidence) : verifiedVisualDecision(stored.decision, reviewsCast(manifest))).passed);
-    if (stageAware) {
+    if (stageAware || studio) {
       await verifyStageBindingClaim(job, shot.id, proof.bindingHash, read);
       requireValue(Array.isArray(stored.binding.frameHashes) && stored.binding.frameHashes.length === frameCount
         && stored.binding.frameHashes.every(value => HASH.test(value || '')));
+      if (studio) {
+        const original = { version: 1, manifestHash, shotId: shot.id, outputHash: stored.binding.outputHash,
+          precedingOutputHash: stored.binding.precedingOutputHash, frameHashes: stored.binding.frameHashes, ...expectedCutaway };
+        requireValue(digest(JSON.stringify(studioBinding(job, original, studioEditArtifact, role))) === proof.bindingHash);
+        if (role === 'current') editedLastFrame = stored.binding.frameHashes[2];
+        else requireValue(stored.binding.frameHashes.at(-1) === editedLastFrame);
+        continue;
+      }
       if (assembled) {
         const preceding = previous ? manifest.shots[index - 1] : null;
         const times = [...visualReviewSampleTimes(job, shot).map(time => time + shot.startMs),

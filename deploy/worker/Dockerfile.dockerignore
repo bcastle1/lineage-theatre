@@ -18,6 +18,8 @@
 !scripts/paid-film-delivery-worker.mjs
 !scripts/review-film-speech.mjs
 !scripts/review-film-visuals.mjs
+!scripts/apply-film-text-correction.mjs
+!scripts/apply-studio-review-edit.mjs
 !scripts/transcribe-film.py
 !scripts/automatic-film-soundtrack.mjs
 !scripts/authored-soundtrack-casting.mjs

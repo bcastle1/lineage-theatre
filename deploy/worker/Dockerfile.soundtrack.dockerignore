@@ -8,6 +8,8 @@
 !scripts/assemble-film.mjs
 !scripts/review-film-speech.mjs
 !scripts/review-film-visuals.mjs
+!scripts/apply-film-text-correction.mjs
+!scripts/apply-studio-review-edit.mjs
 !scripts/transcribe-film.py
 !scripts/rebuild-film-soundtrack.mjs
 !scripts/rebuild-film-soundtrack.py

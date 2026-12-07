@@ -14,7 +14,7 @@ import { preRenderPresentation, readPreRenderGrant, PRERENDER_FLOW } from "./fil
 const prefix = "production/queue/";
 const automaticPrefix = "production/automatic-starts/";
 const HEX = /^[a-f0-9]{64}$/;
-const conflict = error => /precondition|already exists|etag|if.?match/i.test(`${error?.name} ${error?.message}`);
+const conflict = error => error?.status === 412 || /precondition|already exists|etag|if.?match/i.test(`${error?.name} ${error?.message}`);
 export function productionQueuePath(email, id) {
   // Reuse the film service's owner/reference validation.
   productionJobPath(email, id);
@@ -193,7 +193,9 @@ export function createProductionQueue({ read = readRecord, write = writeRecord, 
     // each such ticket once as part of the existing paginated queue pass.
     const inspectStopped = value.state === 'attention' && value.authorizationKind === PRERENDER_FLOW
       && !value.siblingRecoveryChecked && !value.lastFailure && ['REVIEW_REQUIRED', 'PROVIDER_FAILED'].includes(value.lastResult);
-    if (value.state !== 'pending' && !inspectStopped) return null;
+    const inspectStudioHold = value.state === 'attention' && value.authorizationKind === PRERENDER_FLOW
+      && !value.studioEditChecked && value.lastFailure?.stage === 'visual-review' && value.lastFailure.reason === 'VISUAL_CONTINUITY_MISMATCH';
+    if (value.state !== 'pending' && !inspectStopped && !inspectStudioHold) return null;
     if (path !== productionQueuePath(value.email, value.id) || !/^[a-f0-9]{64}$/.test(value.orderId || "") || !/^[a-f0-9]{64}$/.test(value.manifestHash || "")) throw blocked();
     if (inspectStopped) {
       const job = await film.getPrepared({ email: value.email, id: value.id });
@@ -206,6 +208,7 @@ export function createProductionQueue({ read = readRecord, write = writeRecord, 
     const token = uuid();
     // Assembly is local CPU work. Expired claims never publish a completion.
     const next = { ...value, ...(inspectStopped ? { state: 'pending', siblingRecoveryChecked: true } : {}),
+      ...(inspectStudioHold ? { state: 'pending', studioEditChecked: true } : {}),
       attempts: value.attempts + 1, lease: { token, expiresAt: now() + 30 * 60_000 } };
     try { await write(path, next, old.etag); }
     catch (error) { if (!conflict(error)) throw error; return null; }
@@ -224,14 +227,15 @@ export function createProductionQueue({ read = readRecord, write = writeRecord, 
       return true;
     } catch (error) { if (!conflict(error)) throw error; return false; }
   }
-  async function finish(ticket, state, code, failure) {
+  async function finish(ticket, state, code, failure, studioEditChecked) {
     const saved = await read(ticket.path);
     if (saved?.value.lease?.token !== ticket.token || saved.value.lease.expiresAt <= now()) return false;
     const { lease, ...rest } = saved.value;
     const next = { ...rest, state, attempts: code === "PROGRESS" ? 0 : rest.attempts, updatedAt: new Date(now()).toISOString(),
       nextAttemptAt: now() + (code === "PROGRESS" ? 5000 : Math.min(300_000, 5000 * 2 ** Math.min(rest.attempts, 6))),
       // Fixed codes only: never persist provider responses, signed URLs or errors.
-      lastResult: code, lastFailure: sanitizeFinishingFailure(failure) };
+      lastResult: code, lastFailure: sanitizeFinishingFailure(failure),
+      ...(studioEditChecked ? { studioEditChecked: true } : {}) };
     try { await write(ticket.path, next, saved.etag); return true; }
     catch (error) { if (!conflict(error)) throw error; return false; }
   }
@@ -239,10 +243,23 @@ export function createProductionQueue({ read = readRecord, write = writeRecord, 
     const ticket = await claim(path);
     if (!ticket) return { state: "skipped" };
     let renewal = Promise.resolve(), finishingStage = null, finishingManifestHash = null;
+    let studioEditChecked = false;
     const input = { email: ticket.value.email, id: ticket.value.id };
     const timer = setIntervalImpl(() => (renewal = renewal.then(() => renew(ticket)).catch(() => false)), 30_000);
     timer?.unref?.();
-    const finishTicket = async (state, code, failure) => { clearIntervalImpl(timer); await renewal; return finish(ticket, state, code, failure); };
+    const finishTicket = async (state, code, failure) => { clearIntervalImpl(timer); await renewal; return finish(ticket, state, code, failure, studioEditChecked); };
+    async function scheduleEdit(job, proof) {
+      if (ticket.value.authorizationKind !== PRERENDER_FLOW || job.studioReviewEdit || !await owns(ticket)) return null;
+      const grant = await readPreRenderGrant({ ...input, job, read });
+      if (!grant || grant.id !== ticket.value.preRenderGrantId || grant.orderId !== ticket.value.orderId) return null;
+      await currentAccount(input.email);
+      const lock = (await read(`production/prerenders/${job.ownerHash}/active.json`))?.value;
+      if (lock?.ownerHash !== job.ownerHash || lock.preparedId !== job.id || lock.manifestHash !== job.manifestHash
+        || (await read(`payments/orders/${grant.orderId}.json`))?.value) return null;
+      const updated = await film.scheduleStudioReviewEdit({ ...input, manifestHash: job.manifestHash, proof, listBlobs, stillOwned: () => owns(ticket) });
+      studioEditChecked = true;
+      return updated;
+    }
     async function recoverFailedFilm(job) {
       if (ticket.value.authorizationKind !== PRERENDER_FLOW) {
         await finishTicket('attention', 'PROVIDER_FAILED'); return { state: 'attention' };
@@ -280,18 +297,22 @@ export function createProductionQueue({ read = readRecord, write = writeRecord, 
     }
     try {
       const actor = await currentAccount(ticket.value.email);
-      const job = await film.getPrepared(input);
+      let job = await film.getPrepared(input);
       if (job.manifestHash !== ticket.value.manifestHash) throw new FilmProductionError("The saved production plan changed.", 409, "PRODUCTION_CONFLICT");
       if (job.status === "completed") { await finishTicket("completed", "COMPLETED"); return { state: "completed" }; }
       if (job.status === 'failed') return await recoverFailedFilm(job);
-      if (storedFinishingFailure(job)?.state === "attention") {
-        await finishTicket("attention", "REVIEW_REQUIRED", storedFinishingFailure(job)); return { state: "attention" };
+      const held = storedFinishingFailure(job);
+      if (held?.state === "attention") {
+        const updated = held.stage === 'visual-review' && held.reason === 'VISUAL_CONTINUITY_MISMATCH' ? await scheduleEdit(job) : null;
+        if (!updated) { await finishTicket("attention", "REVIEW_REQUIRED", held); return { state: "attention" }; }
+        job = updated;
       }
       if (job.status === "awaiting-assembly") {
         finishingManifestHash = job.manifestHash;
         finishingStage = 'assembly';
         if (typeof assemble !== "function") throw blocked();
-        const artifact = await assemble({ ...input, job, stillOwned: () => owns(ticket) });
+        const artifact = await assemble({ ...input, job, stillOwned: () => owns(ticket),
+          onReviewedMismatch: proof => scheduleEdit(job, proof) });
         if (!await owns(ticket)) return { state: "skipped" };
         finishingStage = 'stored-verification';
         await film.acceptAssembly({ ...input, manifestHash: job.manifestHash, artifact, stillOwned: () => owns(ticket) });

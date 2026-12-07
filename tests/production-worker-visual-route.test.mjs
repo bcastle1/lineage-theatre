@@ -13,13 +13,16 @@ import { VISUAL_REVIEW_MODEL, createFilmVisualReviewService, visualSampleTimes, 
 import { createStartFrameReviewService } from '../api/_lib/film-start-frame-review.mjs';
 import { seedanceCanaryIdentity, seedanceCanaryProfile } from '../api/_lib/seedance-operator-canary.mjs';
 import { createFilmPreRenderService, preRenderPath, PRERENDER_FLOW } from '../api/_lib/film-prerender.mjs';
+import { planStudioReviewEdit } from '../api/_lib/studio-review-edit.mjs';
+import { bindStudioEditArtifact } from '../api/_lib/studio-review-edit-artifact.mjs';
+import { verifyFilmVisualReceipts } from '../api/_lib/film-visual-review.mjs';
 
 // Exercise the real route, reference lookup, JPEG validation, receipt writing,
 // and authorization callbacks. Only private storage/payment/model IO is fake.
 const secret = 'a'.repeat(64), now = 1_800_000_000_000, defaultId = '11111111-1111-4111-8111-111111111111';
 const clone = structuredClone;
 const decision = { appearance: 'consistent', wardrobe: 'consistent', sceneAction: 'consistent', imageIntegrity: 'consistent', findings: [] };
-async function fixture({ operator = false, changeManifest, bindingVersion = 2, startFrame = false, seedance = false, preRender = false } = {}) {
+async function fixture({ operator = false, changeManifest, bindingVersion = 2, startFrame = false, seedance = false, preRender = false, modelDecision } = {}) {
   const email = operator ? OWNER_EMAIL : 'visual-customer@example.invalid';
   const id = operator && seedance ? seedanceCanaryIdentity(email).id : defaultId;
   const seedanceQuote = digest(`${SEEDANCE_RECIPE_VERSION}:seedance:${seedanceCanaryProfile().fixedHash}:1200000:0`);
@@ -135,7 +138,8 @@ async function fixture({ operator = false, changeManifest, bindingVersion = 2, s
           assert.equal(JSON.parse(request.body).store, false); assert.equal(JSON.parse(request.body).model, VISUAL_REVIEW_MODEL);
           if (afterInference) await afterInference();
           return new Response(JSON.stringify({ status: 'completed', model: VISUAL_REVIEW_MODEL,
-            output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(seedance || bindingVersion === 3 ? { ...decision, cast: 'consistent' } : decision) }] }] }));
+            output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(modelDecision ? modelDecision(JSON.parse(request.body))
+              : seedance || bindingVersion === 3 ? { ...decision, cast: 'consistent' } : decision) }] }] }));
         } });
     },
     startFrameReviewFactory: options => {
@@ -154,7 +158,7 @@ async function fixture({ operator = false, changeManifest, bindingVersion = 2, s
     await handler({ method: 'POST', headers: { authorization: `Bearer ${secret}` }, body: clone(body), ...changes }, result);
     return result;
   };
-  return { env, body, job, jobPath, ticketPath, grantPath, leasePath, claimPath, userPath: userPath(email), orderPath, records, reads, writes,
+  return { env, body, job, jobPath, ticketPath, grantPath, leasePath, claimPath, userPath: userPath(email), orderPath, records, reads, writes, read, write,
     permissions, invoke, setAfterInference: value => { afterInference = value; }, setAfterReference: value => { afterReference = value; },
     counts: () => ({ modelCalls, paymentCalls, reviewCalls, limiterCalls }) };
 }
@@ -189,6 +193,96 @@ test('revoking a pre-render allowance or queue lease during inference cannot app
     const result = await f.invoke(); assert.notEqual(result.statusCode, 200);
     assert.equal(f.counts().modelCalls, 1); assert.equal(f.counts().paymentCalls, 0);
     assert.ok(f.writes.every(entry => entry.value.state !== 'reviewed'));
+  }
+});
+
+test('a single studio edit preserves the original decision, pins the edited clip and boundary, and requires every film review for delivery', async () => {
+  let reviewed = 0;
+  const f = await fixture({ seedance: true, preRender: true, changeManifest(manifest) {
+    manifest.screenplay.characters = [];
+    for (const scene of manifest.screenplay.scenes) scene.dialogue = '';
+    for (const shot of manifest.shots) {
+      shot.characterIds = []; shot.continuity.characterIds = []; shot.dialogue = '';
+      shot.visual = 'A wide view of the fictional garden at sunrise.';
+    }
+    manifest.shots[1].sceneIndex = manifest.shots[0].sceneIndex;
+  }, modelDecision(body) {
+    const scene = JSON.parse(body.input[0].content[0].text).scene;
+    assert.equal(scene.visual, 'A wide view of the fictional garden at sunrise.');
+    assert.match(body.instructions, /people actually visible/);
+    if (reviewed++ === 0) {
+      assert.ok(body.text.format.schema.required.includes('continuityEdit'));
+      return { ...decision, cast: 'consistent', wardrobe: 'mismatch', findings: ['wardrobe-change'], continuityEdit: 'last' };
+    }
+    assert.ok(!body.text.format.schema.required.includes('continuityEdit'));
+    return { ...decision, cast: 'consistent' };
+  } });
+  const { email, preparedId: id, manifestHash } = f.body, job = f.records.get(f.jobPath).value;
+  const original = (await f.invoke()).body;
+  assert.equal(original.passed, false);
+  const originalReceipt = clone(f.records.get(original.receiptPath).value);
+  assert.equal(originalReceipt.continuityEdit, 'last');
+  assert.equal(originalReceipt.continuityEditVersion, 1);
+  assert.equal(originalReceipt.decision.wardrobe, 'mismatch');
+  assert.ok(!Object.hasOwn(originalReceipt.decision, 'continuityEdit'));
+  const marker = await planStudioReviewEdit({ email, id, job, proof: original }, { read: f.read });
+  assert.equal(marker?.sampleIndex, 2);
+  job.studioReviewEdit = marker;
+  const studioEditArtifact = { policy: marker.policy, shotId: marker.shotId, sha256: digest('edited bytes'), sourceSha256: digest('source bytes') };
+  await bindStudioEditArtifact({ email, id, job, studioEditArtifact }, { read: f.read, write: f.write });
+  const changedImage = 'data:image/jpeg;base64,' + (await sharp({ create: { width:96, height:96, channels:3, background:'#335599' } }).jpeg().toBuffer()).toString('base64');
+  const request = (i, artifact) => {
+    const shot = job.manifest.shots[i], previous = job.manifest.shots[i - 1];
+    const frames = visualSampleTimes(shot).map(atMs => ({ shotId:shot.id, atMs, dataUrl:i === 0 ? changedImage : f.body.frames[0].dataUrl }));
+    if (previous?.sceneIndex === shot.sceneIndex) frames.push({ shotId:previous.id, atMs:visualSampleTimes(previous)[2], dataUrl:changedImage });
+    return { ...f.body, shotId:shot.id, frames, ...(artifact ? { studioEditArtifact:artifact } : {}) };
+  };
+  assert.notEqual((await f.invoke({ body: request(0) })).statusCode, 200);
+  assert.notEqual((await f.invoke({ body: request(0, { ...studioEditArtifact, sourceSha256:digest('wrong') }) })).statusCode, 200);
+  assert.notEqual((await f.invoke({ body: request(1, studioEditArtifact) })).statusCode, 200);
+  assert.equal(reviewed, 1);
+  const target = await f.invoke({ body: request(0, studioEditArtifact) });
+  assert.equal(target.statusCode, 200, JSON.stringify(target.body)); assert.equal(target.body.reviewVersion, 7);
+  assert.deepEqual((await f.invoke({ body: request(0, studioEditArtifact) })).body, target.body);
+  const changedFrames = request(0, studioEditArtifact); changedFrames.frames[0].dataUrl = f.body.frames[0].dataUrl;
+  assert.notEqual((await f.invoke({ body: changedFrames })).statusCode, 200);
+  const wrongBoundary = request(1, studioEditArtifact); wrongBoundary.frames.at(-1).dataUrl = f.body.frames[0].dataUrl;
+  assert.notEqual((await f.invoke({ body: wrongBoundary })).statusCode, 200);
+  assert.equal(reviewed, 2);
+  const cutBack = await f.invoke({ body:request(1, studioEditArtifact) });
+  assert.equal(cutBack.statusCode, 200); assert.equal(cutBack.body.reviewVersion, 7);
+  assert.notEqual((await f.invoke({ body:request(2, studioEditArtifact) })).statusCode, 200);
+  const last = await f.invoke({ body:request(2) });
+  assert.equal(last.statusCode, 200); assert.equal(last.body.reviewVersion, undefined);
+  assert.equal(reviewed, 4); assert.deepEqual(f.records.get(original.receiptPath).value, originalReceipt);
+  const review = { version:1, passed:true, manifestHash, shots:[target.body, cutBack.body, last.body] };
+  const verify = (report, artifact = { studioEditArtifact }) => verifyFilmVisualReceipts({ email,id,manifestHash,manifest:job.manifest,review:report,artifact }, {read:f.read});
+  await verify(review);
+  await assert.rejects(verify({ ...review, shots:review.shots.slice(0, 2) }));
+  await assert.rejects(verify({ ...review, shots:[{...original,passed:true}, cutBack.body,last.body] }));
+  await assert.rejects(verify(review, {}));
+  await assert.rejects(verify(review, {studioEditArtifact:{...studioEditArtifact,sha256:digest('different video')}}));
+  f.records.get(original.receiptPath).value.continuityEdit = 'middle';
+  await assert.rejects(verify(review));
+});
+
+test('named cast advice requires confirmed cast and appearance, silence, and a wardrobe-only correction that retains the action', async () => {
+  for (const [delta, expected, dialogue] of [
+    [{}, 'first', ''], [{cast:'unverifiable'}, 'none', ''], [{appearance:'unverifiable'}, 'none', ''],
+    [{sceneAction:'mismatch'}, 'none', ''], [{imageIntegrity:'unverifiable'}, 'none', ''], [{}, undefined, 'Some spoken dialogue.'],
+  ]) {
+    const f = await fixture({ seedance:true, preRender:true, changeManifest(manifest) {
+      manifest.shots[0].dialogue = dialogue; manifest.screenplay.scenes[0].dialogue = dialogue;
+    }, modelDecision(body) {
+      const scene = JSON.parse(body.input[0].content[0].text).scene;
+      assert.ok(scene.castIds.length > 0);
+      const advice = body.text.format.schema.required.includes('continuityEdit');
+      assert.equal(advice, !dialogue);
+      return {...decision,cast:'consistent',wardrobe:'mismatch',findings:['wardrobe-change'],...delta,...(advice ? {continuityEdit:'first'} : {})};
+    } });
+    const proof = await f.invoke(); assert.equal(proof.statusCode,200); assert.equal(proof.body.passed,false);
+    assert.equal(f.records.get(proof.body.receiptPath).value.continuityEdit,expected);
+    assert.equal(f.counts().modelCalls,1);
   }
 });
 
