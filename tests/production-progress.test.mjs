@@ -14,7 +14,7 @@ const pending = film => ({ version: 1, email, id: film.id, manifestHash: film.ma
 
 test('a studio review preserves confirmed rendering progress without advertising a finished film', () => {
   const film = job(), snap = () => productionProgressSnapshot({ job: film, needsAttention: true, studioFunded: true, now: NOW });
-  assert.equal(snap().percent, null);
+  assert.equal(snap().percent, 10);
   film.shots[0].status = 'completed';
   assert.equal(snap().percent, 47);
   film.shots[1].status = 'completed';
@@ -22,6 +22,49 @@ test('a studio review preserves confirmed rendering progress without advertising
   assert.equal(snap().stage, 'attention');
   assert.equal(snap().percent, 90);
   assert.equal(snap().estimate, null);
+});
+
+test('queued, unstarted and interrupted films always have a numeric progress floor', () => {
+  const film = job();
+  delete film.productionStartedAt;
+  film.status = 'prepared';
+  film.shots = film.shots.map(({ id }) => ({ id, status: 'prepared' }));
+  const snapshot = patch => productionProgressSnapshot({ job: film, now: NOW, ...patch });
+  assert.equal(snapshot({ needsAttention: true }).percent, 0);
+  assert.equal(snapshot({ queue: pending(film) }).percent, 5);
+  film.status = 'uncertain';
+  film.manifest.shots[0].targetDurationMs = 10_000;
+  film.shots[0].status = 'completed';
+  for (const fields of [{ queue: pending(film) }, { needsAttention: true }]) {
+    const progress = snapshot(fields);
+    assert.equal(progress.percent, 28);
+    assert.equal(progress.estimate, null);
+  }
+});
+
+test('a finishing film gets a clock window before the first comparable delivery, which stays fixed across refreshes', async () => {
+  let clock = NOW;
+  const film = job();
+  film.status = 'awaiting-assembly'; film.finishingStartedAt = at(-10);
+  film.shots.forEach(shot => { shot.status = 'completed'; });
+  const service = createProductionProgress({ now: () => clock, read: async () => null });
+  const first = await service.snapshot({ job: film });
+  assert.equal(first.percent, 90); assert.equal(first.timing, 'available');
+  assert.equal(first.estimate.source, 'initial');
+  assert.ok(Date.parse(first.estimate.earliestAt) > NOW && Date.parse(first.estimate.latestAt) > Date.parse(first.estimate.earliestAt));
+  clock += 30_000;
+  assert.deepEqual((await service.snapshot({ job: film })).estimate, first.estimate);
+  clock = Date.parse(first.estimate.latestAt);
+  assert.equal((await service.snapshot({ job: film })).timing, 'delayed');
+  assert.equal((await service.snapshot({ job: film, needsAttention: true })).estimate, null);
+  const ready = await service.snapshot({ job: film, mediaReady: true });
+  assert.equal(ready.percent, 100); assert.equal(ready.estimate, null);
+  clock = NOW; film.timingProfile = digest('comparable');
+  film.timingBaseline = { version: 1, profile: film.timingProfile, samples: history };
+  const measured = await service.snapshot({ job: film });
+  assert.equal(measured.estimate.source, 'measured');
+  assert.equal(measured.estimate.sampleCount, history.length);
+  assert.equal(measured.estimate.latestAt, at(250));
 });
 
 test('versions 2 and 3 learn separate delivery timing without changing any earlier history key', () => {
@@ -41,12 +84,12 @@ test('versions 2 and 3 learn separate delivery timing without changing any earli
   film.manifest.productionPlan.characterBindingVersion = 3;
   assert.notEqual(productionTimingProfile(film, adapter), v2); assert.notEqual(productionTimingProfile(film, adapter), original);
 });
-test('an uncertain request in its bound automatic queue shows reconciliation without progress or ETA', () => {
+test('an uncertain request in its bound automatic queue shows confirmed progress throughout reconciliation', () => {
   const film = { ...job(), status: 'uncertain' }, queue = pending(film);
   for (const orderId of [queue.orderId, digest(`${email}:${film.manifestHash}`)]) {
     const result = productionProgressSnapshot({ job: film, queue: { ...queue, orderId }, history, now: NOW });
     assert.equal(result.stage, 'reconciling'); assert.equal(result.timing, 'checking');
-    assert.equal(result.percent, null); assert.equal(result.estimate, null); assert.equal(result.basis, 'confirmed-work');
+    assert.equal(result.percent, 10); assert.equal(result.estimate, null); assert.equal(result.basis, 'confirmed-work');
     assert.doesNotMatch(JSON.stringify(result), /sample@example|orderId|lease|requestKey|manifestHash/);
   }
   assert.equal(productionProgressSnapshot({ job: { ...film, status: 'processing' }, queue, now: NOW }).stage, 'creating');
@@ -57,7 +100,7 @@ test('reconciliation cannot hide unknown queues, mismatched identities, actual f
     { id: 'another-film' }, { email: 'other@example.invalid' }, { email: email.toUpperCase() }, { manifestHash: 'b'.repeat(64) },
     { orderId: 'b'.repeat(64) }, { attempts: undefined }, { attempts: -1 }, { nextAttemptAt: undefined }]) {
     const result = productionProgressSnapshot({ job: film, queue: patch === null ? null : { ...queue, ...patch }, now: NOW });
-    assert.equal(result.stage, 'attention', JSON.stringify(patch)); assert.equal(result.percent, null); assert.equal(result.timing, 'paused');
+    assert.equal(result.stage, 'attention', JSON.stringify(patch)); assert.equal(result.percent, 10); assert.equal(result.timing, 'paused');
   }
   for (const input of [{ job: { ...film, status: 'failed' } }, { needsAttention: true }, { job: { ...film, mode: 'operator-test' } },
     { job: { ...film, status: 'prepared' }, attempt: { status: 'uncertain', updatedAt: at(0) } }])
@@ -94,7 +137,7 @@ test('weighted completed work and delivery verification control later stages', (
   film.status = 'awaiting-assembly'; assert.equal(productionProgressSnapshot({ job: film, now: NOW }).percent, 90);
   film.status = 'completed'; assert.equal(productionProgressSnapshot({ job: film, now: NOW }).percent, 90);
   assert.equal(productionProgressSnapshot({ job: film, mediaReady: true, now: NOW }).percent, 100);
-  assert.equal(productionProgressSnapshot({ job: film, needsAttention: true, now: NOW }).percent, null);
+  assert.equal(productionProgressSnapshot({ job: film, needsAttention: true, now: NOW }).percent, 90);
 });
 test('legacy pilot timing never borrows full-film estimates', () => {
   const film = { ...job(), status: 'prepared' };
@@ -136,7 +179,7 @@ test('private generation request maps to customer attention without leaking diag
   const film = { ...job(), status: 'prepared' }, value = { version: 1, id: film.id, ownerEmail: email, filmId: film.filmId, manifestHash: film.manifestHash,
     status: 'uncertain', submittedAt: at(-400), updatedAt: at(0), diagnostic: { code: 'MAGICLIGHT_TIMEOUT' }, keyFingerprint: 'PRIVATE' };
   const service = createProductionProgress({ now: () => NOW, read: async () => ({ value }) });
-  const result = await service.snapshot({ job: film, email }); assert.equal(result.stage, 'attention'); assert.equal(result.percent, null);
+  const result = await service.snapshot({ job: film, email }); assert.equal(result.stage, 'attention'); assert.equal(result.percent, 10);
   assert.doesNotMatch(JSON.stringify(result), /PRIVATE|MAGICLIGHT|diagnostic|sample@example/);
   value.ownerEmail = 'other@example.invalid'; assert.equal((await service.snapshot({ job: film, email })).stage, 'waiting');
 });

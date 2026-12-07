@@ -26,8 +26,9 @@ test("checkout summary distinguishes automatic status checks from failed or unco
   const production = { status: "uncertain", needsAttention: false, progress: { version: 1, stage: "reconciling", timing: "checking",
     percent: null, estimate: null, basis: "confirmed-work", asOf: "2026-10-23T17:00:00Z", observedAt: "2026-10-23T17:00:00Z", completedScenes: 0, totalScenes: 3 } };
   assert.equal(filmFulfillmentProgress(paid, production, true, false).production, "Checking status");
+  assert.equal(filmFulfillmentProgress(paid, { ...production, progress: { ...production.progress, percent: 10 } }, true, false).production, "Checking status");
   for (const patch of [{ needsAttention: true }, { status: "failed" }, { progress: undefined },
-    { progress: { ...production.progress, percent: 10 } }])
+    { progress: { ...production.progress, percent: 100 } }])
     assert.equal(filmFulfillmentProgress(paid, { ...production, ...patch }, true, false).production, "Needs attention");
   assert.equal(filmFulfillmentProgress({ ...paid, status: "awaiting-payment" }, production, true, false).production, "Waiting for payment");
 });

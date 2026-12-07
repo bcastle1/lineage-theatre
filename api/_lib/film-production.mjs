@@ -611,7 +611,8 @@ export function createFilmProductionService(dependencies = {}) {
     job.studioReviewEdit = edit;
     delete job.finishingFailure;
     job.timingDisrupted = true;
-    job.lastCheckedAt = stamp();
+    job.studioReviewEditStartedAt = stamp();
+    job.lastCheckedAt = job.studioReviewEditStartedAt;
     // Editing and inference may start only after the approved correction can
     // be read back from the owner's job with the same live worker claim.
     try { await save(productionJobPath(email, id), job, record.etag); }

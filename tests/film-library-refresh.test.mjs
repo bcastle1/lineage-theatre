@@ -72,6 +72,18 @@ test('active films use ten-second checks while idle lists retain sixty-second ch
   const missingPrivateUrl = ready(); delete missingPrivateUrl.downloadUrl;
   assert.equal(libraryRefreshDelay([missingPrivateUrl]), 10_000);
 });
+test('funded holds on both the library and direct film routes check for resumed production every three seconds', () => {
+  for (const production of [{status:'failed',needsAttention:true}, {status:'uncertain'}, {status:'prepared',progress:{version:1,stage:'attention'}}]) {
+    const held = entry(1,production), studio = {...held,production:{...held.production,deliveryFlow:'render-before-payment-v1'}};
+    const paid = {...held,payments:[{status:'captured',receiptAvailable:true,refundedCents:0,sandbox:false,requiresReview:false}]};
+    for (const delay of [30_000,60_000]) {
+      assert.equal(libraryRefreshDelay([studio],delay),3_000);
+      assert.equal(libraryRefreshDelay([paid],delay),3_000);
+      assert.equal(libraryRefreshDelay([{...held,coverage:{kind:'original-payment'}}],delay),3_000);
+      assert.notEqual(libraryRefreshDelay([held],delay),3_000);
+    }
+  }
+});
 
 test('a delivered film becomes visible at the next active interval without a manual refresh', async () => {
   const timer = clock(); let shown = entry(), calls = 0;

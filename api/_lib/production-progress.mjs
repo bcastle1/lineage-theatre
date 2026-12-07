@@ -1,5 +1,6 @@
 import { digest, readRecord, writeRecord } from "./auth.mjs";
 import { storedFinishingFailure } from "./film-finishing-diagnostics.mjs";
+import { studioReviewTiming } from "./studio-review-timing.mjs";
 
 const HASH = /^[a-f0-9]{64}$/;
 const STALE_MS = 10 * 60_000;
@@ -38,6 +39,33 @@ function bounds(values) {
     middle: sorted[Math.floor((sorted.length - 1) * .5)] };
 }
 
+function finishingWindow(job, history, now) {
+  if (job.status !== "awaiting-assembly" || !job.shots?.length || !job.shots.every(shot => shot.status === "completed")) return null;
+  const seconds = job.manifest?.targetDurationSeconds;
+  if (!positive(seconds)) return null;
+  // The active correction starts a new finishing pass, sometimes long after
+  // the original queue entered assembly. Older workers persisted lastCheckedAt
+  // at the same transition. Polling the library never changes these timestamps.
+  const started = job.studioReviewEdit ? stamp(job.studioReviewEditStartedAt ?? job.lastCheckedAt) : stamp(job.finishingStartedAt);
+  if (!Number.isFinite(started) || started > now) return null;
+  const measured = history.map(s => s.totalSeconds - s.renderSeconds).filter(positive);
+  const useHistory = !job.studioReviewEdit && measured.length >= 5;
+  // Cold-start range for the two-CPU worker. A four-shot, one-minute 1080p
+  // corrected film took 265 seconds to delivery, including 204 seconds after
+  // the last visual check for assembly, upload and verification.
+  // Include clip verification, independent visual checks and private readback.
+  const { low, high } = useHistory ? bounds(measured) : {
+    low: Math.floor(30 + seconds * 2.5 + job.shots.length * 5),
+    high: Math.ceil(45 + seconds * 5 + job.shots.length * 15),
+  };
+  const latest = started + high * 1000;
+  if (now >= latest) return { timing: "delayed", estimate: null };
+  return { timing: "available", estimate: {
+    earliestAt: new Date(started + low * 1000).toISOString(), latestAt: new Date(latest).toISOString(),
+    sampleCount: useHistory ? measured.length : 0, source: useHistory ? "measured" : "initial",
+  } };
+}
+
 // Presentation only: a recoverable request is still owned by the automatic
 // queue. Never infer this from an uncertain job or an unbound ticket alone.
 function pendingReconciliation(job, queue) {
@@ -50,7 +78,7 @@ function pendingReconciliation(job, queue) {
 }
 
 // Contains no provider identity, task reference, URL, cost, or source material.
-export function productionProgressSnapshot({ job, queue, attempt, history = [], mediaReady = false, needsAttention = false, studioFunded = false, now = Date.now() }) {
+export function productionProgressSnapshot({ job, queue, attempt, history = [], mediaReady = false, needsAttention = false, now = Date.now() }) {
   let status = job.status;
   let observedAt = job.lastCheckedAt || job.updatedAt;
   if (status === "completed") {
@@ -66,7 +94,8 @@ export function productionProgressSnapshot({ job, queue, attempt, history = [], 
   const shots = job.shots || [], manifestShots = job.manifest?.shots || [];
   const total = manifestShots.reduce((n, s) => n + (positive(s.targetDurationMs) ? s.targetDurationMs : 0), 0);
   const completed = legacy ? 0 : shots.filter(s => s.status === "completed").length;
-  const completedMs = legacy ? 0 : manifestShots.reduce((n, s) => n + (shots.find(row => row.id === s.id)?.status === "completed" ? s.targetDurationMs : 0), 0);
+  const completedMs = legacy ? 0 : manifestShots.reduce((n, s) => n + (positive(s.targetDurationMs)
+    && shots.find(row => row.id === s.id)?.status === "completed" ? s.targetDurationMs : 0), 0);
   const fraction = total > 0 ? Math.min(1, completedMs / total) : 0;
   const reconciling = !legacy && pendingReconciliation(job, queue);
   const attention = needsAttention || storedFinishingFailure(job)?.state === "attention"
@@ -74,10 +103,11 @@ export function productionProgressSnapshot({ job, queue, attempt, history = [], 
   const stage = mediaReady ? "ready" : attention ? "attention" : reconciling ? "reconciling" : ["completed", "verifying", "awaiting-assembly"].includes(status)
     ? "finishing" : ["processing", "submitting", "submitted"].includes(status) ? "creating" : status === "queued" ? "queued" : "waiting";
   const renderingPercent = 10 + Math.floor(fraction * 75);
-  const verifiedClips = completed > 0 && manifestShots.length === shots.length && total > 0;
-  const heldPercent = studioFunded && verifiedClips ? (completed === shots.length ? 90 : renderingPercent) : null;
-  const result = { version: 1, stage, percent: mediaReady ? 100 : attention ? heldPercent : reconciling ? null : stage === "finishing" ? 90
-    : stage === "creating" ? renderingPercent : stage === "queued" ? 5 : 0,
+  const allClipsComplete = completedMs > 0 && completedMs === total && manifestShots.length === shots.length && completed === shots.length;
+  const finishing = ["completed", "verifying", "awaiting-assembly"].includes(status) || Number.isFinite(stamp(job.finishingStartedAt)) || allClipsComplete;
+  const started = Number.isFinite(stamp(startedAt)) || ["processing", "submitting", "submitted"].includes(status)
+    || !legacy && shots.some(shot => ["submitting", "processing"].includes(shot.status) || Number.isFinite(stamp(shot.submittedAt)));
+  const result = { version: 1, stage, percent: mediaReady ? 100 : finishing ? 90 : started || completedMs > 0 ? renderingPercent : status === "queued" ? 5 : 0,
     basis: "confirmed-work", timing: mediaReady ? "complete" : attention ? "paused" : reconciling ? "checking" : "learning",
     asOf: new Date(now).toISOString(), observedAt: Number.isFinite(stamp(observedAt)) ? observedAt : null,
     completedScenes: completed, totalScenes: shots.length, estimate: null };
@@ -144,11 +174,20 @@ export function createProductionProgress({ read = readRecord, write = writeRecor
     if (job.status === "prepared" && email && job.ownerHash === digest(email)) {
       let value;
       try { value = (await read(`production/generation-attempts/${digest(email)}/${job.id}.json`))?.value; }
-      catch { return { ...productionProgressSnapshot({ job, queue, now: now() }), stage: "attention", percent: null, timing: "stale" }; }
+      catch { return { ...productionProgressSnapshot({ job, queue, now: now() }), stage: "attention", timing: "stale" }; }
       if (value?.version === 1 && value.id === job.id && value.ownerEmail === email && value.filmId === job.filmId
         && value.manifestHash === job.manifestHash && ["submitting", "processing", "verifying", "uncertain", "failed"].includes(value.status)) attempt = value;
     }
-    return productionProgressSnapshot({ job, queue, attempt, history, mediaReady, needsAttention, studioFunded, now: now() });
+    const at = now();
+    const result = productionProgressSnapshot({ job, queue, attempt, history, mediaReady, needsAttention, studioFunded, now: at });
+    const correctionTiming = await studioReviewTiming({ job, queue, email, studioFunded, stage: result.stage, now: at }, { read });
+    if (result.stage === "finishing" && (!correctionTiming || ["estimated", "reviewed"].includes(correctionTiming.state))) {
+      const finalWindow = finishingWindow(job, history, at);
+      if (finalWindow) return { ...result, ...finalWindow, ...(correctionTiming ? { correctionTiming } : {}) };
+    }
+    if (!correctionTiming) return result;
+    // The original whole-film window no longer describes a corrected cut.
+    return { ...result, timing: result.timing === 'available' ? 'learning' : result.timing, estimate: null, correctionTiming };
   }
   return { record, snapshot, calibrate };
 }

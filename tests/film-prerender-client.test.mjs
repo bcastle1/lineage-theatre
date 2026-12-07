@@ -154,6 +154,6 @@ test('legacy unpaid films still await payment even if untrusted progress claims 
   for (const studioFunded of [undefined, false, 'true']) {
     const view = filmProductionProgress({ paid: false, studioFunded, ready: true, status: 'completed', progress: snapshot('ready'), now: NOW });
     assert.equal(view.stageKey, 'waiting'); assert.equal(view.stage, 'Waiting for payment confirmation');
-    assert.equal(view.percent, null); assert.equal(view.estimate, null);
+    assert.equal(view.percent, 0); assert.equal(view.estimate, null);
   }
 });

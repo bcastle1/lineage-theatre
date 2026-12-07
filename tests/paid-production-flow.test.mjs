@@ -284,7 +284,7 @@ test('delivery progress revokes ready when the stored film or its recorded payme
     if (change === 'media') { const value = (await f.read(f.jobPath)).value; f.seed(f.jobPath, { ...value, media: { ...value.media, pathname: 'unverified.mp4' } }); }
     if (change === 'account') f.seed(userPath(actor.email), { ...actor, status: 'suspended' });
     const state = await f.status(); assert.equal(state.mediaReady, false); assert.equal(state.needsAttention, true);
-    assert.equal(state.progress.stage, 'attention'); assert.equal(state.progress.percent, null);
+    assert.equal(state.progress.stage, 'attention'); assert.equal(state.progress.percent, 90);
   }
 });
 
