@@ -18,7 +18,48 @@ import { normalizePreRenderStatus, preRenderCanPurchase, preRenderCanResume, pre
 import "./checkout.css";
 
 const money = (cents: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(cents / 100);
+export function FinishedFilmPaymentAction({ status, prepared, currentPlan, quoteOpen, busy, onReview }: {
+  status: PreRenderStatus; prepared: Pick<PreparedProduction, "id" | "manifestHash">; currentPlan: boolean; quoteOpen: boolean; busy: boolean; onReview: () => void;
+}) {
+  if (!preRenderCanPurchase(status, prepared)) return null;
+  const total = money(status.price.amountCents);
+  if (!currentPlan) return <a className="button primary" href={libraryFilmLink(status.id)}>Pay {total} to unlock the saved film</a>;
+  return quoteOpen ? null : <button type="button" className="button primary" disabled={busy} onClick={onReview}>Pay {total} to unlock film</button>;
+}
 const problem = (error: unknown) => error instanceof Error ? error.message : "This request could not be completed. Please try again.";
+export function startEditorStatusChecks({ expected, onStatus, request = api, visible = () => document.visibilityState === "visible",
+  schedule = setTimeout, cancel = clearTimeout }: {
+  expected: Pick<PreparedProduction, "id" | "manifestHash">; onStatus: (value: PreRenderStatus | null) => void;
+  request?: (path: string) => Promise<unknown>; visible?: () => boolean;
+  schedule?: typeof setTimeout; cancel?: typeof clearTimeout;
+}) {
+  let active = true, reading = false, timer: ReturnType<typeof setTimeout> | undefined;
+  const refresh = async () => {
+    if (!active || reading || !visible()) return;
+    if (timer !== undefined) cancel(timer);
+    reading = true;
+    let delay: number | null = 10_000;
+    try {
+      const saved = normalizePreRenderStatus(await request(`/api/studio?action=productionStatus&id=${encodeURIComponent(expected.id)}`), expected);
+      if (!active) return;
+      onStatus(saved);
+      if (!saved) delay = null;
+      else if (!saved.artifactReady && (saved.needsAttention || ["queued", "submitting", "processing", "uncertain", "failed"].includes(saved.status))) delay = 3_000;
+    } catch (error) {
+      // A missing response can occur before the first local snapshot exists.
+      // Retry that same saved film; a terminal access error waits for re-entry.
+      if (error instanceof ApiError && [401, 403, 404].includes(error.status ?? 0)) {
+        delay = null;
+        if (active) onStatus(null);
+      }
+    } finally {
+      reading = false;
+      if (active && delay !== null) timer = schedule(() => void refresh(), delay);
+    }
+  };
+  void refresh();
+  return { refresh, stop() { active = false; if (timer !== undefined) cancel(timer); } };
+}
 
 export default function FilmCheckout({ film, productionAvailable, generationAttemptAllowed = false, persistPaymentReference, clearExpiredPaymentReference, onNewFilmCheckout, onPrepared, onBusyChange }: {
   film: Film; productionAvailable: boolean; generationAttemptAllowed?: boolean;
@@ -62,7 +103,8 @@ export default function FilmCheckout({ film, productionAvailable, generationAtte
   const quoteCurrent = Boolean(quote && prepared && quote.preparedId === prepared.id && quote.manifestHash === prepared.manifestHash && currentPlan && quoteMatchesConfiguration(quote, configuration) && Date.parse(quote.expiresAt) > now);
   const paymentReference = payment || attemptedPayment.current;
   const preRender = prepared && preRenderStatus?.id === prepared.id && preRenderStatus.manifestHash === prepared.manifestHash ? preRenderStatus : null;
-  const purchaseReady = Boolean(prepared && currentPlan && preRenderCanPurchase(preRender, prepared));
+  const savedPurchaseReady = Boolean(prepared && preRenderCanPurchase(preRender, prepared));
+  const purchaseReady = currentPlan && savedPurchaseReady;
   const canResumePreRender = Boolean(prepared && currentPlan && preRenderCanResume(preRender, prepared));
   const order = paidOrderMatches(paymentReference, savedOrder, film.id) ? savedOrder : null;
   const production = productionStatus?.id === paymentReference?.preparedId && productionStatus?.manifestHash === paymentReference?.manifestHash ? productionStatus : null;
@@ -85,27 +127,15 @@ export default function FilmCheckout({ film, productionAvailable, generationAtte
   useEffect(() => { setRenderConsent(false); }, [input, price?.amountCents, preRender?.id, preRender?.status]);
   useEffect(() => {
     if (!prepared || paymentReference) return;
-    const expected = { id: prepared.id, manifestHash: prepared.manifestHash };
-    let active = true, reading = false, timer: ReturnType<typeof setTimeout> | undefined;
-    async function refresh() {
-      if (!active || reading) return;
-      if (timer) clearTimeout(timer);
-      reading = true;
-      let continuing = Boolean(preRenderStatus?.id === expected.id);
-      let intervalMs = 10_000;
-      try {
-        if (document.visibilityState === "hidden") return;
-        const value = await api(`/api/studio?action=productionStatus&id=${encodeURIComponent(expected.id)}`);
-        const saved = normalizePreRenderStatus(value, expected);
-        if (saved && !saved.artifactReady && (saved.needsAttention || ["queued", "submitting", "processing", "uncertain", "failed"].includes(saved.status))) intervalMs = 3_000;
-        if (active) { setPreRender(saved); continuing = Boolean(saved); }
-      } catch { /* Preserve saved progress; checkout rechecks the server before opening an invoice. */ }
-      finally { reading = false; if (active && continuing) timer = setTimeout(() => void refresh(), intervalMs); }
-    }
-    void refresh();
-    const returned = () => { if (document.visibilityState === "visible") void refresh(); };
+    const checks = startEditorStatusChecks({ expected: { id: prepared.id, manifestHash: prepared.manifestHash }, onStatus: saved => {
+      setPreRender(saved);
+      if (!saved && preRenderStatus?.id === prepared.id) {
+        setQuote(null); setConsent(false); setCheckoutProductionReady(false);
+      }
+    } });
+    const returned = () => { void checks.refresh(); };
     window.addEventListener("focus", returned); document.addEventListener("visibilitychange", returned);
-    return () => { active = false; if (timer) clearTimeout(timer); window.removeEventListener("focus", returned); document.removeEventListener("visibilitychange", returned); };
+    return () => { checks.stop(); window.removeEventListener("focus", returned); document.removeEventListener("visibilitychange", returned); };
   }, [prepared?.id, prepared?.manifestHash, paymentReference?.orderId, preRenderStatus?.id]);
 
   useEffect(() => {
@@ -249,6 +279,7 @@ export default function FilmCheckout({ film, productionAvailable, generationAtte
       }
       const result = normalizeFilmQuote(value);
       if (!result || result.preparedId !== prepared.id || result.manifestHash !== prepared.manifestHash || result.filmId !== film.id
+        || finishedFilm && latestConfiguration.readyFilmDeliveryTerms !== undefined && result.deliveryFlow !== 'render-before-payment-v1'
         || !restartExpired && (!finishedFilm || !preRenderQuoteMatches(result, { ...prepared, filmId: film.id, price: finishedFilm.price }))
         || !quoteMatchesConfiguration(result, latestConfiguration) || Date.parse(result.expiresAt) <= Date.now()) {
         quoteRequest.current = null;
@@ -360,7 +391,7 @@ export default function FilmCheckout({ film, productionAvailable, generationAtte
           // budget without creating an invoice or changing the accepted total.
           const fresh = normalizeFilmQuote(await api("/api/studio", { action: "quote", project: JSON.parse(input),
             preparedId: quote.preparedId, idempotencyKey: quoteRequest.current.key }));
-          if (!fresh || (["id", "orderId", "preparedId", "manifestHash", "filmId", "amountCents", "currency", "sandbox", "method", "deliveryTerms", "refundTerms"] as const)
+          if (!fresh || (["id", "orderId", "preparedId", "manifestHash", "filmId", "amountCents", "currency", "sandbox", "method", "deliveryFlow", "deliveryTerms", "refundTerms", "expiresAt"] as const)
             .some(key => fresh[key] !== quote[key]) || Date.parse(fresh.expiresAt) <= Date.now()) throw new Error();
         } catch {
           setCheckoutProductionReady(false); setConsent(false);
@@ -429,43 +460,7 @@ export default function FilmCheckout({ film, productionAvailable, generationAtte
     }, expectedContext);
   }
 
-  return <section className="readiness-panel film-checkout" aria-label="Film payment and production">
-    <h3>{paymentReference ? order?.status === "captured" ? "Your paid film" : "Your saved payment" : "Create your film, then pay to unlock it"}</h3>
-    {!paymentReference && !preRender && <>
-      <p>Save your plan and review the price first. Lineage Theatre renders and checks the video before you pay. Payment then unlocks that finished film for watching and downloading.</p>
-      {(!currentPlan||planRefreshRequired)&&<label className="check-label film-consent"><input type="checkbox" checked={preparationConsent} disabled={Boolean(busy)} onChange={event=>setPreparationConsent(event.target.checked)}/><span>Save this screenplay, cast, and production plan privately in Lineage Theatre with administrator access. Use my selected appearance photos when producing this film.</span></label>}
-      <button className="button primary film-checkout-lead" disabled={Boolean(busy) || !film.scenes.length || ((!currentPlan||planRefreshRequired)&&!preparationConsent)} onClick={() => void requestPrice()}>{busy?<Loader2 className="spin" size={15}/>:<RefreshCw size={15} />}{busy|| (planRefreshRequired ? "Refresh production plan" : price ? "Refresh my pricing" : "Prepare my pricing")}</button>
-    </>}
-    {prepared&&!paymentReference&&<p className="field-note film-plan-note">{!inputHash?"Checking your draft against its saved plan…":currentPlan?`Plan saved: ${prepared.sceneCount} scenes, ${prepared.durationSeconds} seconds target.`:"Your film has changed since this plan was saved. The download contains the saved version."} <button className="text-button" disabled={Boolean(busy)} onClick={()=>void downloadPlan()}><Download size={15}/>Download prepared plan</button></p>}
-    {price&&!paymentReference&&!quote&&!preRender&&<div className="film-price-review" role="status">
-      <div className="film-price-summary">
-        <p className="eyebrow">Your film price</p>
-        <p className="film-price-total">{money(price.amountCents)} <span>USD total</span></p>
-        <p>{price.filmTitle} · {prepared?.durationSeconds} seconds target</p>
-      </div>
-      <p className="field-note">{price.note}</p>
-      <FilmProductionProgress filmKey={price.preparedId} paid={false} studioFunded ready={false} status="prepared" available={productionAvailable} />
-      {!priceCurrent&&<p className="feedback warning">Refresh your pricing to include the latest plan and rates.</p>}
-      {price.kind==="confirmed"&&priceCurrent&&<>
-        <label className="check-label film-consent"><input type="checkbox" checked={renderConsent} disabled={Boolean(busy)} onChange={event=>setRenderConsent(event.target.checked)}/><span>Create and check this saved film before checkout. Lineage Theatre covers rendering. If I purchase it, my total is {money(price.amountCents)}. I have not paid and the finished video stays locked until payment is confirmed.</span></label>
-        <p>The studio may substitute a shot at no extra charge.</p>
-        <button className="button primary" disabled={Boolean(busy)||!renderConsent||!productionAvailable} onClick={()=>void startPreRender()}><Play size={15}/>Render my film before payment</button>
-      </>}
-    </div>}
-    {preRender&&!paymentReference&&<div className="film-price-review" aria-label="Film creation before payment">
-      <h4>{preRender.purchaseReady ? "Your finished film is ready to purchase" : "Creating your film before payment"}</h4>
-      <p>{money(preRender.price.amountCents)} USD total to unlock this saved version. No payment has been requested.</p>
-      <FilmProductionProgress filmKey={preRender.id} paid={false} studioFunded ready={preRender.purchaseReady} available={productionAvailable}
-        status={preRender.status} completedShots={preRender.completedShots} shotCount={preRender.shotCount} progress={preRender.progress}
-        needsAttention={preRender.needsAttention} workerReady={preRender.workerReady} message={preRender.message}/>
-      {!currentPlan&&<p className="feedback warning">Your draft has changed. This production belongs to its original saved version. Open that film to review and purchase it.</p>}
-      {canResumePreRender&&<><p>Production has not entered the queue. You can retry this same saved film when the studio is available.</p>
-        <label className="check-label"><input type="checkbox" checked={renderConsent} disabled={Boolean(busy)} onChange={event=>setRenderConsent(event.target.checked)}/><span>Retry creating this saved film before payment. My purchase price remains {money(preRender.price.amountCents)}.</span></label>
-        <button className="button primary" disabled={Boolean(busy)||!renderConsent} onClick={()=>void startPreRender()}>Retry this saved film</button></>}
-      {purchaseReady&&!quote&&<button className="button primary" disabled={Boolean(busy)} onClick={()=>void requestQuote()}>Continue to payment</button>}
-      <p><a href={libraryFilmLink(preRender.id)}>Open this saved film</a></p>
-    </div>}
-    {quote && !paymentReference && <div className="film-price-review">
+  const quotePanel = quote && !paymentReference && <div className="film-price-review">
       <div className="film-price-summary">
         <p className="film-price-total">{money(quote.amountCents)} <span>USD total</span></p>
         <p>{quote.filmTitle} · {prepared?.durationSeconds} seconds target</p>
@@ -489,13 +484,54 @@ export default function FilmCheckout({ film, productionAvailable, generationAtte
         <span>{quote.sandbox ? `I accept the delivery and refund terms and want to create a ${money(quote.amountCents)} test invoice for this saved film. No real money will move.` : preRender ? `I accept the delivery and refund terms and want to pay ${money(quote.amountCents)} on QuickBooks to unlock this finished film.` : `I accept the delivery and refund terms and want to create a ${money(quote.amountCents)} invoice for this saved film. I will complete payment on QuickBooks. Start this saved version automatically when my payment is confirmed.`}</span>
       </label>
       {configuration?.available && quoteCurrent && <>
-        <p className="field-note">Your secure payment page opens in another tab. Enter your payment details there, then return here to check payment status. Your finished film unlocks only after payment is confirmed.</p>
+        <p className="field-note">{preRender && !quote.sandbox
+          ? "QuickBooks opens in another tab. Keep this tab open. Your film opens here automatically when QuickBooks confirms payment."
+          : "Your secure payment page opens in another tab. Return here to see the status of your payment."}</p>
         <CaptchaNotice />
         <button className="button primary" disabled={Boolean(busy) || !consent || !quote.sandbox && !checkoutProductionReady} onClick={() => void submitPayment()}>
-          <CreditCard size={16} />{quote.sandbox ? "Prepare test payment page" : "Prepare secure payment page"}
+          <CreditCard size={16} />{quote.sandbox ? "Prepare test payment page" : purchaseReady ? `Continue to QuickBooks to pay ${money(quote.amountCents)}` : "Prepare secure payment page"}
         </button>
       </>}
+    </div>;
+  return <section className="readiness-panel film-checkout" aria-label="Film payment and production">
+    <h3>{paymentReference ? order?.status === "captured" ? "Your paid film" : "Your saved payment" : "Create your film, then pay to unlock it"}</h3>
+    {!paymentReference && !preRender && <>
+      <p>Save your plan and review the price first. Lineage Theatre renders and checks the video before you pay. Payment then unlocks that finished film for watching and downloading.</p>
+      {(!currentPlan||planRefreshRequired)&&<label className="check-label film-consent"><input type="checkbox" checked={preparationConsent} disabled={Boolean(busy)} onChange={event=>setPreparationConsent(event.target.checked)}/><span>Save this screenplay, cast, and production plan privately in Lineage Theatre with administrator access. Use my selected appearance photos when producing this film.</span></label>}
+      <button className="button primary film-checkout-lead" disabled={Boolean(busy) || !film.scenes.length || ((!currentPlan||planRefreshRequired)&&!preparationConsent)} onClick={() => void requestPrice()}>{busy?<Loader2 className="spin" size={15}/>:<RefreshCw size={15} />}{busy|| (planRefreshRequired ? "Refresh production plan" : price ? "Refresh my pricing" : "Prepare my pricing")}</button>
+    </>}
+    {prepared&&!paymentReference&&<p className="field-note film-plan-note">{!inputHash?"Checking your draft against its saved plan…":currentPlan?`Plan saved: ${prepared.sceneCount} scenes, ${prepared.durationSeconds} seconds target.`:"Your film has changed since this plan was saved. The download contains the saved version."} <button className="text-button" disabled={Boolean(busy)} onClick={()=>void downloadPlan()}><Download size={15}/>Download prepared plan</button></p>}
+    {price&&!paymentReference&&!quote&&!preRender&&<div className="film-price-review" role="status">
+      <div className="film-price-summary">
+        <p className="eyebrow">Your film price</p>
+        <p className="film-price-total">{money(price.amountCents)} <span>USD total</span></p>
+        <p>{price.filmTitle} · {prepared?.durationSeconds} seconds target</p>
+      </div>
+      <p className="field-note">{price.note}</p>
+      <FilmProductionProgress filmKey={price.preparedId} paid={false} studioFunded ready={false} status="prepared" available={productionAvailable} />
+      {!priceCurrent&&<p className="feedback warning">Refresh your pricing to include the latest plan and rates.</p>}
+      {price.kind==="confirmed"&&priceCurrent&&<>
+        <label className="check-label film-consent"><input type="checkbox" checked={renderConsent} disabled={Boolean(busy)} onChange={event=>setRenderConsent(event.target.checked)}/><span>Create and check this saved film before checkout. Lineage Theatre covers rendering. If I purchase it, my total is {money(price.amountCents)}. I have not paid and the finished video stays locked until payment is confirmed.</span></label>
+        <p>The studio may substitute a shot at no extra charge.</p>
+        <button className="button primary" disabled={Boolean(busy)||!renderConsent||!productionAvailable} onClick={()=>void startPreRender()}><Play size={15}/>Render my film before payment</button>
+      </>}
     </div>}
+    {prepared&&preRender&&!paymentReference&&<div className="film-price-review" aria-label="Film creation before payment">
+      <h4>{savedPurchaseReady ? currentPlan && film.title ? `${film.title} is ready to purchase` : "Your saved film is ready to purchase" : "Creating your film before payment"}</h4>
+      <p>{money(preRender.price.amountCents)} USD total to unlock this saved version. No payment has been requested.</p>
+      <FinishedFilmPaymentAction status={preRender} prepared={prepared} currentPlan={currentPlan} quoteOpen={Boolean(quote)}
+        busy={Boolean(busy)} onReview={() => void requestQuote()} />
+      {purchaseReady && quotePanel}
+      <FilmProductionProgress filmKey={preRender.id} paid={false} studioFunded ready={preRender.purchaseReady} available={productionAvailable}
+        status={preRender.status} completedShots={preRender.completedShots} shotCount={preRender.shotCount} progress={preRender.progress}
+        needsAttention={preRender.needsAttention} workerReady={preRender.workerReady} message={preRender.message}/>
+      {inputHash&&!currentPlan&&<p className="feedback warning">Your draft has changed. This production belongs to its original saved version. Open that film to review and purchase it.</p>}
+      {canResumePreRender&&<><p>Production has not entered the queue. You can retry this same saved film when the studio is available.</p>
+        <label className="check-label"><input type="checkbox" checked={renderConsent} disabled={Boolean(busy)} onChange={event=>setRenderConsent(event.target.checked)}/><span>Retry creating this saved film before payment. My purchase price remains {money(preRender.price.amountCents)}.</span></label>
+        <button className="button primary" disabled={Boolean(busy)||!renderConsent} onClick={()=>void startPreRender()}>Retry this saved film</button></>}
+      {(!savedPurchaseReady || currentPlan) && <p><a href={libraryFilmLink(preRender.id)}>Open this saved film</a></p>}
+    </div>}
+    {!preRender && quotePanel}
     {paymentReference && <div className="film-order-status" role="status">
       <ol className="film-fulfillment-steps" aria-label="Payment and film progress">
         <li data-complete={progress.paid}><span>1. Payment</span><h4>{progress.payment}</h4></li>

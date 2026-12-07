@@ -15,6 +15,7 @@ import {createFilmPreRenderService,preRenderPath,PRERENDER_FLOW} from "./film-pr
 export class HostedCheckoutError extends PaymentError {}
 export const HOSTED_CHECKOUT_SETTINGS_PATH="settings/quickbooks-hosted.json";
 const METHOD="quickbooks-hosted-invoice",SOURCE="quickbooks-accounting";
+const readyFilmDeliveryTerms = 'Your film is finished. As soon as QuickBooks confirms your payment, you can watch or download it immediately from your Lineage Theatre Film library.';
 const hex=/^[a-f0-9]{64}$/,numeric=/^[0-9]{1,30}$/,keys=/^[A-Za-z0-9_-]{16,100}$/;
 const unavailable=()=>new HostedCheckoutError("Payment is not available yet. Your saved film and price are unchanged.",503,"HOSTED_CHECKOUT_UNAVAILABLE");
 const productionUnavailable=reason=>markProductionAuthorizationFailure(new HostedCheckoutError("Film production is not available yet. Your payment and saved plan remain recorded.",503,"PRODUCTION_UNAVAILABLE"),"authorization",reason);
@@ -81,14 +82,35 @@ function safeLinkDiagnostics(value) {
     ["hostKind",["connect.intuit.com","payments.intuit.com","quickbooks.intuit.com","qbo.intuit.com","other-intuit","other"]]])if(allowed.includes(value[key]))result[key]=value[key];
   return result;
 }
+function requireCurrentReadyTerms(quote, order) {
+  if (sandbox(quote) || quote.deliveryFlow !== PRERENDER_FLOW || quote.checkoutSettings?.deliveryTerms === readyFilmDeliveryTerms) return;
+  // An already accepted order continues on its original, immutable agreement.
+  if (order?.quoteId === quote.id && hex.test(order.checkoutKeyHash || '') && order.productionConsent === true
+    && order.checkoutSettings?.deliveryTerms === quote.checkoutSettings?.deliveryTerms
+    && order.checkoutSettings?.refundTerms === quote.checkoutSettings?.refundTerms) return;
+  throw expired();
+}
 function publicQuote(q) {return {id:q.id,orderId:orderId(q),preparedId:q.preparedId,manifestHash:q.manifestHash,filmId:q.filmId,filmTitle:q.filmTitle,currency:q.currency,
   amountCents:q.amountCents,expiresAt:q.expiresAt,sandbox:sandbox(q),method:METHOD,deliveryTerms:q.checkoutSettings.deliveryTerms,refundTerms:q.checkoutSettings.refundTerms,
   ...(q.deliveryFlow===PRERENDER_FLOW?{deliveryFlow:PRERENDER_FLOW}: {})};}
+function confirmationPending(order) {
+  if (order.status!=="uncertain" || order.provider!=="quickbooks" || order.checkoutMethod!==METHOD
+    || !numeric.test(order.invoiceId||"") || !Number.isFinite(Date.parse(order.invoiceAttemptedAt))
+    || !bound(order.merchantBinding) || order.checkoutBlock || order.capturedAt || order.confirmationSource || order.refundedCents!==0
+    || order.refundOperation || (order.refunds!=null && (!Array.isArray(order.refunds) || order.refunds.length))) return false;
+  if (typeof order.confirmationPending==="boolean") return order.confirmationPending;
+  // Older checks already recorded this exact verified invoice with its payment link still propagating.
+  return order.lastCheckStage==="complete" && order.lastCheckFailureReason==="PAYMENT_RECONCILIATION_INCOMPLETE"
+    && order.balanceCents===0 && order.invoiceLinkStatus!=="invalid" && bound(order.lastCheckedBinding)
+    && order.lastCheckedBinding.environment===order.merchantBinding.environment && order.lastCheckedBinding.realmId===order.merchantBinding.realmId
+    && Array.isArray(order.paymentIds) && !order.paymentIds.length && Array.isArray(order.accountingPayments) && !order.accountingPayments.length;
+}
 function publicOrder(v,at) {
   const paid=v.status==="captured"&&Boolean(v.capturedAt),review=!paid&&v.status!=="awaiting-payment";
   return {id:v.id,quoteId:v.quoteId,preparedId:v.preparedId,filmId:v.filmId,filmTitle:v.filmTitle,status:v.status,currency:v.currency,amountCents:v.amountCents,
     refundedCents:0,charged:paid?true:review?null:false,requiresReview:review,receiptAvailable:paid,createdAt:v.createdAt,updatedAt:v.updatedAt,sandbox:sandbox(v),
     checkoutMethod:METHOD,invoiceUrl:review||paid?null:safeLink(v.invoiceUrl),invoiceNumber:v.invoiceNumber||null,
+    ...(confirmationPending(v)?{confirmationPending:true}:{}),
     retryAllowed:v.status==="uncertain"&&!v.invoiceAttemptedAt&&Date.parse(v.expiresAt)>at,...(paid?{confirmationSource:SOURCE}:{}),
     ...(v.deliveryFlow===PRERENDER_FLOW?{deliveryFlow:PRERENDER_FLOW}: {})};
 }
@@ -169,7 +191,11 @@ export function createHostedCheckoutService({read=readRecord,write=writeRecord,n
   }
   async function response(binding,operation) {
     const reply=await transport.request(binding,operation);
-    if(![200,201].includes(reply.status))throw unavailable();
+    if(![200,201].includes(reply.status)) {
+      const error=unavailable();
+      if(operation.method==="GET")error.accountingReadStatus=reply.status;
+      throw error;
+    }
     const raw=await reply.text();if(raw.length>262_144)throw unavailable();
     try {return JSON.parse(raw);}catch{throw unavailable();}
   }
@@ -243,7 +269,8 @@ export function createHostedCheckoutService({read=readRecord,write=writeRecord,n
     await save(HOSTED_CHECKOUT_SETTINGS_PATH,old,next);return settings(actor);
   }
   async function configuration(actor,{allowRefresh=false}={}) {
-    try {const {settings:s,binding}=await enabled(actor,allowRefresh);return {available:true,method:METHOD,environment:binding.environment,deliveryTerms:s.deliveryTerms,refundTerms:s.refundTerms};}catch{return {available:false};}
+    try {const {settings:s,binding}=await enabled(actor,allowRefresh);return {available:true,method:METHOD,environment:binding.environment,deliveryTerms:s.deliveryTerms,refundTerms:s.refundTerms,
+      ...(binding.environment === 'production' ? { readyFilmDeliveryTerms } : {})};}catch{return {available:false};}
   }
   async function legacyGuard(q) {
     if(sandbox(q))return;const legacy=await read(orderPath(legacyId(q)));
@@ -266,7 +293,8 @@ export function createHostedCheckoutService({read=readRecord,write=writeRecord,n
     const q={id:digest(`${email}:${body.idempotencyKey}`),customerEmail:email,preparedId:supplied.preparedId,manifestHash:supplied.manifestHash,filmId:supplied.filmId,filmTitle:supplied.filmTitle,currency:"USD",amountCents,
       providerCostCents:supplied.providerCostCents,markupCents,pricingRevision:preRendered?supplied.pricingRevision:pricing.revision,pricingBasis:supplied.pricingBasis,quoteReference:supplied.quoteReference,
       ...(preRendered?{deliveryFlow:PRERENDER_FLOW,preRenderGrantId:supplied.preRenderGrantId,artifactSha256:supplied.artifactSha256}:{}),
-      merchantBinding:binding,checkoutSettings:s,createdAt:stamp(now()),expiresAt:stamp(Math.min(until,now()+15*60_000))};
+      merchantBinding:binding,checkoutSettings:preRendered && binding.environment === 'production' ? {...s,deliveryTerms:readyFilmDeliveryTerms} : s,
+      createdAt:stamp(now()),expiresAt:stamp(Math.min(until,now()+15*60_000))};
     await legacyGuard(q);let order=await read(orderPath(orderId(q)));
     if(order?.value.quoteRollover===true&&order.value.checkoutKeyHash===null) {
       if(fundingCycleCanExpire(order.value,now())) order=await funding.releaseExpiredOrder(order.value.id,order.value.quoteId);
@@ -281,6 +309,7 @@ export function createHostedCheckoutService({read=readRecord,write=writeRecord,n
         const current=await enabled(actor,false);
         if(current.settings.revision!==s.revision||!sameBinding(current.binding,binding)
           ||(await read(orderPath(orderId(q))))?.etag!==order.etag||(await read(quotePath(email,prior.id)))?.etag!==original.etag)throw conflict();
+        requireCurrentReadyTerms(prior,order.value);
         return publicQuote(prior);
       }
     }
@@ -294,6 +323,7 @@ export function createHostedCheckoutService({read=readRecord,write=writeRecord,n
     const matches=v=>v.customerEmail===email&&v.manifestHash===q.manifestHash&&v.preparedId===q.preparedId&&sameBinding(v.merchantBinding,binding);
     const samePrice=v=>["currency","providerCostCents","markupCents","amountCents","pricingRevision","pricingBasis"].every(field=>v[field]===q[field]);
     async function finishQuote(value) {
+      requireCurrentReadyTerms(value,order?.value);
       if(rollover) {
         // The immutable release proves this old cycle never attempted an
         // invoice. CAS gives exactly one fresh quote the shared film order.
@@ -362,6 +392,7 @@ export function createHostedCheckoutService({read=readRecord,write=writeRecord,n
       if(existing.value.fundingRelease)throw expired();
       if(existing.value.status!=="uncertain"||existing.value.invoiceAttemptedAt)return presentOrder(existing.value);
     }
+    requireCurrentReadyTerms(q,existing?.value);
     const preRendered=q.deliveryFlow===PRERENDER_FLOW;
     if(binding.environment==="production"&&!existing&&!preRendered)
       throw new HostedCheckoutError("Create and verify this film before opening its payment page.",409,"FILM_NOT_READY_FOR_PAYMENT");
@@ -448,21 +479,24 @@ export function createHostedCheckoutService({read=readRecord,write=writeRecord,n
     // Reconnecting the same company does not change an existing invoice's identity.
     // This exception is for reads only; creation retains its original exact grant.
     try {
-      binding=await transport.binding({allowRefresh:true});
+      binding=await transport.binding({allowRefresh:true,waitForExistingRefresh:true});
       if(!bound(binding)||!bound(value.merchantBinding)||binding.environment!==value.merchantBinding.environment||binding.realmId!==value.merchantBinding.realmId)throw conflict();
       if(!numeric.test(value.invoiceId||""))throw invoiceMismatch("INVOICE_ID_INVALID");
     }catch(error) {
-      await save(orderPath(value.id),record,{...value,lastCheckAttemptedAt:attemptedAt,lastCheckStage:"binding",lastCheckFailureReason:checkReason(error,"binding"),lastCheckUrlDiagnostics:null});
+      await save(orderPath(value.id),record,{...value,confirmationPending:sameBinding(error.pendingRefreshBinding,value.lastCheckedBinding||value.merchantBinding)&&confirmationPending(value),
+        lastCheckAttemptedAt:attemptedAt,lastCheckStage:"binding",lastCheckFailureReason:checkReason(error,"binding"),lastCheckUrlDiagnostics:null});
       throw error;
     }
     // Claim the read operation too: overlapping responses cannot regress a newer result.
-    record=await save(orderPath(value.id),record,{...value,checkOperation:randomUUID(),lastCheckAttemptedAt:attemptedAt,lastCheckStage:"invoice-read",lastCheckFailureReason:null,lastCheckUrlDiagnostics:null});
-    let update={status:"uncertain",invoiceUrl:null},stage="invoice-read",urlDiagnostics=null;
+    record=await save(orderPath(value.id),record,{...value,checkOperation:randomUUID(),confirmationPending:confirmationPending(value),
+      lastCheckAttemptedAt:attemptedAt,lastCheckStage:"invoice-read",lastCheckFailureReason:null,lastCheckUrlDiagnostics:null});
+    let update={status:"uncertain",invoiceUrl:null},stage="invoice-read",urlDiagnostics=null,zeroBalanceInvoice=false;
     try {
       const invoice=(await response(binding,{method:"GET",path:`/invoice/${value.invoiceId}`})).Invoice;
       stage="invoice-validation";
       if(invoice?.InvoiceLink!=null&&!safeLink(invoice.InvoiceLink))urlDiagnostics=invoiceLinkDiagnostics(invoice.InvoiceLink);
       const data=invoiceData(invoice,value),payments=[];
+      zeroBalanceInvoice=data.balanceCents===0&&data.invoiceLinkStatus!=="invalid";
       for(const paymentId of data.paymentIds) {
         stage="payment-read";const payment=(await response(binding,{method:"GET",path:`/payment/${paymentId}`})).Payment;
         stage="payment-validation";payments.push(paymentAllocation(payment,value,paymentId));
@@ -470,20 +504,29 @@ export function createHostedCheckoutService({read=readRecord,write=writeRecord,n
       const allocated=payments.reduce((sum,p)=>sum+p.allocatedCents,0),paid=data.balanceCents===0&&allocated===value.amountCents&&payments.length>0;
       const unpaid=data.balanceCents===value.amountCents&&allocated===0&&data.paymentIds.length===0&&data.invoiceLinkStatus!=="invalid";
       update={...data,status:paid?"captured":unpaid?"awaiting-payment":"uncertain",accountingPayments:payments,accountingCheckedAt:stamp(now()),lastCheckedBinding:binding,
+        confirmationPending:zeroBalanceInvoice&&!data.paymentIds.length,
         ...(paid?{capturedAt:value.capturedAt||stamp(now()),confirmationSource:SOURCE}:{}),settlementVerified:false,lastCheckStage:"complete",
         lastCheckFailureReason:paid||unpaid?null:data.invoiceLinkStatus==="invalid"?"INVOICE_LINK_INVALID":"PAYMENT_RECONCILIATION_INCOMPLETE",lastCheckUrlDiagnostics:urlDiagnostics};
       stage="actor-recheck";await currentActor(actor);
-      stage="binding-recheck";if(!sameBinding(binding,await transport.binding({allowRefresh:false})))throw conflict();
-    }catch(error) {update={status:"uncertain",invoiceUrl:null,lastCheckStage:stage,lastCheckFailureReason:checkReason(error,stage),lastCheckUrlDiagnostics:urlDiagnostics};}
+      stage="binding-recheck";if(!sameBinding(binding,await transport.binding({allowRefresh:false,waitForExistingRefresh:true})))throw conflict();
+    }catch(error) {
+      const readFailed=(stage==="invoice-read"||(stage==="payment-read"&&zeroBalanceInvoice)) &&
+        (error.code==="ACCOUNTING_REQUEST_UNCERTAIN" || [408,429,500,502,503,504].includes(error.accountingReadStatus)
+          || (stage==="payment-read" && zeroBalanceInvoice && error.accountingReadStatus===404));
+      const pending=(value.status==="awaiting-payment"||confirmationPending(value)) &&
+        (readFailed || (stage==="binding-recheck" && sameBinding(binding,error.pendingRefreshBinding)
+          && (update.status!=="uncertain"||update.confirmationPending===true)));
+      update={status:"uncertain",invoiceUrl:null,confirmationPending:pending,lastCheckStage:stage,lastCheckFailureReason:checkReason(error,stage),lastCheckUrlDiagnostics:urlDiagnostics};
+    }
     const current=await read(orderPath(value.id));if(current?.etag!==record.etag)throw conflict();
     const saved=(await save(orderPath(value.id),record,{...record.value,...update,checkOperation:null})).value;
     // Persist production intent independently of the browser and receipt mail.
     // A transient queue failure is retried by payment reconciliation; payment
     // confirmation remains the verified Accounting result.
     if(saved.status==="captured"&&saved.productionConsent===true&&saved.deliveryFlow!==PRERENDER_FLOW)try {await productionAutomation.schedule({id:saved.id});}catch{}
-    // Receipt delivery is recoverable independently; mail problems must never
-    // turn a verified payment into an uncertain financial result.
-    if(saved.status==="captured")try {await receiptDelivery.deliver(saved);}catch{}
+    // A finished film unlocks from the persisted order. Reconciliation sends
+    // its email receipt independently of the customer's payment-status request.
+    if(saved.status==="captured"&&saved.deliveryFlow!==PRERENDER_FLOW)try {await receiptDelivery.deliver(saved);}catch{}
     return presentOrder(saved);
   }
   async function adminDiagnostics(actor,orderReference) {

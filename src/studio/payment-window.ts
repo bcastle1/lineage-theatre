@@ -17,6 +17,7 @@ export function reservePaymentWindow(openWindow: () => Window | null = () => win
     }
   } catch { close(); }
   return {
+    closed() { try { return Boolean(opened && tab?.closed); } catch { return false; } },
     open(value: string) {
       const url = normalizeHostedInvoiceUrl(value);
       if (!url || !tab || tab.closed) { close(); return false; }
@@ -52,5 +53,10 @@ export function rememberPaymentWindow(orderId: string, handle: ReturnType<typeof
 export function completePaymentWindow(orderId: string) {
   const handle = paymentWindows.get(orderId); paymentWindows.delete(orderId);
   return handle?.complete(orderId) || false;
+}
+export function paymentWindowJustClosed(orderId: string) {
+  if (!paymentWindows.get(orderId)?.closed()) return false;
+  paymentWindows.delete(orderId);
+  return true;
 }
 export function releasePaymentWindows() { paymentWindows.clear(); }

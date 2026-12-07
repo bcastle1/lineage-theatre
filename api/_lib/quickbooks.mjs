@@ -682,7 +682,8 @@ export function createQuickBooksPaymentsTransport(overrides={}) {
 // claims and response projection. Accounting access is not Payments approval.
 // https://developer.intuit.com/app/developer/qbo/docs/api/accounting/most-commonly-used/invoice
 export function createQuickBooksAccountingTransport(overrides={}) {
-  const {read=readRecord,fetchImpl=fetch,env=process.env,now=Date.now,connection=quickbooks,financeReadOnly=false,pacFinanceWrite=false}=overrides;
+  const {read=readRecord,fetchImpl=fetch,env=process.env,now=Date.now,connection=quickbooks,financeReadOnly=false,pacFinanceWrite=false,
+    waitFor=ms=>new Promise(resolve=>setTimeout(resolve,ms))}=overrides;
   if(financeReadOnly&&pacFinanceWrite)throw new Error('ACCOUNTING_MODE_INVALID');
   const unavailable=()=>new QuickBooksError("The Accounting connection needs administrator review.",503,"ACCOUNTING_CONNECTION_UNAVAILABLE");
   const invalid=()=>new QuickBooksError("This Accounting request is not supported.",400,"ACCOUNTING_REQUEST_INVALID");
@@ -743,8 +744,47 @@ export function createQuickBooksAccountingTransport(overrides={}) {
     }
     return JSON.stringify(body);
   }
-  async function inspect(allowRefresh=false,requireAccess=false,expected,metadataOnly=false) {
-    const config=quickbooksConfig(env),record=await read(QUICKBOOKS_CONNECTION_PATH),value=record?.value;
+  // Status checks can coincide with another worker rotating the existing
+  // grant. Wait on that exact exchange briefly, without calling Intuit, and
+  // run every ordinary access, scope and identity check on the resulting row.
+  async function afterActiveRefresh(record) {
+    const previous=record?.value, operation=previous?.refreshOperation;
+    const age=now()-Date.parse(operation?.startedAt);
+    if (previous?.status !== 'refreshing' || operation?.stage !== 'exchanging' || !operation.attemptId
+      || !Number.isFinite(age) || age < 0 || age > 15_000) return record;
+    for (const delay of [150, 350, 750]) {
+      await waitFor(delay);
+      record=await read(QUICKBOOKS_CONNECTION_PATH);
+      const current=record?.value;
+      if (!current || current.authorizationAttemptId !== previous.authorizationAttemptId
+        || current.credentialVersion !== previous.credentialVersion || current.fingerprint !== previous.fingerprint
+        || current.connectedBy !== previous.connectedBy || current.environment !== previous.environment) throw unavailable();
+      if (current.status === 'authorized' && !current.refreshOperation && current.refreshStatus === 'refreshed'
+        && current.lastRefreshAttemptId === operation.attemptId) return record;
+      if (current.status !== 'refreshing' || current.refreshOperation?.attemptId !== operation.attemptId
+        || current.refreshOperation?.stage !== 'exchanging') throw unavailable();
+    }
+    const error=unavailable(), config=quickbooksConfig(env), current=record.value;
+    if (current.fingerprint===config.fingerprint && current.credentialVersion===config.credentialVersion
+      && current.environment===config.environment && current.encryptedTokens?.version===2 && !current.pending && !current.remoteReviewRequired
+      && current.revocationStatus!=="pending" && current.remoteCleanup?.status!=="pending") {
+      const owner=(await read(userPath(current.connectedBy||OWNER_EMAIL)))?.value;
+      if (isOwner(owner)&&!owner.mustChangePassword) {
+        const token=decryptQuickBooksTokens(current.encryptedTokens,config);
+        if (entityId(token.realmId) && (token.grantedScopes==null||Array.isArray(token.grantedScopes)&&token.grantedScopes.includes("com.intuit.quickbooks.accounting")))
+          Object.defineProperty(error,"pendingRefreshBinding",{value:accountingBinding(config,token,current)});
+      }
+    }
+    throw error;
+  }
+  function accountingBinding(config,token,value) {
+    return {environment:config.environment,grantId:digest(`${config.credentialVersion}:${token.realmId}:${value.authorizationAttemptId}`),realmId:token.realmId};
+  }
+  async function inspect(allowRefresh=false,requireAccess=false,expected,metadataOnly=false,waitForExistingRefresh=false) {
+    const config=quickbooksConfig(env);
+    let record=await read(QUICKBOOKS_CONNECTION_PATH);
+    if (waitForExistingRefresh) record=await afterActiveRefresh(record);
+    const value=record?.value;
     if(value?.status!=="authorized"||value.encryptedTokens?.version!==2||value.pending||value.refreshOperation||value.remoteReviewRequired
       ||value.revocationStatus==="pending"||value.remoteCleanup?.status==="pending"
       ||value.fingerprint!==config.fingerprint||value.credentialVersion!==config.credentialVersion
@@ -755,7 +795,7 @@ export function createQuickBooksAccountingTransport(overrides={}) {
     if(token.accessToken!==null&&(typeof token.accessToken!=="string"||token.accessToken.length<8||token.accessToken.length>16_384||/[\s\x00-\x1f]/.test(token.accessToken)))throw unavailable();
     if(!entityId(token.realmId)||(token.grantedScopes!=null&&(!Array.isArray(token.grantedScopes)
       ||!token.grantedScopes.includes("com.intuit.quickbooks.accounting"))))throw unavailable();
-    const bound={environment:config.environment,grantId:digest(`${config.credentialVersion}:${token.realmId}:${value.authorizationAttemptId}`),realmId:token.realmId};
+    const bound=accountingBinding(config,token,value);
     // A stale expected grant cannot trigger refresh of a newly connected company.
     if(expected&&!sameBinding(bound,expected))throw unavailable();
     const expires=Date.parse(token.accessTokenExpiresAt);
@@ -778,8 +818,9 @@ export function createQuickBooksAccountingTransport(overrides={}) {
     }
     return {record,config,owner,token,binding:bound};
   }
-  async function binding({allowRefresh=false}={}) {
-    try {if(typeof allowRefresh!=="boolean")throw invalid();return (await inspect(allowRefresh)).binding;}
+  async function binding({allowRefresh=false,waitForExistingRefresh=false}={}) {
+    try {if(typeof allowRefresh!=="boolean"||typeof waitForExistingRefresh!=="boolean")throw invalid();
+      return (await inspect(allowRefresh,false,undefined,false,waitForExistingRefresh)).binding;}
     catch(error) {if(error instanceof QuickBooksError)throw error;throw unavailable();}
   }
   async function readiness() {

@@ -12,6 +12,7 @@ const OTHER={...CUSTOMER,email:"other@example.invalid"};
 const NOW=Date.parse("2026-09-23T18:00:00Z"),BINDING={environment:"production",grantId:"a".repeat(64),realmId:"1234"};
 const MANIFEST=digest("fictional-film"),PREPARED="12345678-1234-5678-9876-123456789012",KEY="fictional-price-request-123",CHECKOUT="fictional-checkout-request-123";
 const TERMS={deliveryTerms:"Your finished film will be delivered within 24 hours after payment.",refundTerms:"You may request a full refund within 10 calendar days after payment by contacting admin@brocotech.ai with your order reference."};
+const FINISHED_TERMS="Your film is finished. As soon as QuickBooks confirms your payment, you can watch or download it immediately from your Lineage Theatre Film library.";
 const settings={revision:1,enabled:true,serviceItemId:"2",serviceItemName:"Film production",taxCode:"NON",...TERMS,merchantConfirmed:true,pciAcknowledged:true,automaticInvoiceEmailDisabled:true,merchantBinding:BINDING};
 const json=data=>new Response(JSON.stringify(data),{status:200});
 function fixture(options={}) {
@@ -27,7 +28,7 @@ function fixture(options={}) {
     seed(path,value);await options.afterWrite?.(path,value);return read(path);
   };
   let invoice=null,customer=null,invoiceCount=0;
-  const transport={binding:async options=>{bindings.push(options);return structuredClone(binding);},request:async(expected,operation)=>{
+  const transport={binding:async input=>{bindings.push(input);await options.beforeBinding?.(input);return structuredClone(binding);},request:async(expected,operation)=>{
     assert.deepEqual(expected,binding);requests.push(structuredClone(operation));
     if(dispatch){const overridden=await dispatch(operation,expected);if(overridden!==undefined)return overridden;}
     if(operation.path==="/query")return json({QueryResponse:operation.query.entity==="Item"?{Item:[{Id:"2",Name:"Film production",Active:true,Type:"Service",Taxable:false}]}:{Customer:customer?[customer]:[]}});
@@ -75,27 +76,69 @@ function fixture(options={}) {
 const error=(promise,code)=>assert.rejects(promise,e=>e instanceof HostedCheckoutError&&(!code||e.code===code));
 const mutationRequests=h=>h.requests.filter(r=>r.method==="POST");
 
-test("verified pre-rendered film checkout keeps its saved price and does not reserve or render again after payment",async()=>{
-  let ready=true,verificationCalls=0,schedules=0;
-  const grantId=digest("fictional-pre-render-grant"),artifactSha256=digest("existing-fictional-film");
-  const saved={preparedId:PREPARED,manifestHash:MANIFEST,filmId:"fictional-film",filmTitle:"Private fictional story",currency:"USD",
+function readyFilmOffer() {
+  return {preparedId:PREPARED,manifestHash:MANIFEST,filmId:"fictional-film",filmTitle:"Private fictional story",currency:"USD",
     providerCostCents:1000,markupCents:500,amountCents:1500,pricingRevision:2,pricingBasis:"provider-quote",quoteReference:"locked-pre-render-price",
     environment:"production",expiresAt:new Date(NOW+300_000).toISOString(),apiVerified:true,qualityVerified:true,commercialTermsVerified:true,
-    deliveryFlow:"render-before-payment-v1",preRenderGrantId:grantId,artifactSha256};
+    deliveryFlow:"render-before-payment-v1",preRenderGrantId:digest("fictional-pre-render-grant"),artifactSha256:digest("existing-fictional-film")};
+}
+test("verified pre-rendered film checkout keeps its saved price and does not reserve or render again after payment",async()=>{
+  let ready=true,verificationCalls=0,schedules=0,receiptDeliveries=0;
+  const saved=readyFilmOffer(),{preRenderGrantId:grantId,artifactSha256}=saved;
   const preRenderService={purchaseQuote:async()=>{if(!ready)throw new HostedCheckoutError("Film not ready",409,"FILM_NOT_READY_FOR_PAYMENT");return saved;},
     verifyPurchase:async q=>{verificationCalls++;assert.equal(q.artifactSha256,artifactSha256);assert.equal(q.preRenderGrantId,grantId);if(!ready)throw Error("Artifact unavailable");}};
   const h=fixture({legacy:false,preRenderService,pricingSettings:async()=>({revision:7,markupBasisPoints:9000}),
     reserveFunding:async()=>assert.fail("A completed pre-render cannot reserve a second provider budget"),
+    receiptDelivery:{deliver:async()=>{receiptDeliveries++;}},
     productionAutomation:{schedule:async()=>{schedules++;}}});
   h.seed(`production/prerenders/${digest(OWNER.email)}/${PREPARED}.json`,{id:grantId});
   const quote=await h.service.quote(OWNER,{preparedId:PREPARED,idempotencyKey:KEY});
   assert.equal(quote.amountCents,1500);assert.equal(quote.deliveryFlow,"render-before-payment-v1");assert.equal(h.quotes.length,0);
+  const config=await h.service.configuration(OWNER);
+  assert.equal(config.readyFilmDeliveryTerms,FINISHED_TERMS);assert.equal(config.deliveryTerms,TERMS.deliveryTerms);
+  assert.equal(quote.deliveryTerms,config.readyFilmDeliveryTerms);assert.equal(quote.refundTerms,config.refundTerms);
   const order=await h.service.checkout(OWNER,{quoteId:quote.id,idempotencyKey:CHECKOUT,consent:true,productionConsent:true});
   assert.equal(order.status,"awaiting-payment");assert.equal(h.productionQuotes.length,0);assert.ok(verificationCalls>=2);
+  const pinned=(await h.read(`payments/orders/${order.id}.json`)).value.checkoutSettings;
+  assert.equal(pinned.deliveryTerms,FINISHED_TERMS);assert.equal(pinned.refundTerms,TERMS.refundTerms);
+  assert.deepEqual((await h.read(HOSTED_CHECKOUT_SETTINGS_PATH)).value,settings);
   h.editInvoice({Balance:0,LinkedTxn:[{TxnId:"40",TxnType:"Payment"}]});
   const paid=await h.service.check(OWNER,{orderId:order.id});
   assert.equal(paid.status,"captured");assert.equal(schedules,0);assert.equal(h.productionQuotes.length,0);
+  assert.equal(receiptDeliveries,0);assert.equal((await h.service.receipt(OWNER,order.id)).amountCents,1500);
+  assert.deepEqual(h.bindings.filter(options=>options.waitForExistingRefresh),[
+    {allowRefresh:true,waitForExistingRefresh:true},{allowRefresh:false,waitForExistingRefresh:true}]);
   ready=false;assert.equal((await h.service.order(OWNER,order.id)).status,"captured","Existing payment records remain readable");
+});
+
+test("an unaccepted old finished-film quote must refresh before invoicing; an issued invoice retains its agreement",async()=>{
+  const offer=readyFilmOffer(),h=fixture({legacy:false,env:{LINEAGE_PAYMENT_ACCESS:"approved"},
+    preRenderService:{purchaseQuote:async()=>offer,verifyPurchase:async()=>{}}});
+  h.seed(`production/prerenders/${digest(CUSTOMER.email)}/${PREPARED}.json`,{id:offer.preRenderGrantId});
+  const original=await h.makeQuote(CUSTOMER);
+  const quotePath=id=>`payments/hosted-quotes/${digest(CUSTOMER.email)}/${id}.json`;
+  const pay=(q,key=CHECKOUT)=>h.service.checkout(CUSTOMER,{quoteId:q.id,idempotencyKey:key,consent:true,productionConsent:true});
+  const obsolete=structuredClone((await h.read(quotePath(original.id))).value);
+  obsolete.checkoutSettings.deliveryTerms=TERMS.deliveryTerms;
+  h.seed(quotePath(original.id),obsolete);
+  await error(h.makeQuote(CUSTOMER),"QUOTE_EXPIRED");
+  await error(pay(original),"QUOTE_EXPIRED");
+  assert.equal(await h.read(`payments/orders/${original.orderId}.json`),null);
+  assert.deepEqual((await h.read(quotePath(original.id))).value,obsolete);
+  assert.equal(mutationRequests(h).length,0);
+
+  const fresh=await h.makeQuote(CUSTOMER,"fresh-finished-price-request");
+  assert.equal(fresh.orderId,original.orderId);assert.notEqual(fresh.id,original.id);
+  assert.equal(fresh.deliveryTerms,FINISHED_TERMS);assert.equal(fresh.refundTerms,TERMS.refundTerms);
+  const issued=await pay(fresh),orderPath=`payments/orders/${issued.id}.json`;
+  // Reconstruct the accepted quote/order pair written by the previous release.
+  for(const path of [quotePath(fresh.id),orderPath]) {
+    const stored=(await h.read(path)).value;stored.checkoutSettings.deliveryTerms=TERMS.deliveryTerms;h.seed(path,stored);
+  }
+  assert.equal((await pay(fresh)).invoiceUrl,issued.invoiceUrl);
+  assert.equal((await h.service.order(CUSTOMER,issued.id)).id,issued.id);
+  assert.equal((await h.read(orderPath)).value.checkoutSettings.deliveryTerms,TERMS.deliveryTerms);
+  assert.equal(mutationRequests(h).filter(request=>request.path==="/invoice").length,1);
 });
 
 test("pre-render invoices require readiness at quote and final invoice claim; an older price cannot bypass rendering",async()=>{
@@ -368,6 +411,8 @@ test("safe retries recheck production and sandbox invoices retain their separate
   const sandbox=fixture({env:{QUICKBOOKS_ENVIRONMENT:"sandbox"},productionQuote:async()=>assert.fail("Sandbox checkout must not require live production")});
   sandbox.setBinding(sandboxBinding);sandbox.seed(HOSTED_CHECKOUT_SETTINGS_PATH,{...settings,merchantBinding:sandboxBinding});
   const sandboxQuote=await sandbox.makeQuote();
+  assert.equal(sandboxQuote.deliveryTerms,TERMS.deliveryTerms);
+  assert.equal((await sandbox.service.configuration(OWNER)).readyFilmDeliveryTerms,undefined);
   assert.equal((await sandbox.service.checkout(OWNER,{quoteId:sandboxQuote.id,idempotencyKey:CHECKOUT,consent:true})).status,"awaiting-payment");
   assert.equal(sandbox.productionQuotes.length,0);
 });
@@ -624,7 +669,11 @@ test("storage-only order reads enforce tenant ownership and remain usable when p
 
 test("zero balance is not paid until matching linked Accounting Payment allocations are verified",async()=>{
   const h=fixture(),o=await h.checkout();h.editInvoice({Balance:0});let checked=await h.service.check(OWNER,{orderId:o.id});assert.equal(checked.status,"uncertain");await error(h.service.receipt(OWNER,o.id));
+  assert.equal(checked.confirmationPending,true);
+  const path=`payments/orders/${o.id}.json`,legacy={...h.records.get(path).value};delete legacy.confirmationPending;
+  h.seed(path,legacy);assert.equal((await h.service.order(OWNER,o.id)).confirmationPending,true);
   h.editInvoice({LinkedTxn:[{TxnType:"Payment",TxnId:"40"}]});checked=await h.service.check(OWNER,{orderId:o.id});assert.equal(checked.status,"captured");assert.equal(checked.charged,true);assert.equal(checked.confirmationSource,"quickbooks-accounting");assert.equal(checked.invoiceUrl,null);
+  assert.equal(checked.confirmationPending,undefined);
   const receipt=await h.service.receipt(OWNER,o.id);assert.equal(receipt.confirmationSource,"quickbooks-accounting");assert.equal(receipt.checkoutMethod,"quickbooks-hosted-invoice");assert.equal(receipt.transactionId,"40");assert.match(receipt.notice,/recorded by QuickBooks/);assert.match(receipt.notice,/settlement are not verified/);
   const saved=h.records.get(`payments/orders/${o.id}.json`).value;assert.equal(saved.providerChargeId,null);assert.equal(saved.settlementVerified,false);assert.equal(saved.accountingPayments[0].allocatedCents,1500);await error(h.service.authorizeProduction({orderId:o.id}));
 });
@@ -634,9 +683,33 @@ test("partial/mismatched/manual-credit/void allocations remain unconfirmed and n
     {Line:[{Amount:15,LinkedTxn:[{TxnId:"31",TxnType:"Invoice"}]}]},{Line:[{Amount:15,LinkedTxn:[{TxnId:"30",TxnType:"Invoice"},{TxnId:"90",TxnType:"CreditMemo"}]}]}];
   for(const change of invalids) {
     const h=fixture(),o=await h.checkout();h.editInvoice({Balance:0,LinkedTxn:[{TxnType:"Payment",TxnId:"40"}]});h.setDispatch(op=>op.path==="/payment/40"?json({Payment:{Id:"40",CustomerRef:{value:"20"},CurrencyRef:{value:"USD"},TotalAmt:15,Line:[{Amount:15,LinkedTxn:[{TxnId:"30",TxnType:"Invoice"}]}],...change}}):undefined);
-    const checked=await h.service.check(OWNER,{orderId:o.id});assert.equal(checked.status,"uncertain");assert.equal(checked.charged,null);await error(h.service.receipt(OWNER,o.id));assert.equal(mutationRequests(h).length,2);
+    const checked=await h.service.check(OWNER,{orderId:o.id});assert.equal(checked.status,"uncertain");assert.equal(checked.charged,null);assert.equal(checked.confirmationPending,undefined);await error(h.service.receipt(OWNER,o.id));assert.equal(mutationRequests(h).length,2);
   }
   const credit=fixture(),order=await credit.checkout();credit.editInvoice({Balance:0,LinkedTxn:[{TxnType:"CreditMemo",TxnId:"40"}]});assert.equal((await credit.service.check(OWNER,{orderId:order.id})).status,"uncertain");
+});
+
+test("recoverable reads of an issued invoice continue confirmation without another invoice or premature unlock",async()=>{
+  for(const [stage,code,pending] of [["invoice",503,true],["invoice",429,true],["invoice",404,false],["invoice",403,false],
+    ["payment",404,true],["payment",502,true],["payment",401,false]]) {
+    const h=fixture(),order=await h.checkout(),count=mutationRequests(h).length;
+    h.editInvoice({Balance:0,LinkedTxn:[{TxnId:"40",TxnType:"Payment"}]});
+    h.setDispatch(op=>op.path===(stage==="invoice"?"/invoice/30":"/payment/40")?new Response(null,{status:code}):undefined);
+    const check=()=>h.service.check(OWNER,{orderId:order.id}),result=await check();
+    assert.equal(result.status,"uncertain");assert.equal(result.confirmationPending,pending?true:undefined);
+    assert.equal((await h.service.order(OWNER,order.id)).confirmationPending,result.confirmationPending);
+    assert.equal(result.charged,null);assert.equal(result.invoiceUrl,null);assert.equal(result.receiptAvailable,false);
+    h.setDispatch(undefined);assert.equal((await check()).status,"captured");assert.equal(mutationRequests(h).length,count);
+  }
+  let waiting=false;
+  const h=fixture({beforeBinding(input){if(waiting&&input.waitForExistingRefresh&&!input.allowRefresh)
+    throw Object.assign(Error("Synthetic exchanging grant"),{pendingRefreshBinding:BINDING});}}),order=await h.checkout();
+  waiting=true;assert.equal((await h.service.check(OWNER,{orderId:order.id})).confirmationPending,true);
+  waiting=false;h.setDispatch(op=>{if(op.path==="/invoice/30")h.setBinding({...BINDING,grantId:"b".repeat(64)});});
+  assert.equal((await h.service.check(OWNER,{orderId:order.id})).confirmationPending,undefined);
+  h.setDispatch(op=>op.path==="/invoice/30"?new Response(null,{status:503}):undefined);
+  assert.equal((await h.service.check(OWNER,{orderId:order.id})).confirmationPending,undefined);
+  const ambiguous=fixture({dispatch:op=>{if(op.path==="/invoice")throw Error("Synthetic unknown create outcome");}});
+  assert.equal((await ambiguous.checkout()).confirmationPending,undefined);
 });
 
 test("an older overlapping status response cannot overwrite a newer confirmed accounting payment",async()=>{

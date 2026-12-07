@@ -1,5 +1,5 @@
 export type FilmProductionProgressInput = {
-  paid: boolean; ready: boolean; studioFunded?: boolean; available?: boolean; status?: string | null; completedShots?: number; shotCount?: number;
+  paid: boolean; ready: boolean; studioFunded?: boolean; paymentPending?: boolean; available?: boolean; status?: string | null; completedShots?: number; shotCount?: number;
   filmKey?: string; reportedPercent?: number | null; progress?: unknown; needsAttention?: boolean; workerReady?: boolean; message?: string | null; now?: number;
 };
 type Stage = "waiting" | "queued" | "creating" | "reconciling" | "finishing" | "ready" | "attention";
@@ -79,6 +79,11 @@ const remainingText: Record<Timing, string> = { learning: "Calculating your deli
 export function filmProductionProgress(input: FilmProductionProgressInput, lastObserved?: {filmKey: string; percent: number} | null): FilmProductionProgressView {
   const snapshot = normalizeFilmProgress(input.progress), now = input.now ?? Date.now();
   const authorized = input.paid || input.studioFunded === true, locked = input.studioFunded === true && !input.paid;
+  if (locked && input.ready && input.paymentPending) return {
+    percent: 100, label: "Production complete", stageKey: "ready", stage: "Film finished",
+    explanation: "Watching and downloading unlock automatically when QuickBooks confirms your payment.",
+    timing: "complete", remaining: "As soon as payment is confirmed", estimate: null, updatedAt: snapshot?.observedAt ?? null,
+  };
   let stageKey: Stage = snapshot?.stage ?? (["failed", "uncertain"].includes(input.status || "") ? "attention"
     : ["completed", "uploaded", "verifying", "awaiting-assembly"].includes(input.status || "") ? "finishing"
       : ["processing", "submitting", "submitted"].includes(input.status || "") ? "creating" : input.status === "queued" ? "queued" : "waiting");

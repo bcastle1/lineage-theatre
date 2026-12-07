@@ -9,6 +9,14 @@ const CUSTOMER = { email: "customer@example.invalid", role: "customer", status: 
 const idFor = number => number.toString(16).padStart(64, "0");
 const order = (number, changes = {}) => ({ id: idFor(number), version: 1, provider: "quickbooks", checkoutMethod: "quickbooks-hosted-invoice",
   merchantBinding: { environment: "production", realmId: "1234", grantId: "a".repeat(64) }, status: "awaiting-payment", invoiceId: String(number), customerEmail: CUSTOMER.email, ...changes });
+test("reconciliation delivers a verified finished-film receipt without scheduling its production again", async () => {
+  const finished=order(1,{status:"captured",productionConsent:true,deliveryFlow:"render-before-payment-v1"});
+  const legacy=order(2,{status:"captured",productionConsent:true});
+  const scheduled=[],h=fixture([finished,legacy],{productionAutomation:{schedule:async value=>{scheduled.push(value);}}});
+  const result=await h.service.run();
+  assert.equal(result.receiptsAccepted,2);assert.deepEqual(h.deliveries,[{id:finished.id},{id:legacy.id}]);
+  assert.deepEqual(scheduled,[{id:legacy.id}]);assert.equal(h.checks.length,0);
+});
 function fixture(orders = [order(1)], options = {}) {
   let serial = 0, time = NOW;
   const records = new Map(), checks = [], deliveries = [], pages = [];

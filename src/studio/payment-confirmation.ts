@@ -11,6 +11,10 @@ export function confirmedFilmPayment(order: FilmOrder | null) {
   return Boolean(order?.status === "captured" && order.charged === true && order.receiptAvailable
     && !order.requiresReview && order.refundedCents === 0);
 }
+export function checkingExistingPayment(order: FilmOrder | null) {
+  return Boolean(order && !order.checkoutBlock && (order.status === "awaiting-payment" && !order.requiresReview
+    || order.status === "uncertain" && order.confirmationPending === true));
+}
 function paymentFilmMatches(order: FilmOrder, entry: LibraryEntry) {
   return entry.kind === "plan" && entry.id === order.preparedId && entry.filmId === order.filmId
     && entry.payments.some(payment => payment.id === order.id && payment.amountCents === order.amountCents
@@ -28,10 +32,10 @@ export function verifyPaymentReturnOrder(value: unknown, id: string, previous?: 
     .some(key => order[key] !== previous[key])) throw new Error("Your payment could not be verified. Do not pay again. Please check its status.");
   return order;
 }
-export async function readPaymentConfirmation(request: Request, id: string, previous?: FilmOrder | null) {
+export async function readPaymentConfirmation(request: Request, id: string, previous?: FilmOrder | null, reconcile = true) {
   if (!/^[a-f0-9]{64}$/.test(id)) throw new Error("Choose a saved payment from your film library.");
   let order = verifyPaymentReturnOrder(await request(`/api/studio?action=order&id=${id}`), id, previous);
-  if (order.status === "awaiting-payment") order = verifyPaymentReturnOrder(await request("/api/studio", { action: "checkPayment", orderId: id }), id, order);
+  if (checkingExistingPayment(order) && reconcile) order = verifyPaymentReturnOrder(await request("/api/studio", { action: "checkPayment", orderId: id }), id, order);
   return order;
 }
 export async function readPaymentFilm(request: Request, order: FilmOrder): Promise<LibraryEntry> {
@@ -51,35 +55,52 @@ export function watchPaymentConfirmation({ id, request, onOrder, onPaid, onError
   onPaid: (order: FilmOrder) => void; onError: (message: string) => void; isVisible?: () => boolean;
   setTimer?: typeof setTimeout; clearTimer?: typeof clearTimeout; now?: () => number;
 }) {
-  let stopped = false, inFlight = false, notified = false, checks = 0, previous: FilmOrder | null = null;
-  let timer: ReturnType<typeof setTimeout> | undefined, lastCheck = -Infinity;
-  const deadline = now() + 24 * 60_000;
+  let stopped = false, inFlight = false, notified = false, returnedDuringCheck = false, previous: FilmOrder | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined, lastCheck = -Infinity, retryAfter = 0, failures = 0, confirmedAt: number | null = null;
+  const started = now(), accountingChecks: number[] = [];
   const clear = () => { if (timer !== undefined) clearTimer(timer); timer = undefined; };
-  const schedule = () => { clear(); if (!stopped) timer = setTimer(() => void refresh(), 30_000); };
-  async function refresh() {
-    if (stopped || inFlight) return;
-    if (now() - lastCheck < 30_000) return;
-    if (previous && previous.status !== "awaiting-payment" && !isVisible()) { schedule(); return; }
-    if ((!previous || previous.status === "awaiting-payment") && (checks >= 48 || now() >= deadline)) {
-      clear(); onError("Automatic payment checks have paused. Select Check payment status to continue; do not pay again."); return;
-    }
-    clear(); inFlight = true; lastCheck = now(); checks++;
+  const schedule = (delay: number, returned = false) => { clear(); if (!stopped) timer = setTimer(() => void refresh(returned), delay); };
+  async function refresh(returned = true) {
+    if (stopped) return;
+    if (inFlight) { if (returned) returnedDuringCheck = true; return; }
+    const at = now(), eligibleAt = Math.max(lastCheck + 2_000, retryAfter);
+    if (at < eligibleAt) { schedule(eligibleAt - at, returned); return; }
+    if (previous && !checkingExistingPayment(previous) && !isVisible()) { schedule(30_000); return; }
+    clear(); inFlight = true; lastCheck = at;
     try {
-      const order = await readPaymentConfirmation(request, id, previous);
+      // Keep headroom below the account reconciliation limit. Once the active
+      // window or hourly budget is used, keep reading the order updated by cron.
+      while (accountingChecks.length && accountingChecks[0] <= at - 3_600_000) accountingChecks.shift();
+      const allowReconcile = accountingChecks.length < 48 && (returned || at - started < 24 * 60_000);
+      const order = await readPaymentConfirmation((path, body) => {
+        if (body) accountingChecks.push(at);
+        return request(path, body);
+      }, id, previous, allowReconcile);
       if (stopped) return;
       previous = order;
-      if (confirmedFilmPayment(order) && !notified) { notified = true; onPaid(order); }
+      if (confirmedFilmPayment(order) && !notified) { notified = true; confirmedAt = now(); onPaid(order); }
       await onOrder(order);
+      failures = 0; retryAfter = 0;
     } catch (cause) {
       if (!stopped) {
         const status = (cause as { status?: number })?.status;
         if (status === 401 || status === 403 || status === 404) {
           stopped = true;
           onError("This saved payment is unavailable to this session. Sign in to the account used for the purchase, or contact the studio. Do not pay again.");
-        } else onError("We could not refresh your payment or film status. Your last confirmed result is shown. Do not pay again.");
+        } else {
+          failures++;
+          retryAfter = now() + (status === 429 ? 60_000 : Math.min(60_000, 5_000 * 2 ** Math.min(failures - 1, 4)));
+          onError("We could not refresh your payment or film status. We’ll check again automatically. If you submitted payment, please do not pay again.");
+        }
       }
     }
-    finally { inFlight = false; if (!stopped) schedule(); }
+    finally {
+      inFlight = false;
+      const age = now() - (confirmedAt ?? started), returned = returnedDuringCheck;
+      const delay = returned ? Math.max(0, lastCheck + 2_000 - now()) : age < 30_000 ? 5_000 : age < 120_000 ? 10_000 : 30_000;
+      returnedDuringCheck = false;
+      if (!stopped) schedule(Math.max(delay, retryAfter - now()), returned);
+    }
   }
   void refresh();
   return { refresh, stop: () => { stopped = true; clear(); } };

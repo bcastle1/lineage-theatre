@@ -6,7 +6,9 @@ The [media library](docs/MEDIA-LIBRARY.md) stores new original uploads privately
 
 ## Current capabilities
 
-New paid films use ByteDance Seedance 2.5 US through fal for video and native audio. Customers pay a QuickBooks Online invoice on Intuit's hosted payment page, and production then starts automatically. MagicLight, LTX and local-video creation are retired for customers ([automatic realistic production](docs/AUTOMATIC-REALISTIC-PRODUCTION.md)); past films retain their original production records. **Story ideas and screenplays use GPT-6.2 Astra.** The [November 18 status record](#current-status-november-18-2026) documents live tests of the earlier pipeline.
+Customers approve a fixed price and start production before paying. The studio uses ByteDance Seedance 2.5 US through fal for video and native audio. Once the finished film passes delivery checks, the editor and account library offer checkout at the approved price. As soon as QuickBooks confirms payment, the customer can watch or download that film from their library. Existing orders retain their accepted price and terms. [Render before checkout](docs/RENDER-BEFORE-CHECKOUT.md)
+
+MagicLight, LTX and local-video creation are retired for customers. Past films retain their original production records. **Story ideas and screenplays use GPT-6.2 Astra.** The [November 18 status record](#current-status-november-18-2026) documents live tests of the earlier pipeline.
 
 Story ideas and full screenplays use GPT-6.2 Astra (`gpt-6.2-astra`) through OpenAI Responses, with structured output, explicit source consent, and no model fallback. The studio checks model access using the existing server-only `OPENAI_API_KEY`. On September 14, 2026, live fictional tests confirmed the exact `gpt-6-astra` response model, a screenplay, and ten story ideas. A signed-in production UI test then read the full fictional narrative and uploaded TXT file and produced five editable scenes, four recurring characters, and nine disclosed assumptions without a redirect. These checks establish story development, not finished-video rendering or payment readiness; future requests remain subject to model access and quota.
 
@@ -14,7 +16,7 @@ The default film treatment is a hopeful, animated story based on a true story. S
 
 ## Current status (November 18, 2026)
 
-This section records the Kling production flow and its live tests through November 18, 2026. See [automatic realistic production](docs/AUTOMATIC-REALISTIC-PRODUCTION.md) for the Seedance workflow for new orders.
+This section records the Kling production flow and its live tests through November 18, 2026. The current Seedance workflow is documented in [Render before checkout](docs/RENDER-BEFORE-CHECKOUT.md).
 
 ### How a paid film is produced
 

@@ -5,12 +5,12 @@ export type CheckoutConfiguration = { available: false } | {
   available: true;
   method: "quickbooks-hosted-invoice";
   environment: "sandbox" | "production";
-  deliveryTerms: string; refundTerms: string;
+  deliveryTerms: string; refundTerms: string; readyFilmDeliveryTerms?: string;
 };
 export type FilmQuote = {
   id: string; orderId: string; preparedId: string; filmId: string; filmTitle: string;
   manifestHash: string; currency: "USD"; amountCents: number; expiresAt: string; sandbox: boolean;
-  method: "quickbooks-hosted-invoice"; deliveryTerms: string; refundTerms: string;
+  method: "quickbooks-hosted-invoice"; deliveryTerms: string; refundTerms: string; deliveryFlow?: "render-before-payment-v1";
 };
 export type FilmOrder = {
   id: string; quoteId: string; preparedId: string; filmId: string; filmTitle: string;
@@ -19,6 +19,7 @@ export type FilmOrder = {
   requiresReview: boolean; receiptAvailable: boolean; createdAt: string; updatedAt: string; sandbox: boolean;
   checkoutMethod?: "quickbooks-hosted-invoice"; invoiceUrl?: string | null; invoiceNumber?: string | null;
   confirmationSource?: "quickbooks-accounting";
+  confirmationPending?: true;
   retryAllowed?: boolean;
   checkoutBlock?: "production-funding";
   checkoutRestartAllowed?: boolean;
@@ -41,22 +42,27 @@ const text = (value: unknown, max: number): value is string => typeof value === 
 const object = (value: unknown): value is Record<string, unknown> => Boolean(value && typeof value === "object" && !Array.isArray(value));
 const terms = (value: unknown): value is string => text(value, 10_000) && Boolean(value.trim()) && !/[<>\u0000-\u0008\u000b-\u001f\u007f]/.test(value);
 const hostedMethod = "quickbooks-hosted-invoice";
+const readyFilmFlow = "render-before-payment-v1";
 
 export function normalizeCheckoutConfiguration(value: unknown): CheckoutConfiguration {
   if (!object(value) || value.available !== true || !["sandbox", "production"].includes(String(value.environment))
-    || value.method !== hostedMethod || !terms(value.deliveryTerms) || !terms(value.refundTerms)) return { available: false };
+    || value.method !== hostedMethod || !terms(value.deliveryTerms) || !terms(value.refundTerms)
+    || value.readyFilmDeliveryTerms !== undefined && (value.environment !== "production" || !terms(value.readyFilmDeliveryTerms))) return { available: false };
   return { available: true, method: hostedMethod, environment: value.environment as "sandbox" | "production",
-    deliveryTerms: value.deliveryTerms, refundTerms: value.refundTerms };
+    deliveryTerms: value.deliveryTerms, refundTerms: value.refundTerms,
+    ...(value.readyFilmDeliveryTerms !== undefined ? { readyFilmDeliveryTerms: value.readyFilmDeliveryTerms } : {}) };
 }
 
 export function normalizeFilmQuote(value: unknown): FilmQuote | null {
   if (!object(value) || !digest(value.id) || !digest(value.orderId) || !uuid(value.preparedId) || !digest(value.manifestHash)
     || !text(value.filmId, 100) || !text(value.filmTitle, 300) || value.currency !== "USD" || !amount(value.amountCents)
     || !timestamp(value.expiresAt) || typeof value.sandbox !== "boolean" || value.method !== hostedMethod
-    || !terms(value.deliveryTerms) || !terms(value.refundTerms)) return null;
+    || !terms(value.deliveryTerms) || !terms(value.refundTerms)
+    || value.deliveryFlow !== undefined && (value.deliveryFlow !== readyFilmFlow || value.sandbox)) return null;
   return { id: value.id, orderId: value.orderId, preparedId: value.preparedId, manifestHash: value.manifestHash,
     filmId: value.filmId, filmTitle: value.filmTitle, currency: "USD", amountCents: value.amountCents, expiresAt: value.expiresAt, sandbox: value.sandbox,
-    method: hostedMethod, deliveryTerms: value.deliveryTerms, refundTerms: value.refundTerms };
+    method: hostedMethod, deliveryTerms: value.deliveryTerms, refundTerms: value.refundTerms,
+    ...(value.deliveryFlow === readyFilmFlow ? { deliveryFlow: readyFilmFlow } : {}) };
 }
 
 export function normalizeFilmOrder(value: unknown): FilmOrder | null {
@@ -72,6 +78,9 @@ export function normalizeFilmOrder(value: unknown): FilmOrder | null {
   if (value.checkoutMethod !== undefined && !hosted) return null;
   if (value.retryAllowed !== undefined && (typeof value.retryAllowed !== "boolean" || !hosted)) return null;
   if (value.retryAllowed === true && (value.status !== "uncertain" || value.charged !== null || !value.requiresReview || value.receiptAvailable || value.invoiceUrl != null)) return null;
+  if (value.confirmationPending !== undefined && (value.confirmationPending !== true || !hosted || value.status !== "uncertain"
+    || value.charged !== null || !value.requiresReview || value.receiptAvailable || value.refundedCents !== 0 || value.invoiceUrl != null
+    || value.retryAllowed === true || value.checkoutBlock !== undefined || value.checkoutRestartAllowed === true || value.confirmationSource !== undefined)) return null;
   if (value.checkoutBlock !== undefined && (value.checkoutBlock !== "production-funding" || !hosted
     || value.status !== "uncertain" || value.charged !== null || !value.requiresReview || value.receiptAvailable
     || value.refundedCents !== 0 || value.invoiceUrl != null || value.invoiceNumber != null)) return null;
@@ -89,6 +98,7 @@ export function normalizeFilmOrder(value: unknown): FilmOrder | null {
     charged: value.charged as boolean | null, requiresReview: value.requiresReview, receiptAvailable: value.receiptAvailable,
     createdAt: value.createdAt, updatedAt: value.updatedAt, sandbox: value.sandbox,
     ...(hosted ? { checkoutMethod: hostedMethod, invoiceUrl, invoiceNumber: value.invoiceNumber as string | null | undefined ?? null, retryAllowed: value.retryAllowed === true,
+      ...(value.confirmationPending === true ? { confirmationPending: true as const } : {}),
       ...(value.checkoutBlock === "production-funding" ? { checkoutBlock: "production-funding" as const } : {}),
       ...(value.checkoutRestartAllowed === true ? { checkoutRestartAllowed: true } : {}),
       ...(value.confirmationSource === "quickbooks-accounting" ? { confirmationSource: "quickbooks-accounting" as const } : {}) } : {}) };
@@ -110,12 +120,15 @@ export function normalizeFilmReceipt(value: unknown): FilmReceipt | null {
 }
 
 export function quoteMatchesConfiguration(quote: FilmQuote | null, configuration: CheckoutConfiguration | null): boolean {
-  return Boolean(quote && configuration?.available && quote.method === configuration.method
-    && quote.deliveryTerms === configuration.deliveryTerms && quote.refundTerms === configuration.refundTerms
-    && quote.sandbox === (configuration.environment === "sandbox"));
+  if (!quote || !configuration?.available || quote.method !== configuration.method
+    || quote.sandbox !== (configuration.environment === "sandbox") || quote.refundTerms !== configuration.refundTerms) return false;
+  const deliveryTerms = quote.deliveryFlow === readyFilmFlow
+    ? configuration.readyFilmDeliveryTerms ?? configuration.deliveryTerms : configuration.deliveryTerms;
+  return quote.deliveryTerms === deliveryTerms;
 }
 
 export function paymentStatusMessage(order: FilmOrder): string {
+  if (order.confirmationPending) return "QuickBooks payment confirmation is pending. You can leave this page open while we check your saved invoice.";
   if (order.checkoutBlock === "production-funding") return order.checkoutRestartAllowed
     ? "Production was temporarily unavailable and this unused payment request has expired. No invoice was submitted. Refresh your film price to try again."
     : order.retryAllowed ? "Production is temporarily unavailable. No invoice was submitted. Your saved price is still valid; retry preparing this payment page when the service is available."
