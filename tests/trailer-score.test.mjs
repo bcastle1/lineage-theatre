@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildFilmManifest,fictionalOperatorProject } from '../api/_lib/film-production.mjs';
+import { buildFilmManifest,createFilmProductionService,fictionalOperatorProject } from '../api/_lib/film-production.mjs';
 import { planSeedanceShots,savedSeedancePlanningOptions } from '../api/_lib/kling-film-plan.mjs';
 import { falShotInput } from '../api/_lib/fal-production.mjs';
 import { trailerScoreEligible,verifiedTrailerScore } from '../api/_lib/trailer-score.mjs';
@@ -19,6 +19,23 @@ const execute=promisify(execFile);
 const ffmpeg=process.env.FFMPEG_PATH||'ffmpeg';
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const source=duration=>buildFilmManifest({...fictionalOperatorProject(),duration,music:true}).manifest;
+
+test('fresh customer preparation independently freezes trailer structure and music across the two-minute cutoff',async()=>{
+  const records=new Map();
+  const service=createFilmProductionService({adapter:{id:'fal',model:'seedance',modelVersion:'fixture'},
+    readRecordImpl:async path=>records.get(path)??null,writeRecordImpl:async(path,value)=>records.set(path,{value,etag:'initial'})});
+  const email='customer@example.invalid';
+  for(const [duration,music] of [[30,false],[45,true],[60,true],[90,false],[119,true],[120,true],[121,true]]) {
+    const project={...fictionalOperatorProject(),ancestor:'Mira Stone',title:'The lamp',duration,music};
+    project.scenes[0].narration='Mira Stone lights the family lamp.';
+    const request={email,project,preparationConsent:true,idempotencyKey:'fictional-trailer-'+duration+'-'+music};
+    const saved=await service.prepare(request),job=await service.getPrepared({email,id:saved.id});
+    assert.equal(job.manifest.productionPlan.trailerScoreVersion,music && duration<=120?1:undefined);
+    assert.equal(job.manifest.productionPlan.trailerVersion,duration<120?1:undefined);
+    assert.equal(job.manifest.targetDurationSeconds,duration);
+    assert.equal((await service.prepare(request)).manifestHash,saved.manifestHash);
+  }
+});
 
 test('new short score separates provider performances from music and historical preparations reproduce their original native score request',()=>{
   for (const duration of [15,30,45,60,90,119,120]) {
@@ -93,6 +110,35 @@ test('the final scored and music-off trailers must actually speak the opening fi
     await writeFile(outputPath,dry);delay=1700;
     await assert.rejects(verifyPacedFilmSoundtrack(args,deps),{code:'FILM_SPEECH_REVIEW_REQUIRED'});
   }
+});
+
+test('a speech repair starts from dry production audio and receives the same cue exactly once before its final transcription', async t=>{
+  const work=await mkdtemp(join(tmpdir(),'trailer-repair-'));t.after(()=>rm(work,{recursive:true,force:true}));
+  const manifest=planSeedanceShots(source(120),{trailerScoreVersion:1}), manifestHash=hash(JSON.stringify(manifest));
+  const outputPath=join(work,'native.mp4'), repaired=join(work,'repaired.mp4'), dry='fictional dry performance';
+  await writeFile(outputPath,dry);
+  const media=bytes=>({manifestHash,sha256:hash(bytes),sizeBytes:Buffer.byteLength(bytes),width:320,height:180,frameRate:24,durationSeconds:120});
+  let composed=0,repairs=0;const inputs=[],heard=[];
+  const args={manifest,manifestHash,outputPath,report:media(dry),work,stillOwned:async()=>true};
+  const result=await verifyPacedFilmSoundtrack(args,{
+    prepareScore:async()=>{composed++;return async input=>{
+      const bytes=await readFile(input,'utf8'),mixed=bytes+' with cue',path=join(work,'scored-'+inputs.length+'.mp4');
+      inputs.push(bytes);await writeFile(path,mixed);
+      return {path,proof:{version:1,recipe:'original-chamber-score-v1',manifestHash,durationMs:120000,midiSha256:hash('midi'),
+        cueSha256:hash('cue'),soundfontSha256:hash('font'),videoStreamSha256:hash('picture'),inputSha256:hash(bytes),outputSha256:hash(mixed),providerGenerationCalls:0}};
+    };},
+    inspect:async({path})=>media(await readFile(path)),
+    transcribe:async(path,cuts,{indices})=>{const bytes=await readFile(path,'utf8');heard.push(bytes);
+      return indices.map(i=>bytes.startsWith(dry) && i===0?null:manifest.shots[i].narration);},
+    build:async({outputPath:input})=>{repairs++;assert.equal(await readFile(input,'utf8'),dry);
+      await writeFile(repaired,'fictional repaired performance');
+      return {path:repaired,repair:{attempts:1,provenanceSha256:hash('construction'),voiceAssignmentsSha256:hash('casting'),videoStreamSha256:hash('picture')}};
+    },
+  });
+  assert.equal(composed,1);assert.equal(repairs,1);assert.deepEqual(inputs,[dry,'fictional repaired performance']);
+  assert.equal(result.audioReview.source,'local-authored');assert.equal(result.audioReview.trailerScore.inputSha256,hash(inputs[1]));
+  assert.ok(heard.every(b=>b.endsWith(' with cue')));assert.equal(await readFile(outputPath,'utf8'),inputs[1]+' with cue');
+  assert.equal(verifiedPacedSpeechReceipt(result,manifest),true);
 });
 
 test('the packaged instruments render one complete stereo cue and preserve the reviewed picture bitstream',async t=>{

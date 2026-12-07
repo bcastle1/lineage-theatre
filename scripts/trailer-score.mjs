@@ -36,7 +36,7 @@ export function trailerScoreFilters(shots) {
   // production sound. Only the score goes through the sidechain compressor.
   const ranges = speechRanges(shots);
   const ramps = ranges.map(([a,b]) => `clip(min((t-${a}+0.16)/0.16,(${b}-t+0.30)/0.30),0,1)`);
-  const envelope = ramps.length ? `1-0.40*min(1,${ramps.join('+')})` : '1';
+  const envelope = ramps.length ? `1-0.78*min(1,${ramps.join('+')})` : '1';
   return `[0:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,asplit[production][key];`
     + `[key]highpass=f=140,lowpass=f=4500[keyspeech];[1:a:0]volume='${envelope}':eval=frame[bed];`
     + '[bed][keyspeech]sidechaincompress=threshold=0.032:ratio=3:attack=12:release=350:knee=3:link=average[ducked];'
