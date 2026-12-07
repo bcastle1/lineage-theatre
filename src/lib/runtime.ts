@@ -38,7 +38,7 @@ export const runtimeOptions: RuntimeOption[] = [
     label: "30-45 min featurette",
     minutes: "30-45",
     basePrice: 249,
-    description: "A deeper documentary or cinematic story with character arcs.",
+    description: "A cinematic family story that follows its characters across several chapters.",
   },
   {
     id: "feature",

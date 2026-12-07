@@ -2246,19 +2246,6 @@ button {
   line-height: 1.6;
   max-width: var(--measure);
 }
-/* Story treatment: two selectable cards. The group's name is shown as its label. */
-.choice-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: var(--space-2) var(--space-4);
-}
-.choice-row::before {
-  content: attr(aria-label);
-  grid-column: 1 / -1;
-  font-size: var(--text-label);
-  line-height: 1.4;
-  color: var(--neutral-700);
-}
 .choice {
   position: relative;
   display: flex;
@@ -2299,13 +2286,6 @@ button {
   font-size: var(--text-lg);
   line-height: 1.4;
 }
-.choice > span > svg:first-child {
-  color: var(--gold-600);
-}
-/* The inline tick is replaced by the mark in the corner. */
-.choice > span > svg:last-child:not(:first-child) {
-  display: none;
-}
 .choice small {
   display: block;
   margin-top: var(--space-2);
@@ -2341,9 +2321,7 @@ button {
     background-color: GrayText;
   }
 }
-/* Running time: one radio group, each option a card with the same corner mark as
-   the treatment cards. The radio itself covers its card, so the whole card is the
-   target and the arrow keys move between options. */
+/* The running-time radio covers its card, and arrow keys move between options. */
 .duration-row {
   container-type: inline-size;
   margin: var(--space-6) 0;
@@ -2389,7 +2367,7 @@ button {
   border-radius: inherit;
   opacity: 0;
 }
-/* While a job runs: no hover response, the same grey marks as a disabled treatment card. */
+/* Disabled running times keep their grey selection marks during production. */
 .duration-options > .choice > input:disabled {
   cursor: not-allowed;
 }
@@ -3427,8 +3405,7 @@ html:has(.cutting-panel) {
 }
 /* A tablet with the sidebar showing: the panel is too narrow for two cast columns. */
 @media (min-width: 681px) and (max-width: 860px) {
-  .cast-grid,
-  .choice-row {
+  .cast-grid {
     grid-template-columns: minmax(0, 1fr);
   }
   /* Section headers: the title keeps a line of its own; the description shares
@@ -3477,13 +3454,6 @@ html:has(.cutting-panel) {
   }
   .story-promise > svg {
     display: none;
-  }
-  .choice-row {
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--space-3);
-  }
-  .choice-row::before {
-    margin-bottom: calc(var(--space-1) * -1);
   }
   .choice {
     padding: var(--space-4) calc(var(--space-4) + 1.375rem + var(--space-3)) var(--space-4) var(--space-4);

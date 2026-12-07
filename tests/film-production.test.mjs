@@ -37,6 +37,28 @@ function adapter(overrides = {}) {
 const grant = async ({ manifestHash }) => ({ allowed: true, manifestHash, environment: "production", budgetCents: 300, expiresAt: new Date(at + 600_000).toISOString(), fictionalOnly: false });
 const prepare = (service, overrides = {}) => service.prepare({ email, project: fictionalOperatorProject(), idempotencyKey, preparationConsent: true, ...overrides });
 
+test('new preparations require cinematic treatment and existing documentary preparations keep their original hash when retried or repriced', async () => {
+  const data = store(), service = createFilmProductionService({...data, now:()=>at, adapter:adapter()});
+  const project = {...fictionalOperatorProject(),style:'Documentary',factuality:'documentary'};
+  for (const treatment of [{style:'Documentary'}, {factuality:'documentary'}, {style:'Cinematic',factuality:'documentary'}]) {
+    await assert.rejects(prepare(service,{project:{...fictionalOperatorProject(),...treatment}}),{status:422,code:'CINEMATIC_FILM_REQUIRED'});
+  }
+  assert.equal(data.records.size,0);
+  const implicit = fictionalOperatorProject(); delete implicit.style; delete implicit.factuality;
+  const original = await prepare(service,{project:implicit});
+  assert.equal(original.manifestHash,buildFilmManifest(fictionalOperatorProject()).manifestHash);
+  const path = productionJobPath(email,original.id), record = data.records.get(path);
+  const historical = buildFilmManifest(project);
+  Object.assign(record.value,historical);
+  const unchanged = structuredClone(record);
+  assert.equal((await prepare(service,{project})).manifestHash,historical.manifestHash);
+  assert.equal((await service.getPrepared({email,id:original.id})).manifest.style,'Documentary');
+  const repriced = await service.quoteForPayment(project,{email},{preparedId:original.id,manifestHash:historical.manifestHash,idempotencyKey});
+  assert.equal(repriced.manifestHash,historical.manifestHash);
+  await assert.rejects(prepare(service,{project:{...project,title:'A changed film'}}),{code:'IDEMPOTENCY_CONFLICT'});
+  assert.deepEqual(data.records.get(path),unchanged);
+});
+
 test('an existing Seedance preparation retries and reprices with its original shot plan',async()=>{
   const data=store(), service=createFilmProductionService({...data,now:()=>at,adapter:adapter({id:'fal',model:'seedance',modelVersion:SEEDANCE_RECIPE_VERSION})});
   const project={...fictionalOperatorProject(),duration:60};

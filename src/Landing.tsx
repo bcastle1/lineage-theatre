@@ -7,7 +7,7 @@ import "./landing.css";
 
 const chapters = [
   { icon: Files, title: "Gather the memories", text: "Begin with photographs, letters, records, or a story someone in your family remembers." },
-  { icon: Sparkles, title: "Find your story", text: "Explore story directions, choose your themes, and shape a documentary or cinematic treatment." },
+  { icon: Sparkles, title: "Find your story", text: "Choose the people, turning points, and themes that will shape your cinematic family film." },
   { icon: Clapperboard, title: "Make it your own", text: "Arrange scenes, refine the words, and bring your photographs, footage, and narration together." },
   { icon: Download, title: "Keep the film", text: "Create and download a film to watch together, share with family, and pass on." },
 ];

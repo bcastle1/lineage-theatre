@@ -41,6 +41,18 @@ function harness(overrides={},user=actor) {
 const post=(body={})=>({method:"POST",body});
 const assertCustomerSafe=result=>assert.doesNotMatch(JSON.stringify(result.body),internalDetails);
 
+test('ideas and screenplay reject stale or conflicting treatment before charging writing quota or calling the writer', async () => {
+  const h = harness();
+  for (const action of ['themes','plan']) {
+    for (const treatment of [{style:'Documentary'}, {factuality:'documentary'}, {style:'Cinematic',factuality:'documentary'}, {style:'unrecognized'}]) {
+      const result = await h.run(action,post({storyConsent:true,project:treatment}));
+      assert.equal(result.status,422); assert.equal(result.body.code,'CINEMATIC_FILM_REQUIRED');
+      assert.match(result.body.message,/Reopen your editable draft/);
+    }
+  }
+  assert.deepEqual(h.calls.generation,[]); assert.deepEqual(h.calls.limits,[]);
+});
+
 test("customer capabilities are an explicit allowlist, excluding detailed supplier diagnostics and prices",async()=>{
   const h=harness();
   const result=await h.run("capabilities");

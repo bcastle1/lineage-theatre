@@ -144,8 +144,8 @@ test('a substantial one-minute ensemble gains two responsive exchanges in the or
   const quiet=await publicPlan(project,images,draft);
   assert.equal(quiet.calls,1);assert.equal(quiet.status,200);assert.equal(quiet.output.scenes[0].dialogue,'');
 });
-test('one sparse documentary note supports silent scenes and a reconstruction disclosure without inventing historical speech',async()=>{
-  const project={id:'0e41df36-b68b-41f4-8e68-46b5fdca4568',title:'A lantern at Alder Reach',ancestor:'Nora Bell',duration:60,factuality:'documentary',
+test('one sparse note supports a cinematic film with silent scenes and disclosed visual reconstruction',async()=>{
+  const project={id:'0e41df36-b68b-41f4-8e68-46b5fdca4568',title:'A lantern at Alder Reach',ancestor:'Nora Bell',duration:60,
     sources:[{id:contextId,type:'text/plain',name:'Family note.txt',text:'Nora Bell set a red lantern beside the Alder Reach ferry landing.'}]};
   const draft=writerFixture();
   draft.characters=draft.characters.slice(0,1);draft.characters[0].sourceIds=[contextId];
@@ -156,9 +156,10 @@ test('one sparse documentary note supports silent scenes and a reconstruction di
     evidence:[written('a red lantern beside the Alder Reach ferry landing',i===1?'Alder Reach':'red lantern',contextId)],dramatization:'The camera position and movement are reconstructed.'}));
   const {output,status,calls}=await publicPlan(project,[],draft);assert.equal(status,200,output.message);assert.equal(calls,1);
   assert.ok(output.scenes.every(s=>s.dialogue===''));assert.equal(output.characters.length,1);
-  assert.match(output.scenes.at(-1).dramatization,/uses no character dialogue/);
+  assert.match(output.scenes.at(-1).dramatization,/camera position and movement are reconstructed/);
   const planned=planSeedanceShots(buildFilmManifest({...project,...output}).manifest);
-  assert.match(filmOverlayAss(planned),/Visual reconstruction based on family materials/);assert.doesNotMatch(filmOverlayAss(planned),/Some scenes, dialogue and supporting/);
+  assert.equal(planned.style,'Cinematic');assert.equal(planned.factuality,'based-on-a-true-story');
+  assert.match(filmOverlayAss(planned),/Based on a true story/);
   assert.ok(falPlan(planned,'seedance').shots.every(s=>s.dialogue===''));
 });
 

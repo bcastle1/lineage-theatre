@@ -294,48 +294,13 @@ export function DirectionStep({
       <div className="story-promise">
         <FilmIcon size={26} />
         <div>
-          <h3>The ancestor at the heart. A world around them.</h3>
+          <h3>{film.factuality === "documentary" ? "Your saved documentary" : "A cinematic film based on a true story"}</h3>
           <p>
-            A warm, respectful portrait with supporting characters, shared moments,
-            setbacks, and a hopeful ending. The film can fill gaps with plausible dramatic
-            details for your review.
+            {film.factuality === "documentary"
+              ? "This film follows the people and events documented in your sources."
+              : "Your family records guide the screenplay. You can review any dramatized scenes, dialogue, or supporting characters before production."}
           </p>
         </div>
-      </div>
-      <div className="choice-row" role="group" aria-label="Story treatment">
-        <button
-          className={`choice ${film.factuality === "based-on-a-true-story" ? "chosen" : ""}`}
-          aria-pressed={film.factuality === "based-on-a-true-story"}
-          disabled={!!busy}
-          onClick={() =>
-            update({ style: "Cinematic", factuality: "based-on-a-true-story" })
-          }
-        >
-          <span>
-            <FilmIcon size={19} />
-            Based on a true story
-            {film.factuality === "based-on-a-true-story" && <Check size={16} />}
-          </span>
-          <small>
-            Recommended · realistic cinematic imagery, an ensemble cast, and clearly labeled
-            dramatization.
-          </small>
-        </button>
-        <button
-          className={`choice ${film.factuality === "documentary" ? "chosen" : ""}`}
-          aria-pressed={film.factuality === "documentary"}
-          disabled={!!busy}
-          onClick={() => update({ style: "Documentary", factuality: "documentary" })}
-        >
-          <span>
-            <FileText size={19} />
-            Documentary{film.factuality === "documentary" && <Check size={16} />}
-          </span>
-          <small>
-            Documented people and events. Gaps remain open rather than becoming invented
-            scenes.
-          </small>
-        </button>
       </div>
       <div className="duration-row">
         <fieldset className="duration-choice">
@@ -1497,7 +1462,7 @@ export function CreateStep({
           <FilmIcon size={36} />
         </div>
         <div>
-          <span className="eyebrow">Your cinematic family film</span>
+          <span className="eyebrow">Your family film</span>
           <h3>{film.title || "A story worth keeping"}</h3>
           <p>
             {film.logline ||

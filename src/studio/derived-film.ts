@@ -77,8 +77,8 @@ export async function createDerivedFilmDraft(detail: LibraryDetail): Promise<Fil
   if (sourceText.length > MAX_SOURCE_CHARACTERS) throw new Error("This saved screenplay exceeds the one-million-character limit for a new source. Export the saved plan and divide it into smaller drafts. Nothing was copied or truncated.");
   const draft: Film = {
     ...newFilm(), title: title.length + " — new version".length <= 200 ? `${title} — new version` : title,
-    ancestor, era: text(manifest.era), style: manifest.style as Film["style"], duration: Number(manifest.targetDurationSeconds),
-    factuality: manifest.factuality as Film["factuality"], music: manifest.sound.musicRequested,
+    ancestor, era: text(manifest.era), duration: Number(manifest.targetDurationSeconds),
+    music: manifest.sound.musicRequested,
     logline: text(screenplay.logline), themes: structuredClone(themes), selectedThemes: themes, characters, scenes, assumptions,
     sources: [{ id: sourceId, name: "Saved screenplay (derived source)", type: "text/plain", size: new TextEncoder().encode(sourceText).byteLength,
       text: sourceText, extraction: "Saved screenplay copied as a derived text source. Original uploads and family narrative were not copied; review their evidence before regenerating." }],

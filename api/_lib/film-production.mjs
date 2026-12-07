@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { digest, readRecord, writeRecord, userPath } from "./auth.mjs";
 import { isOwner } from "./access.mjs";
-import { prepareStory } from "./story.mjs";
+import { prepareStory, requireCinematicProject } from "./story.mjs";
 import { sceneTimings } from "./scene-timing.mjs";
 import { verifiedMediaProfile } from "./media-profile.mjs";
 import { createProductionProgress, productionTimingProfile } from "./production-progress.mjs";
@@ -259,6 +259,8 @@ export function createFilmProductionService(dependencies = {}) {
     const id = `${seed.slice(0, 8)}-${seed.slice(8, 12)}-${seed.slice(12, 16)}-${seed.slice(16, 20)}-${seed.slice(20, 32)}`;
     const path = productionJobPath(email, id);
     const existing = await read(path);
+    // A retry must reproduce the exact treatment on an already frozen plan.
+    if (!existing && mode === "customer") requireCinematicProject(project);
     const savedOptions=existing?.value.manifest.productionPlan?.provider==="seedance" && adapter.model==="seedance"
       ? savedSeedancePlanningOptions(existing.value.manifest) : planningOptions;
     const { manifest, manifestHash } = await preparedManifest(project, email, savedOptions);

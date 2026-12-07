@@ -46,7 +46,9 @@ test("a new checkout preserves Nathan Wood's current story under a separate clea
   assert.match(draft.id, uuid);
   assert.notEqual(draft.id, original.id);
   assert.notEqual(draft.updatedAt, original.updatedAt);
-  for (const field of ["title", "ancestor", "era", "duration", "style", "factuality", "music", "script", "logline", "sources", "themes", "selectedThemes", "characters", "assumptions"]) {
+  assert.equal(draft.style, "Cinematic");
+  assert.equal(draft.factuality, "based-on-a-true-story");
+  for (const field of ["title", "ancestor", "era", "duration", "music", "script", "logline", "sources", "themes", "selectedThemes", "characters", "assumptions"]) {
     assert.deepEqual(draft[field], original[field], `preserve current ${field}`);
   }
   assert.deepEqual(draft.scenes, original.scenes.map(({ shot, ...scene }) => scene));

@@ -25,8 +25,10 @@ import {
   editorialThemes,
   newFilm,
   normalizeFilm,
+  migrateEditableTreatment,
   normalizePaymentReference,
   productionBrief,
+  productionPreparationInput,
   productionStatusMessage,
   steps,
   type Film,
@@ -429,13 +431,22 @@ export default function Workspace({
     }
   }
   function organizeLocalDraft(id: string, action: LibraryAction) {
-    const next = projects.map(project => project.id === id ? { ...project, ...localLibraryPatch(action), updatedAt: new Date().toISOString() } : project);
+    let treatmentChanged = false;
+    const next = projects.map(project => {
+      if (project.id !== id) return project;
+      const changed = { ...project, ...localLibraryPatch(action), updatedAt: new Date().toISOString() };
+      if (action !== "restore") return changed;
+      const restored = migrateEditableTreatment(changed);
+      treatmentChanged = restored !== changed;
+      return restored;
+    });
     const serialized = JSON.stringify(next);
     try {
       localStorage.setItem(storageKey, serialized);
       if (localStorage.getItem(storageKey) !== serialized) throw new Error();
     } catch { throw new Error("This browser could not save the change. Your draft is unchanged. Make space or export a backup before trying again."); }
     setProjects(next); setSaved("Saved in this browser");
+    if (treatmentChanged && consentedFilmId === id) setAiConsent(false);
     if (activeId === id && action !== "restore") {
       const nextActive = next.find(project => localLibraryState(project) === "active");
       if (nextActive) setActiveId(nextActive.id);
@@ -662,6 +673,7 @@ export default function Workspace({
       } catch { throw new Error("The screenplay could not be saved. Make space in browser storage and try again."); }
       if (autosaveTimer.current) clearTimeout(autosaveTimer.current);
       draftContext.current = { ...context, projects: next };
+      if (aiConsent && JSON.stringify(productionPreparationInput(film)) !== JSON.stringify(productionPreparationInput(imported))) setAiConsent(false);
       setProjects(next); setSaved("Saved in this browser");
       notify(`Imported ${imported.scenes.length} scenes into this draft.`);
     });
