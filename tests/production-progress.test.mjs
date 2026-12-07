@@ -42,6 +42,31 @@ test('queued, unstarted and interrupted films always have a numeric progress flo
   }
 });
 
+test('a finishing film gets a clock window before the first comparable delivery, which stays fixed across refreshes', async () => {
+  let clock = NOW;
+  const film = job();
+  film.status = 'awaiting-assembly'; film.finishingStartedAt = at(-10);
+  film.shots.forEach(shot => { shot.status = 'completed'; });
+  const service = createProductionProgress({ now: () => clock, read: async () => null });
+  const first = await service.snapshot({ job: film });
+  assert.equal(first.percent, 90); assert.equal(first.timing, 'available');
+  assert.equal(first.estimate.source, 'initial');
+  assert.ok(Date.parse(first.estimate.earliestAt) > NOW && Date.parse(first.estimate.latestAt) > Date.parse(first.estimate.earliestAt));
+  clock += 30_000;
+  assert.deepEqual((await service.snapshot({ job: film })).estimate, first.estimate);
+  clock = Date.parse(first.estimate.latestAt);
+  assert.equal((await service.snapshot({ job: film })).timing, 'delayed');
+  assert.equal((await service.snapshot({ job: film, needsAttention: true })).estimate, null);
+  const ready = await service.snapshot({ job: film, mediaReady: true });
+  assert.equal(ready.percent, 100); assert.equal(ready.estimate, null);
+  clock = NOW; film.timingProfile = digest('comparable');
+  film.timingBaseline = { version: 1, profile: film.timingProfile, samples: history };
+  const measured = await service.snapshot({ job: film });
+  assert.equal(measured.estimate.source, 'measured');
+  assert.equal(measured.estimate.sampleCount, history.length);
+  assert.equal(measured.estimate.latestAt, at(250));
+});
+
 test('versions 2 and 3 learn separate delivery timing without changing any earlier history key', () => {
   const film = job(), adapter = { id: 'fal', environment: 'production', timingVersion: 'kling:parallel4' };
   film.manifest.visualContinuity = { version: 1 };

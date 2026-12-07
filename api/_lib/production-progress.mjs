@@ -39,6 +39,33 @@ function bounds(values) {
     middle: sorted[Math.floor((sorted.length - 1) * .5)] };
 }
 
+function finishingWindow(job, history, now) {
+  if (job.status !== "awaiting-assembly" || !job.shots?.length || !job.shots.every(shot => shot.status === "completed")) return null;
+  const seconds = job.manifest?.targetDurationSeconds;
+  if (!positive(seconds)) return null;
+  // The active correction starts a new finishing pass, sometimes long after
+  // the original queue entered assembly. Older workers persisted lastCheckedAt
+  // at the same transition. Polling the library never changes these timestamps.
+  const started = job.studioReviewEdit ? stamp(job.studioReviewEditStartedAt ?? job.lastCheckedAt) : stamp(job.finishingStartedAt);
+  if (!Number.isFinite(started) || started > now) return null;
+  const measured = history.map(s => s.totalSeconds - s.renderSeconds).filter(positive);
+  const useHistory = !job.studioReviewEdit && measured.length >= 5;
+  // Cold-start range for the two-CPU worker. A four-shot, one-minute 1080p
+  // corrected film took 265 seconds to delivery, including 204 seconds after
+  // the last visual check for assembly, upload and verification.
+  // Include clip verification, independent visual checks and private readback.
+  const { low, high } = useHistory ? bounds(measured) : {
+    low: Math.floor(30 + seconds * 2.5 + job.shots.length * 5),
+    high: Math.ceil(45 + seconds * 5 + job.shots.length * 15),
+  };
+  const latest = started + high * 1000;
+  if (now >= latest) return { timing: "delayed", estimate: null };
+  return { timing: "available", estimate: {
+    earliestAt: new Date(started + low * 1000).toISOString(), latestAt: new Date(latest).toISOString(),
+    sampleCount: useHistory ? measured.length : 0, source: useHistory ? "measured" : "initial",
+  } };
+}
+
 // Presentation only: a recoverable request is still owned by the automatic
 // queue. Never infer this from an uncertain job or an unbound ticket alone.
 function pendingReconciliation(job, queue) {
@@ -154,6 +181,10 @@ export function createProductionProgress({ read = readRecord, write = writeRecor
     const at = now();
     const result = productionProgressSnapshot({ job, queue, attempt, history, mediaReady, needsAttention, studioFunded, now: at });
     const correctionTiming = await studioReviewTiming({ job, queue, email, studioFunded, stage: result.stage, now: at }, { read });
+    if (result.stage === "finishing" && (!correctionTiming || ["estimated", "reviewed"].includes(correctionTiming.state))) {
+      const finalWindow = finishingWindow(job, history, at);
+      if (finalWindow) return { ...result, ...finalWindow, ...(correctionTiming ? { correctionTiming } : {}) };
+    }
     if (!correctionTiming) return result;
     // The original whole-film window no longer describes a corrected cut.
     return { ...result, timing: result.timing === 'available' ? 'learning' : result.timing, estimate: null, correctionTiming };

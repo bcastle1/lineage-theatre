@@ -52,7 +52,7 @@ export default function FilmGenerationStatus({ allowed, onStatus, onApproved, ..
   const diagnosticExplanation = current ? generationDiagnosticExplanation(current) : null;
   return <section className="film-price-review" aria-label="Film generation">
     <h4>{current ? generationStatusLabel(current) : "Previous production request"}</h4>
-    <FilmProductionProgress paid ready={false} status={current?.recovery ? "uncertain" : current?.status || (loading ? undefined : "prepared")} />
+    <FilmProductionProgress filmKey={identity.preparedId} paid ready={false} status={current?.recovery ? "uncertain" : current?.status || (loading ? undefined : "prepared")} />
     {current ? <>
       <p>Request recorded {new Date(current.submittedAt).toLocaleString()}.</p>
       <p>Generation time estimate: not available yet. This is an initial full-film attempt; completion timing has not been established.</p>

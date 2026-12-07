@@ -66,6 +66,8 @@ export default function FilmCheckout({ film, productionAvailable, generationAtte
   const canResumePreRender = Boolean(prepared && currentPlan && preRenderCanResume(preRender, prepared));
   const order = paidOrderMatches(paymentReference, savedOrder, film.id) ? savedOrder : null;
   const production = productionStatus?.id === paymentReference?.preparedId && productionStatus?.manifestHash === paymentReference?.manifestHash ? productionStatus : null;
+  const paymentPreRender = preRender && preRender.id === paymentReference?.preparedId && preRender.manifestHash === paymentReference.manifestHash ? preRender : null;
+  const paymentProduction = production ?? paymentPreRender;
   const hostedOrder = order?.checkoutMethod === "quickbooks-hosted-invoice";
   const paidPlanReviewed = paidPlanMatches(paidPlan, paymentReference, order, film.id);
   const canStartProduction = canStartFilmProduction(order, productionAvailable, paidPlanReviewed);
@@ -95,7 +97,7 @@ export default function FilmCheckout({ film, productionAvailable, generationAtte
         if (document.visibilityState === "hidden") return;
         const value = await api(`/api/studio?action=productionStatus&id=${encodeURIComponent(expected.id)}`);
         const saved = normalizePreRenderStatus(value, expected);
-        if (saved && !saved.artifactReady && !saved.needsAttention && ["queued", "submitting", "processing", "uncertain"].includes(saved.status)) intervalMs = 3_000;
+        if (saved && !saved.artifactReady && (saved.needsAttention || ["queued", "submitting", "processing", "uncertain", "failed"].includes(saved.status))) intervalMs = 3_000;
         if (active) { setPreRender(saved); continuing = Boolean(saved); }
       } catch { /* Preserve saved progress; checkout rechecks the server before opening an invoice. */ }
       finally { reading = false; if (active && continuing) timer = setTimeout(() => void refresh(), intervalMs); }
@@ -158,6 +160,7 @@ export default function FilmCheckout({ film, productionAvailable, generationAtte
     if (!paymentReference || !order?.receiptAvailable || readyToWatch) return;
     const reference = paymentReference;
     let active = true, reading = false, timer: ReturnType<typeof setTimeout> | undefined;
+    let intervalMs = 15_000;
     async function refresh() {
       if (!active || reading) return;
       if (timer) clearTimeout(timer);
@@ -168,9 +171,10 @@ export default function FilmCheckout({ film, productionAvailable, generationAtte
         if (!active) return;
         if (value.id !== reference.preparedId || value.manifestHash !== reference.manifestHash
           || !["prepared", "queued", "submitting", "processing", "uncertain", "failed", "completed"].includes(value.status)) return;
+        intervalMs = value.needsAttention || ["uncertain", "failed"].includes(value.status) ? 3_000 : 15_000;
         setProduction(value);
       } catch { /* Preserve the last confirmed status; its estimate will expire. */ }
-      finally { reading = false; if (active && !readyToWatch) timer = setTimeout(() => void refresh(), 15_000); }
+      finally { reading = false; if (active && !readyToWatch) timer = setTimeout(() => void refresh(), intervalMs); }
     }
     void refresh();
     const returned = () => void refresh();
@@ -440,6 +444,7 @@ export default function FilmCheckout({ film, productionAvailable, generationAtte
         <p>{price.filmTitle} · {prepared?.durationSeconds} seconds target</p>
       </div>
       <p className="field-note">{price.note}</p>
+      <FilmProductionProgress filmKey={price.preparedId} paid={false} studioFunded ready={false} status="prepared" available={productionAvailable} />
       {!priceCurrent&&<p className="feedback warning">Refresh your pricing to include the latest plan and rates.</p>}
       {price.kind==="confirmed"&&priceCurrent&&<>
         <label className="check-label film-consent"><input type="checkbox" checked={renderConsent} disabled={Boolean(busy)} onChange={event=>setRenderConsent(event.target.checked)}/><span>Create and check this saved film before checkout. Lineage Theatre covers rendering. If I purchase it, my total is {money(price.amountCents)}. I have not paid and the finished video stays locked until payment is confirmed.</span></label>
@@ -450,7 +455,7 @@ export default function FilmCheckout({ film, productionAvailable, generationAtte
     {preRender&&!paymentReference&&<div className="film-price-review" aria-label="Film creation before payment">
       <h4>{preRender.purchaseReady ? "Your finished film is ready to purchase" : "Creating your film before payment"}</h4>
       <p>{money(preRender.price.amountCents)} USD total to unlock this saved version. No payment has been requested.</p>
-      <FilmProductionProgress paid={false} studioFunded ready={preRender.purchaseReady} available={productionAvailable}
+      <FilmProductionProgress filmKey={preRender.id} paid={false} studioFunded ready={preRender.purchaseReady} available={productionAvailable}
         status={preRender.status} completedShots={preRender.completedShots} shotCount={preRender.shotCount} progress={preRender.progress}
         needsAttention={preRender.needsAttention} workerReady={preRender.workerReady} message={preRender.message}/>
       {!currentPlan&&<p className="feedback warning">Your draft has changed. This production belongs to its original saved version. Open that film to review and purchase it.</p>}
@@ -497,7 +502,10 @@ export default function FilmCheckout({ film, productionAvailable, generationAtte
         <li data-complete={progress.ready}><span>2. Film creation</span><h4>{progress.production}</h4></li>
         <li data-complete={progress.ready}><span>3. Watch & download</span><h4>{progress.watch}</h4></li>
       </ol>
-      <FilmProductionProgress paid={progress.paid} ready={progress.ready} available={productionAvailable} status={production?.status} completedShots={production?.completedShots} shotCount={production?.shotCount} progress={production?.progress} needsAttention={production?.needsAttention} workerReady={production?.workerReady} message={production?.message} />
+      <FilmProductionProgress filmKey={paymentReference.preparedId} paid={progress.paid} studioFunded={Boolean(paymentPreRender)}
+        ready={progress.ready || paymentPreRender?.purchaseReady === true} available={productionAvailable} status={paymentProduction?.status}
+        completedShots={paymentProduction?.completedShots} shotCount={paymentProduction?.shotCount} progress={paymentProduction?.progress}
+        needsAttention={paymentProduction?.needsAttention} workerReady={paymentProduction?.workerReady} message={paymentProduction?.message} />
       {order && <p className="film-order-amount">{money(order.amountCents)} {order.status === "captured" ? `paid · ${order.filmTitle}` : "total"}{order.refundedCents > 0 ? ` · ${money(order.refundedCents)} refunded` : ""}</p>}
       {order?.status !== "captured" && <p>{order ? paymentStatusMessage(order) : "A payment request has been recorded. Check its result before taking any further action."}</p>}
       {order?.status === "awaiting-payment" && <p className="field-note">We check your payment automatically when you return from QuickBooks. You can also check its status below.</p>}

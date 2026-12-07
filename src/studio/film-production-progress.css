@@ -62,21 +62,10 @@
 .film-production-progress progress::-webkit-progress-value {
   border-radius: var(--radius-full);
   background: var(--color-primary);
-  transition: width var(--duration-slow) var(--ease-out);
 }
 .film-production-progress progress::-moz-progress-bar {
   border-radius: var(--radius-full);
   background: var(--color-primary);
-}
-/* Paused or checking: a hatched track, so the state does not rely on colour. */
-.film-progress-paused {
-  height: var(--space-2);
-  border-radius: var(--radius-full);
-  background: repeating-linear-gradient(
-    -45deg,
-    var(--neutral-300) 0 var(--space-1),
-    var(--neutral-150) var(--space-1) var(--space-2)
-  );
 }
 
 /* ---- Current stage --------------------------------------------------------- */

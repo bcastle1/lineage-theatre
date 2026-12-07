@@ -26,9 +26,11 @@ test('confirmed payment explains automatic reconciliation only with valid checki
     progress: { version: 1, stage: 'reconciling', timing: 'checking', percent: null, basis: 'confirmed-work',
       asOf: stamp, observedAt: stamp, completedScenes: 0, totalScenes: 4, estimate: null } } };
   assert.match(paymentProductionSummary(order(), checking), /existing production request automatically/);
+  assert.match(paymentProductionSummary(order(), { ...checking, production: { ...checking.production,
+    progress: { ...checking.production.progress, percent: 10 } } }), /existing production request automatically/);
   assert.doesNotMatch(paymentProductionSummary(order(), checking), /resolve a production issue|in production|minutes/);
   for (const patch of [{ needsAttention: true }, { status: 'failed' }, { progress: undefined },
-    { progress: { ...checking.production.progress, percent: 10 } }])
+    { progress: { ...checking.production.progress, percent: 100 } }])
     assert.match(paymentProductionSummary(order(), { ...checking, production: { ...checking.production, ...patch } }), /resolve a production issue/);
   assert.match(paymentProductionSummary(order('awaiting-payment'), checking), /waiting for confirmed payment/);
 });

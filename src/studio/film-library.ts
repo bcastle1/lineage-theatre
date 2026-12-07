@@ -157,8 +157,15 @@ export function libraryProductionActive(entry: LibraryEntry): boolean {
   return entry.production.status === "prepared" && Boolean(entry.coverage || libraryGenerationOrder(entry));
 }
 export function libraryRefreshDelay(entries: LibraryEntry[], idleDelay = 60_000): number {
-  if (entries.some(entry => entry.production.deliveryFlow === 'render-before-payment-v1' && !entry.production.artifactReady
-    && ['queued', 'submitting', 'processing', 'uncertain'].includes(entry.production.status) && !entry.production.needsAttention)) return 3_000;
+  if (entries.some(entry => {
+    const production = entry.production, studioFunded = production.deliveryFlow === 'render-before-payment-v1';
+    if (entry.kind !== "plan" || production.artifactReady || libraryCanWatch(entry)) return false;
+    const stage = libraryProgressStage(entry);
+    const interrupted = production.needsAttention || ["uncertain", "failed"].includes(production.status)
+      || stage === "attention" || stage === "reconciling";
+    if (interrupted) return Boolean(studioFunded || entry.coverage || libraryGenerationOrder(entry));
+    return studioFunded && (['queued', 'submitting', 'processing'].includes(production.status) || stage === "finishing");
+  })) return 3_000;
   return entries.some(libraryProductionActive) ? 10_000 : idleDelay;
 }
 export function libraryActionRequest(entry: LibraryEntry, action: LibraryAction) {
