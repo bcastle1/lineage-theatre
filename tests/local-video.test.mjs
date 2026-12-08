@@ -9,6 +9,24 @@ const filmId = "a0000000-0000-4000-8000-000000000001";
 const photoId = "a0000000-0000-4000-8000-000000000003";
 const input = () => ({ filmId, requestId: "a0000000-0000-4000-8000-000000000002", consent: true, title: "Family garden", duration: 15,
   scenes: [{ title: "A shared harvest", narration: "The garden brought the family together.", visual: "A family garden", dialogue: "" }] });
+
+test('private worker only claims its configured account and refuses foreign leases', async () => {
+  const h = harness(), foreign = { ...actor, email: 'another@example.invalid' };
+  h.records.set(userPath(foreign.email), { value: foreign, etag: 'foreign' });
+  await h.service.poll();
+  const other = await h.service.start(foreign, input());
+  const own = await h.service.start(actor, input());
+  const scoped = createLocalVideoService({ ...h.storage, accountEmail: actor.email, enabled: () => true, now: () => 1000 });
+  const ticket = await scoped.poll();
+  assert.equal(ticket.job.id, own.id);
+  const foreignStored = h.records.get(`local-video/jobs/${other.id}.json`).value;
+  assert.equal(foreignStored.status, 'queued');
+  assert.equal(foreignStored.attempts, 0);
+  const foreignTicket = await h.service.poll();
+  assert.equal(foreignTicket.job.id, other.id);
+  await assert.rejects(scoped.progress(other.id, foreignTicket.claim, 20), error => error.status === 403);
+  assert.equal(h.records.get(`local-video/jobs/${other.id}.json`).value.progress, 1);
+});
 function harness(options = {}) {
   let time = 1000, seq = 0;
   const records = new Map([[userPath(actor.email), { value: actor, etag: "a" }]]);

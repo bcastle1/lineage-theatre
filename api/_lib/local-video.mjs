@@ -50,7 +50,7 @@ export const AI_VIDEO_PROFILE = Object.freeze({ namespace: "ai-video", query: "l
   label: "AI scene video", format: "1024 × 576 MP4", narration: "Generated sound", input: aiSceneInput,
   online: "AI video renderer is online. Create a short scene with generated motion and sound.",
   enabled: () => Boolean(process.env.LINEAGE_AI_VIDEO_WORKER_KEY), maxDuration: 6 });
-const ARCHIVE_PROFILE = Object.freeze({ namespace: "local-video", query: "1", engine: "ffmpeg-espeak", width: 1280, height: 720,
+export const ARCHIVE_PROFILE = Object.freeze({ namespace: "local-video", query: "1", engine: "ffmpeg-espeak", width: 1280, height: 720,
   label: "Free archive film", format: "1280 × 720 MP4", narration: "Computer narration", input: localFilmInput,
   online: "Local renderer is online. Photos, titles, captions, and narration are included.",
   enabled: () => Boolean(process.env.LINEAGE_LOCAL_VIDEO_WORKER_KEY), maxDuration: 900 });
@@ -66,7 +66,7 @@ function publicJob(job, profile) {
 export function createLocalVideoService({ read = readRecord, write = writeRecord, listBlobs = list, getBlob = get,
   remove = del,
   token = generateClientTokenFromReadWriteToken, sources = mediaLibrary, now = Date.now, uuid = randomUUID,
-  profile = ARCHIVE_PROFILE, enabled = profile.enabled } = {}) {
+  profile = ARCHIVE_PROFILE, enabled = profile.enabled, accountEmail } = {}) {
   const PREFIX = `${profile.namespace}/jobs/`, PENDING = `${profile.namespace}/pending/`, HEARTBEAT = `${profile.namespace}/worker.json`;
   const pathFor = id => HASH.test(id || "") ? `${PREFIX}${id}.json` : fail("Choose a valid local film.");
   const publicResult = job => publicJob(job, profile);
@@ -80,6 +80,7 @@ export function createLocalVideoService({ read = readRecord, write = writeRecord
     fail("The local render queue is busy. Try again.", 409);
   }
   async function active(email) {
+    if (accountEmail && email !== accountEmail) fail("This account cannot use the private render worker.", 403);
     const actor = (await read(userPath(email)))?.value;
     if (!actor || actor.email !== email || actor.mustChangePassword || accessStatusForUser(actor) !== "approved")
       fail("This account cannot render a film.", 403);
@@ -141,12 +142,14 @@ export function createLocalVideoService({ read = readRecord, write = writeRecord
         const id = blob.pathname.slice(PENDING.length, -5);
         if (!HASH.test(id) || blob.pathname !== `${PENDING}${id}.json`) continue;
         const stored = (await read(pathFor(id)))?.value;
+        if (accountEmail && stored?.email !== accountEmail) continue;
         if (!stored || ["completed", "failed", "review", "changes_requested"].includes(stored.status)) { await remove(blob.pathname); continue; }
         let claimed = false;
         const claim = uuid();
         const job = await mutate(pathFor(id), async old => {
           claimed = false;
           if (!old || old.id !== id || !["queued", "rendering"].includes(old.status) || old.lease?.expiresAt > now()) return null;
+          if (accountEmail && old.email !== accountEmail) return null;
           try { await active(old.email); } catch { return { ...old, status: "failed", lease: null }; }
           if (old.attempts >= 3) return { ...old, status: "failed", lease: null };
           claimed = true;

@@ -10,6 +10,14 @@ import urllib.request
 import urllib.parse
 from pathlib import Path
 
+def queue_endpoint(base, ai_video, private_pac=False):
+    if base not in ("https://www.lineagetheater.com", "https://lineagetheater.com"):
+        raise RuntimeError("Choose the verified production origin")
+    if private_pac:
+        return base + "/api/pac-local-video?worker=1&profile=" + ("ltx" if ai_video else "archive")
+    return base + "/api/studio?local=" + ("ltx" if ai_video else "1") + "&worker=1"
+
+
 AI_VIDEO = os.environ.get("LINEAGE_VIDEO_ENGINE") == "ltx"
 spec = importlib.util.spec_from_file_location("renderer", Path(__file__).with_name("ltx-video-render.py" if AI_VIDEO else "local-video-render.py"))
 renderer = importlib.util.module_from_spec(spec)
@@ -18,7 +26,7 @@ BASE = os.environ.get("LINEAGE_VIDEO_ORIGIN", "https://www.lineagetheater.com").
 if BASE not in ("https://www.lineagetheater.com", "https://lineagetheater.com"):
     raise RuntimeError("Choose the verified production origin")
 KEY = os.environ["LINEAGE_AI_VIDEO_WORKER_KEY" if AI_VIDEO else "LINEAGE_LOCAL_VIDEO_WORKER_KEY"]
-ENDPOINT = BASE + "/api/studio?local=" + ("ltx" if AI_VIDEO else "1") + "&worker=1"
+ENDPOINT = queue_endpoint(BASE, AI_VIDEO, os.environ.get("LINEAGE_VIDEO_PRIVATE_PAC") == "true")
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):

@@ -19,6 +19,7 @@
     }
   ],
   "functions": {
+    "api/pac-local-video.mjs": { "maxDuration": 180 },
     "api/production-worker.mjs": { "maxDuration": 180 },
     "api/fal-review.mjs": { "maxDuration": 300 },
     "api/patrick-quickbooks.mjs": { "maxDuration": 60 },
