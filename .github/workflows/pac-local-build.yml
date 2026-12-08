@@ -1,0 +1,156 @@
+name: PAC in-house Lineage build
+
+on:
+  push:
+    branches: ["codex/pac-**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "pac-lineage-build-${{ github.ref }}"
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # Never dispatch PR/fork code to the company runner. Repository writers
+    # control these branches; the administrator opts in after provisioning it.
+    if: >-
+      vars.LINEAGE_PAC_LOCAL_BUILD_ENABLED == 'true' &&
+      github.repository == 'bcastle1/lineage-theatre' &&
+      github.event.repository.private == true &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      (startsWith(github.ref, 'refs/heads/codex/pac-') ||
+       github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+    runs-on: [self-hosted, linux, brocotech-lineage-build]
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash --noprofile --norc -euo pipefail {0}
+        working-directory: lineage-pac-checkout
+    env:
+      CI: "true"
+      FFMPEG_PATH: ffmpeg
+      LINEAGE_TEST_TRAILER_MEDIA: "1"
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          path: lineage-pac-checkout
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Verify source and media test runtime
+        id: preflight
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          command -v python3
+          command -v ffmpeg
+          command -v ffprobe
+          command -v fluidsynth
+          test -r /usr/share/sounds/sf2/FluidR3_GM.sf2
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 11.7.0
+          package_json_file: lineage-pac-checkout/package.json
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: lineage-pac-checkout/pnpm-lock.yaml
+
+      - name: Verify toolchain
+        id: toolchain
+        run: |
+          test "$(node -p 'process.versions.node.split(".")[0]')" = "22"
+          test "$(pnpm --version)" = "11.7.0"
+          echo "node=$(node --version)" >> "$GITHUB_OUTPUT"
+          echo "pnpm=$(pnpm --version)" >> "$GITHUB_OUTPUT"
+
+      - name: Install locked dependencies
+        id: install
+        run: pnpm install --frozen-lockfile
+
+      - name: Build app
+        id: build
+        run: pnpm run build
+
+      - name: Authentication, story and source tests
+        id: tests
+        run: pnpm test
+
+      - name: Offline workflow simulator
+        id: simulator
+        timeout-minutes: 5
+        run: |
+          node scripts/test-workflow-server.mjs --check
+          node scripts/test-workflow-server.mjs --checkout-fixtures --check
+          node scripts/test-workflow-server.mjs --generation-review-fixture --check
+          node scripts/test-workflow-server.mjs --delivery-fixture --check
+
+      - name: Write build receipt
+        if: always() && steps.preflight.outcome == 'success'
+        env:
+          PREFLIGHT_OUTCOME: ${{ steps.preflight.outcome }}
+          TOOLCHAIN_OUTCOME: ${{ steps.toolchain.outcome }}
+          INSTALL_OUTCOME: ${{ steps.install.outcome }}
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+          TESTS_OUTCOME: ${{ steps.tests.outcome }}
+          SIMULATOR_OUTCOME: ${{ steps.simulator.outcome }}
+          NODE_VERSION: ${{ steps.toolchain.outputs.node }}
+          PNPM_VERSION: ${{ steps.toolchain.outputs.pnpm }}
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          def digest(path):
+              return hashlib.sha256(path.read_bytes()).hexdigest()
+
+          checks = {name: os.environ[name.upper() + '_OUTCOME']
+                    for name in ('preflight', 'toolchain', 'install', 'build', 'tests', 'simulator')}
+          root = Path('dist')
+          files = [{'path': path.relative_to(root).as_posix(),
+                    'bytes': path.stat().st_size, 'sha256': digest(path)}
+                   for path in sorted(root.rglob('*')) if path.is_file()] if checks['build'] == 'success' else []
+          receipt = {
+              'schemaVersion': 1,
+              'kind': 'lineage-in-house-build',
+              'repository': os.environ['GITHUB_REPOSITORY'],
+              'sourceSha': os.environ['GITHUB_SHA'],
+              'ref': os.environ['GITHUB_REF'],
+              'runId': os.environ['GITHUB_RUN_ID'],
+              'runAttempt': os.environ['GITHUB_RUN_ATTEMPT'],
+              'runUrl': os.environ['GITHUB_SERVER_URL'] + '/' + os.environ['GITHUB_REPOSITORY'] + '/actions/runs/' + os.environ['GITHUB_RUN_ID'],
+              'node': os.environ.get('NODE_VERSION') or None,
+              'pnpm': os.environ.get('PNPM_VERSION') or None,
+              'lockfileSha256': digest(Path('pnpm-lock.yaml')),
+              'checks': checks,
+              'passed': all(value == 'success' for value in checks.values()),
+              'dist': files,
+              'deployed': False,
+          }
+          output = Path(os.environ['RUNNER_TEMP']) / 'lineage-pac-build'
+          output.mkdir(mode=0o700, exist_ok=True)
+          (output / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
+          PY
+
+      - name: Save source-bound build receipt and preview files
+        if: always() && steps.preflight.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: lineage-in-house-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/lineage-pac-build/receipt.json
+            ${{ github.workspace }}/lineage-pac-checkout/dist/
+          retention-days: 7
+          if-no-files-found: error
+          include-hidden-files: false
