@@ -1,5 +1,5 @@
 /*
-  Film library (#library): the page frame with its decorative stills, the view
+  Film library (#library): the cinema banner, the view
   switch, film cards, the film status panel, browser drafts, the confirmation
   dialog and the "save or upload" disclosure.
   FilmLibrary.tsx and OriginalPaymentReceipt.tsx are rendered by tests with a
@@ -7,60 +7,13 @@
   classes. Everything reads the design tokens; the few measures below are local
   to this page.
 */
-.library-layout,
 .film-library,
 .film-library-upload {
-  --library-art-width: clamp(9.5rem, 12vw, 15rem);
-  --library-content-max: 66rem;
-  --library-strip-height: 9.5rem;
   --library-tile: var(--space-12);
   --library-glyph-size: var(--text-xl);
   /* Glyph shapes for notices. They are used as masks, so they take the text colour. */
   --library-glyph-alert: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='10'/%3E%3Cpath d='M12 8v4'/%3E%3Cpath d='M12 16h.01'/%3E%3C/svg%3E");
   --library-glyph-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='10'/%3E%3Cpath d='m9 12 2 2 4-4'/%3E%3C/svg%3E");
-}
-
-/* ---- Page frame: content between two columns of framed stills ------------------- */
-.workspace.workspace-library {
-  max-width: none;
-}
-.library-layout {
-  display: grid;
-  grid-template-columns: var(--library-art-width) minmax(0, var(--library-content-max)) var(--library-art-width);
-  justify-content: center;
-  gap: clamp(var(--space-6), 2.2vw, var(--space-10));
-  align-items: start;
-}
-.library-workspace {
-  min-width: 0;
-}
-/* Decorative stills (not the customer's films): each reads as a framed print,
-   a paper mat inside a hairline frame with a thin gold fillet around the image. */
-.library-artwork {
-  display: grid;
-  gap: var(--space-6);
-  padding-top: var(--space-1);
-  pointer-events: none;
-}
-.library-artwork-right {
-  padding-top: var(--space-12);
-}
-.library-artwork-frame {
-  aspect-ratio: 3 / 4;
-  padding: var(--space-2);
-  border: var(--hairline) solid var(--color-border-strong);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface);
-  box-shadow: var(--shadow-md);
-}
-.library-artwork-frame img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  border: var(--hairline) solid var(--gold-400);
-  border-radius: var(--radius-xs);
-  background: var(--neutral-150);
 }
 
 /* ---- Page header and the view switch --------------------------------------------- */
@@ -69,13 +22,7 @@
   font-variant-numeric: tabular-nums;
 }
 .film-library .page-heading {
-  margin-bottom: var(--space-6);
-}
-.film-library .page-heading > div {
-  min-width: 0;
-}
-.film-library .page-heading .button {
-  flex-shrink: 0;
+  --still: url("/assets/station.webp") right 24% / auto clamp(100%, 26vw, 25rem);
 }
 .film-library-toolbar {
   display: flex;
@@ -102,7 +49,8 @@
   background: transparent;
   box-shadow: none;
   color: var(--color-text-muted);
-  font-size: var(--text-body);
+  font-size: var(--text-base);
+  font-weight: 550;
 }
 .film-library-toolbar nav .button:hover:not(:disabled, [aria-current="page"]) {
   background: var(--neutral-150);
@@ -242,10 +190,11 @@
 }
 .film-library > section > .section-title {
   margin-bottom: var(--space-5);
-  padding-bottom: var(--space-5);
+  padding-bottom: 0;
+  border: 0;
 }
 .film-library > section > .section-title h2 {
-  font-size: var(--display-xs);
+  font-size: var(--display-sm);
 }
 .film-library > section > .section-title p {
   font-size: var(--text-secondary);
@@ -299,7 +248,7 @@
   border: var(--hairline) solid var(--color-border);
   border-radius: var(--radius-lg);
   background: var(--color-surface);
-  box-shadow: var(--shadow-xs);
+  box-shadow: var(--shadow-sm);
 }
 .library-art {
   grid-row: 1 / span 2;
@@ -307,10 +256,10 @@
   place-items: center;
   width: var(--library-tile);
   height: var(--library-tile);
-  border: var(--hairline) solid var(--brand-100);
-  border-radius: var(--radius-md);
-  background: var(--brand-50);
-  color: var(--brand-500);
+  border: var(--hairline) solid var(--brand-700);
+  border-radius: var(--radius-lg);
+  background: var(--brand-800);
+  color: var(--chrome-accent);
 }
 .library-art > svg {
   width: var(--space-6);
@@ -336,6 +285,7 @@
 }
 .film-library-content > h3 {
   align-self: end;
+  letter-spacing: var(--tracking-heading);
   font-size: var(--text-xl);
   line-height: 1.35;
   overflow-wrap: anywhere;
@@ -365,7 +315,7 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   border: var(--hairline) solid var(--color-border);
   border-radius: var(--radius-md);
-  background: var(--neutral-25);
+  background: var(--brand-50);
 }
 .film-library-statuses > div {
   display: grid;
@@ -378,6 +328,7 @@
   border-left: var(--hairline) solid var(--color-border);
 }
 .film-library-statuses span {
+  font-weight: 500;
   font-size: var(--text-caption);
   line-height: 1.4;
   color: var(--color-text-muted);
@@ -756,46 +707,10 @@
   box-shadow: none;
 }
 
-/* ---- Below desktop: the stills become one strip above the content ------------------- */
-@media (max-width: 1279px) {
-  .library-layout {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--space-6) var(--space-3);
-  }
-  .library-workspace {
-    grid-column: 1 / -1;
-    grid-row: 2;
-  }
-  .library-artwork {
-    grid-row: 1;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--space-3);
-    padding-top: 0;
-  }
-  .library-artwork-frame {
-    aspect-ratio: auto;
-    height: var(--library-strip-height);
-    padding: var(--space-1);
-    box-shadow: var(--shadow-sm);
-  }
-  .library-artwork-frame img {
-    object-position: center 42%;
-  }
-}
-
-/* ---- Phone ------------------------------------------------------------------------------- */
+/* ---- Phone ------------------------------------------------------------- */
 @media (max-width: 700px) {
-  .library-layout,
-  .film-library,
-  .film-library-upload {
-    --library-strip-height: 6.5rem;
+  .film-library, .film-library-upload {
     --library-tile: var(--space-10);
-  }
-  .library-layout {
-    gap: var(--space-5) var(--space-2);
-  }
-  .library-artwork {
-    gap: var(--space-2);
   }
   .film-library-toolbar nav {
     display: flex;

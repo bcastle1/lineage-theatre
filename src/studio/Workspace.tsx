@@ -48,7 +48,6 @@ import FilmLibrary from "./FilmLibrary";
 import { useQuietAfterPressedChange } from "./press-guard";
 import MediaLibrary from "./MediaLibrary";
 import { downloadMediaFile, type MediaItem } from "./media-library";
-import LibraryArtwork from "./LibraryArtwork";
 import { initialWorkspaceView, localLibraryPatch, localLibraryState, verifyLibraryDetail, type LibraryAction, type LibraryEntry } from "./film-library";
 import PaymentConfirmation from "./PaymentConfirmation";
 import { paymentReturnOrder, paymentReturnLink, releasePaymentWindows } from "./payment-window";
@@ -729,16 +728,7 @@ export default function Workspace({
           ))}
         </nav>
         <div className="sidebar-bottom">
-          <p>
-            Real people.
-            <br />
-            Extraordinary stories.
-          </p>
-          <span>
-            Lives remembered.
-            <br />
-            Stories kept.
-          </span>
+          <p>Real people.<br />Extraordinary stories.</p>
         </div>
       </aside>
       <div className="studio-main">
@@ -940,12 +930,14 @@ export default function Workspace({
             </>
           )}
           {view === "library" && (
-            <div className="library-layout">
-              <LibraryArtwork side="left" />
-              <div className="library-workspace">
-              <div className="library-media-link"><p>Looking for your photos, documents, recordings, and original film sources?</p><button className="button secondary small" disabled={libraryBusy} onClick={openMediaLibrary}>Open media library</button></div>
+            <div className="library-workspace">
               <FilmLibrary projects={projects} disabled={!!busy || archiveUploadBusy} productionAvailable={caps?.production} generationAttemptAllowed={caps?.generationAttempt === true} onCreate={create} onOpenDraft={openLibraryDraft}
-                onLocalAction={organizeLocalDraft} onBusyChange={setLibraryActionBusy} onCreateVersion={createLibraryVersion} />
+                onLocalAction={organizeLocalDraft} onBusyChange={setLibraryActionBusy} onCreateVersion={createLibraryVersion}>
+                <button className="button secondary" disabled={libraryBusy} onClick={openMediaLibrary}
+                  title="Photos, documents, recordings, and original film sources">
+                  <Images size={17} aria-hidden="true" />Open media library
+                </button>
+              </FilmLibrary>
               {localLegacy && (
                 <div className="legacy-box">
                   <p>Your earlier Lineage Theatre projects are still in this browser.</p>
@@ -976,11 +968,9 @@ export default function Workspace({
                   </button>
                 </div>
               )}
-                <details className="film-library-upload"><summary>Save or upload a completed film</summary>
-                  <CloudArchivePanel projects={projects.filter(project => localLibraryState(project) === "active")} onBusyChange={setArchiveUploadBusy} showFilms={false} />
-                </details>
-              </div>
-              <LibraryArtwork side="right" />
+              <details className="film-library-upload"><summary>Save or upload a completed film</summary>
+                <CloudArchivePanel projects={projects.filter(project => localLibraryState(project) === "active")} onBusyChange={setArchiveUploadBusy} showFilms={false} />
+              </details>
             </div>
           )}
           </>}

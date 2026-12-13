@@ -108,7 +108,8 @@ export function SavedPlanVersionAction({ detail, disabled, onCreateVersion }: {
     </button>
   </div>;
 }
-export default function FilmLibrary({ projects, disabled, productionAvailable, generationAttemptAllowed, onCreate, onOpenDraft, onLocalAction, onBusyChange, onCreateVersion }: {
+export default function FilmLibrary({ children, projects, disabled, productionAvailable, generationAttemptAllowed, onCreate, onOpenDraft, onLocalAction, onBusyChange, onCreateVersion }: {
+  children?: React.ReactNode;
   projects: Film[]; disabled: boolean; onCreate: () => void; onOpenDraft: (id: string) => void;
   productionAvailable?: boolean;
   generationAttemptAllowed?: boolean;
@@ -606,8 +607,12 @@ export default function FilmLibrary({ projects, disabled, productionAvailable, g
     {notices(`version:${detailKey}`)}
   </section>;
   return <div className="film-library">
-    <div className="page-heading"><div><h1>Your film library</h1><p>Your saved films, production progress, and drafts in one place.</p></div>
-      <button type="button" className="button primary" disabled={blocked} onClick={onCreate}><Plus size={17} aria-hidden="true" />Create film</button>
+    <div className="page-heading">
+      <div><h1>Your film library</h1><p>Your saved films, production progress, and drafts in one place.</p></div>
+      <div className="action-group">
+        <button type="button" className="button primary" disabled={blocked} onClick={onCreate}><Plus size={17} aria-hidden="true" />Create film</button>
+        {children}
+      </div>
     </div>
     <div className="film-library-toolbar">
       <nav aria-label="Film library views">{(["active", "archived", "trash"] as LibraryView[]).map(item => <button type="button" key={item}

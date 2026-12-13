@@ -6,52 +6,47 @@
   legal pages need, because those pages cannot import from src/.
 */
 :root {
-  /* ---- Colour: brand (forest) ------------------------------------------- */
-  /* 700 is the brand green. 950 to 800 are the chrome: deep forest, clearly
-     green on any screen, never near-black. 650 is a raised surface on chrome. */
-  --brand-950: #0c241d;
-  --brand-900: #112f26;
-  --brand-850: #14352b;
-  --brand-800: #163a2f;
-  --brand-700: #183e33;
-  --brand-650: #1d483c;
-  --brand-600: #23524a;
-  --brand-500: #3a6b5c;
-  --brand-400: #5f8a7b;
-  --brand-300: #93b3a6;
-  --brand-200: #c5d8cf;
-  --brand-100: #e2ede7;
-  --brand-50: #f0f6f2;
+  /* Charcoal and slate for the navigation, actions and selected states. */
+  --brand-950: #0c0e11;
+  --brand-900: #101216;
+  --brand-850: #15181d;
+  --brand-800: #191c22;
+  --brand-700: #222630;
+  --brand-650: #2c3038;
+  --brand-600: #393f4b;
+  --brand-500: #505967;
+  --brand-400: #747c88;
+  --brand-300: #a5acb4;
+  --brand-200: #d2d6dd;
+  --brand-100: #e7e9ed;
+  --brand-50: #f2f4f6;
 
-  /* ---- Colour: neutral (warm paper) ------------------------------------- */
   --neutral-0: #ffffff;
-  --neutral-25: #fdfcfa;
-  --neutral-50: #faf8f4;
-  --neutral-100: #f4f1ea;
-  --neutral-150: #ece8df;
-  --neutral-200: #e4dfd4;
-  --neutral-300: #d2ccbe;
-  --neutral-400: #948f82;
-  --neutral-500: #6b6d64;
-  --neutral-600: #5d6159;
-  --neutral-700: #40453e;
-  --neutral-800: #2a2f2a;
-  --neutral-900: #1a211d;
+  --neutral-25: #fcfcfb;
+  --neutral-50: #f8f8f6;
+  --neutral-100: #f1f1ef;
+  --neutral-150: #eaeae8;
+  --neutral-200: #e2e2df;
+  --neutral-300: #d0d1d2;
+  --neutral-400: #898d95;
+  --neutral-500: #696e77;
+  --neutral-600: #5c616b;
+  --neutral-700: #424752;
+  --neutral-800: #2f333b;
+  --neutral-900: #191c22;
 
-  /* ---- Colour: accent (brass / gold) ------------------------------------ */
-  --gold-50: #fbf6ea;
-  --gold-100: #f6eedd;
-  --gold-200: #ecdcb8;
-  --gold-300: #e6cf9f;
-  --gold-400: #d4b377;
-  --gold-500: #b8935a;
-  --gold-600: #8a6a33;
-  --gold-700: #7a5c2a;
+  --gold-50: #fdf8ef;
+  --gold-100: #faf1df;
+  --gold-200: #f3dfbd;
+  --gold-300: #f6d9a7;
+  --gold-400: #ebc586;
+  --gold-500: #c59954;
+  --gold-600: #916627;
+  --gold-700: #79521d;
 
-  /* ---- Colour: cream (text and controls on dark chrome) ------------------ */
-  --cream-50: #fbf7ee;
-  --cream-100: #f5efe2;
-  --cream-200: #ebe2cf;
+  --cream-50: #fffdf8;
+  --cream-100: #f8f5ee;
+  --cream-200: #e5e2dd;
 
   /* ---- Colour: semantic sets -------------------------------------------- */
   --success-bg: #edf5ef;
@@ -94,13 +89,11 @@
   --color-link: var(--brand-700);
   --color-selection: var(--gold-200);
   --color-focus-ring: var(--gold-600);
-  --color-focus-glow: rgb(184 147 90 / 0.32);
-  --color-scrim: rgb(9 28 22 / 0.72);
+  --color-focus-glow: rgb(197 153 84 / 0.24);
+  --color-scrim: rgb(12 14 17 / 0.72);
 
   /* ---- Colour: semantic aliases (dark chrome) ---------------------------- */
-  /* Contrast on --chrome-bg: text 10.8:1, muted 6.9:1, subtle 5.5:1, accent 6.2:1.
-     On --chrome-raised the subtle text is still 4.6:1 and the accent 5.1:1. */
-  --chrome-deep-rgb: 12 36 29; /* brand-950 as channels, for scrims and image fades */
+  --chrome-deep-rgb: 12 14 17;
   --chrome-bg: var(--brand-800);
   --chrome-bg-deep: var(--brand-900);
   --chrome-raised: var(--brand-650);
@@ -108,16 +101,16 @@
   --chrome-border-strong: rgb(230 207 159 / 0.32);
   --chrome-hairline: rgb(212 179 119 / 0.55);
   --chrome-text: var(--cream-100);
-  --chrome-text-muted: #b6c2b9;
-  --chrome-text-subtle: #a3b0a7;
+  --chrome-text-muted: #c6c7cc;
+  --chrome-text-subtle: #a5a9b2;
   --chrome-accent: var(--gold-400);
   --chrome-success: #9fd3b0;
   --chrome-danger: #f2aaa2;
   --chrome-info: #a9c7e0;
   --chrome-hover: rgb(245 239 226 / 0.07);
-  --chrome-selected: rgb(245 239 226 / 0.1);
+  --chrome-selected: rgb(235 197 134 / 0.12);
   --chrome-focus-ring: var(--gold-300);
-  --chrome-vignette: radial-gradient(120% 90% at 50% 0%, rgb(58 107 92 / 0.36), transparent 62%);
+  --chrome-vignette: radial-gradient(120% 90% at 50% 0%, rgb(94 100 115 / 0.18), transparent 62%);
 
   /* ---- Typography -------------------------------------------------------- */
   --font-ui: "Inter Variable", "Inter", "Helvetica Neue", Arial, sans-serif;
@@ -164,8 +157,8 @@
   --leading-normal: 1.5;
   --leading-relaxed: 1.65;
 
-  --tracking-display: -0.022em; /* display type at 40px and above */
-  --tracking-heading: -0.012em; /* display type from 20px to 32px */
+  --tracking-display: -0.036em; /* display type at 40px and above */
+  --tracking-heading: -0.024em; /* display type from 20px to 32px */
   --tracking-tight: -0.011em;
   --tracking-normal: 0;
   --tracking-wide: 0.04em;
@@ -192,22 +185,22 @@
   /* ---- Radii -------------------------------------------------------------- */
   --radius-xs: 4px;
   --radius-sm: 6px;
-  --radius-md: 8px;
-  --radius-lg: 12px;
-  --radius-xl: 16px;
+  --radius-md: 10px;
+  --radius-lg: 15px;
+  --radius-xl: 20px;
   --radius-full: 999px;
 
   /* ---- Shadows ------------------------------------------------------------ */
-  --shadow-xs: 0 1px 2px rgb(26 33 29 / 0.06);
-  --shadow-sm: 0 1px 2px rgb(26 33 29 / 0.05), 0 2px 6px rgb(26 33 29 / 0.05);
-  --shadow-md: 0 1px 2px rgb(26 33 29 / 0.05), 0 8px 24px -6px rgb(26 33 29 / 0.12);
-  --shadow-lg: 0 2px 4px rgb(26 33 29 / 0.05), 0 20px 48px -12px rgb(26 33 29 / 0.2);
-  --shadow-xl: 0 4px 8px rgb(6 19 15 / 0.08), 0 36px 80px -20px rgb(6 19 15 / 0.42);
+  --shadow-xs: 0 1px 2px rgb(22 26 34 / 0.06);
+  --shadow-sm: 0 1px 2px rgb(22 26 34 / 0.05), 0 2px 6px rgb(22 26 34 / 0.05);
+  --shadow-md: 0 1px 2px rgb(22 26 34 / 0.05), 0 8px 24px -6px rgb(22 26 34 / 0.12);
+  --shadow-lg: 0 2px 4px rgb(22 26 34 / 0.05), 0 20px 48px -12px rgb(22 26 34 / 0.2);
+  --shadow-xl: 0 4px 8px rgb(10 12 16 / 0.08), 0 36px 80px -20px rgb(10 12 16 / 0.42);
   --shadow-screen: 0 0 0 1px var(--chrome-border-strong), 0 40px 90px -24px rgb(0 0 0 / 0.7);
   --shadow-inset-top: inset 0 1px 0 rgb(255 255 255 / 0.12);
   --shadow-cream: inset 0 1px 0 rgb(255 255 255 / 0.6), 0 10px 30px -10px rgb(0 0 0 / 0.6);
   --shadow-cream-hover: inset 0 1px 0 rgb(255 255 255 / 0.6), 0 14px 36px -10px rgb(230 207 159 / 0.35);
-  --shadow-dock: 0 -8px 24px rgb(6 19 15 / 0.18);
+  --shadow-dock: 0 -8px 24px rgb(10 12 16 / 0.18);
   --glow-projector: rgb(212 179 119 / 0.12);
   --shadow-focus: 0 0 0 4px var(--color-focus-glow);
 
@@ -238,7 +231,7 @@
   /* Space the fixed mobile navigation takes from the bottom of the viewport. */
   --mobile-nav-offset: calc(var(--mobile-nav-height) + env(safe-area-inset-bottom, 0px));
   --content-max: 77.5rem;
-  --landing-max: 80rem;
+  --landing-max: 84rem;
   --gutter: var(--space-8);
   --gutter-mobile: var(--space-4);
   --measure: 68ch;
