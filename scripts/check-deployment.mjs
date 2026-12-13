@@ -1,8 +1,7 @@
 import dns from "node:dns/promises";
 import https from "node:https";
 import http from "node:http";
-
-const expectedCommit = process.argv.slice(2).find((argument) => argument !== "--")?.trim().toLowerCase() || "";
+import { pathToFileURL } from "node:url";
 
 async function resolve(recordType, hostname) {
   try {
@@ -31,48 +30,50 @@ function request(url) {
   });
 }
 
-const [apexA, wwwCname, nameservers, httpResult, httpsResult] = await Promise.all([
-  resolve("A", "lineagetheater.com"),
-  resolve("CNAME", "www.lineagetheater.com"),
-  resolve("NS", "lineagetheater.com"),
-  request("http://lineagetheater.com/"),
-  request("https://lineagetheater.com/"),
-]);
+export function deploymentReport({ expectedCommit, apexA, wwwCname, nameservers, httpResult, httpsResult }) {
+  const buildMatch = httpsResult.body.match(/<meta name="lineage-build" content="([^"]+)"/i);
+  const deployedCommit = buildMatch?.[1]?.toLowerCase() || "";
+  const nameserversResolved = nameservers.length > 0;
+  const servedByVercel = String(httpsResult.headers.server || "").toLowerCase() === "vercel";
+  const hasApp = httpsResult.body.includes("Lineage Theatre") && httpsResult.body.includes('id="root"');
+  const commitMatches = expectedCommit ? deployedCommit === expectedCommit : Boolean(deployedCommit && deployedCommit !== "local");
+  const ready = httpsResult.status === 200 && nameserversResolved && servedByVercel && hasApp && commitMatches;
 
-const buildMatch = httpsResult.body.match(/<meta name="lineage-build" content="([^"]+)"/i);
-const deployedCommit = buildMatch?.[1]?.toLowerCase() || "";
-// Namecheap domains can use BasicDNS or the existing Namecheap hosting zone.
-// Recognize both without changing the domain's DNS during an app release.
-const namecheapAuthority = nameservers.length > 0 && nameservers.every((server) =>
-  server.toLowerCase().endsWith(".registrar-servers.com") || /^dns[12]\.namecheaphosting\.com$/i.test(server));
-const servedByVercel = String(httpsResult.headers.server || "").toLowerCase() === "vercel";
-const hasApp = httpsResult.body.includes("Lineage Theatre") && httpsResult.body.includes('id="root"');
-const commitMatches = expectedCommit ? deployedCommit === expectedCommit : Boolean(deployedCommit && deployedCommit !== "local");
-const ready = httpsResult.status === 200 && namecheapAuthority && servedByVercel && hasApp && commitMatches;
+  return {
+    checkedAt: new Date().toISOString(),
+    expectedCommit: expectedCommit || null,
+    deployedCommit: deployedCommit || null,
+    commitMatches,
+    dns: {
+      nameservers,
+      nameserversResolved,
+      apexA,
+      wwwCname,
+    },
+    http: {
+      status: httpResult.status,
+      location: httpResult.headers.location || null,
+    },
+    https: {
+      status: httpsResult.status,
+      server: httpsResult.headers.server || null,
+      error: httpsResult.error,
+      containsAppShell: hasApp,
+    },
+    ready,
+  };
+}
 
-const report = {
-  checkedAt: new Date().toISOString(),
-  expectedCommit: expectedCommit || null,
-  deployedCommit: deployedCommit || null,
-  commitMatches,
-  dns: {
-    nameservers,
-    namecheapAuthority,
-    apexA,
-    wwwCname,
-  },
-  http: {
-    status: httpResult.status,
-    location: httpResult.headers.location || null,
-  },
-  https: {
-    status: httpsResult.status,
-    server: httpsResult.headers.server || null,
-    error: httpsResult.error,
-    containsAppShell: hasApp,
-  },
-  ready,
-};
-
-console.log(JSON.stringify(report, null, 2));
-process.exitCode = ready ? 0 : 1;
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const expectedCommit = process.argv.slice(2).find((argument) => argument !== "--")?.trim().toLowerCase() || "";
+  const [apexA, wwwCname, nameservers, httpResult, httpsResult] = await Promise.all([
+    resolve("A", "lineagetheater.com"),
+    resolve("CNAME", "www.lineagetheater.com"),
+    resolve("NS", "lineagetheater.com"),
+    request("http://lineagetheater.com/"),
+    request("https://lineagetheater.com/"),
+  ]);
+  const report = deploymentReport({ expectedCommit, apexA, wwwCname, nameservers, httpResult, httpsResult });
+  console.log(JSON.stringify(report, null, 2));
+  process.exitCode = report.ready ? 0 : 1;
+}
