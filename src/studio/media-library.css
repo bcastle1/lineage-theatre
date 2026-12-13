@@ -17,6 +17,9 @@
 }
 
 /* ---- Page header ------------------------------------------------------------ */
+.media-library:not(.media-library-admin) .media-heading {
+  --still: url("/assets/family-archive.webp") right 54% / max(66%, 18rem) auto;
+}
 .media-heading {
   display: flex;
   justify-content: space-between;
@@ -109,6 +112,7 @@
   min-width: 0;
 }
 .media-legacy > div > span {
+  font-weight: 600;
   display: block;
   font-size: var(--text-lg);
   line-height: 1.4;
@@ -148,7 +152,7 @@
   border-radius: var(--radius-md);
   background: transparent;
   color: var(--color-text-muted);
-  font-size: var(--media-body);
+  font-size: var(--text-base);
   line-height: 1.3;
   white-space: nowrap;
 }
@@ -751,25 +755,6 @@
   box-shadow: none;
 }
 
-/* ---- Film library: the link to this page (rendered by the workspace frame) --------- */
-.library-media-link {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-4);
-  margin-bottom: var(--space-6);
-  padding: var(--space-3) var(--space-3) var(--space-3) var(--space-5);
-  border: var(--hairline) solid var(--color-border);
-  border-radius: var(--radius-lg);
-  background: var(--color-surface-sunken);
-}
-.library-media-link p {
-  margin: 0;
-  font-size: var(--text-md);
-  line-height: 1.5;
-  color: var(--neutral-700);
-}
-
 /* ---- Tablet: the toolbar stacks ----------------------------------------------------- */
 @media (max-width: 1000px) {
   .media-filters {
@@ -923,10 +908,5 @@
   .media-dialog-audio .media-stage,
   .media-dialog-document .media-stage {
     padding: var(--space-6) var(--space-4);
-  }
-  .library-media-link {
-    flex-direction: column;
-    align-items: stretch;
-    padding: var(--space-4);
   }
 }
