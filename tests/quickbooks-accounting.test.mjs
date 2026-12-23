@@ -76,6 +76,9 @@ test('PAC write mode scopes supported records and multipart uploads without wide
   const h=fixture({pacFinanceWrite:true});
   await h.transport.request(h.binding,{method:'GET',path:`/companyinfo/${REALM}`});
   await h.transport.request(h.binding,{method:'GET',entity:'Vendor',path:'/vendor/4'});
+  assert.equal(new URL(h.calls.at(-1)[0]).search,'');
+  await h.transport.request(h.binding,{method:'GET',entity:'Invoice',path:'/invoice/2'});
+  assert.equal(new URL(h.calls.at(-1)[0]).search,'?include=invoiceLink');
   await h.transport.request(h.binding,{method:'POST',entity:'Vendor',path:'/vendor',requestId:REQUEST,body:{DisplayName:'Synthetic vendor'}});
   assert.equal(new URL(h.calls.at(-1)[0]).searchParams.get('requestid'),REQUEST);
   await h.transport.request(h.binding,{method:'POST',entity:'Vendor',path:'/vendor',requestId:REQUEST,body:{Id:'4',SyncToken:'2',sparse:true,DisplayName:'Renamed'}});

@@ -845,6 +845,8 @@ export function createQuickBooksAccountingTransport(overrides={}) {
         if(body!==undefined||requestId!==undefined||operation.targetId!==undefined)throw invalid();
         if(path===`/companyinfo/${bound.realmId}`){if(operation.entity!==undefined)throw invalid();}
         else if(![...QBO_WRITE_ENTITIES,'Attachable'].includes(operation.entity)||!qboId(path.split('/')[2])||path!==`/${operation.entity.toLowerCase()}/${path.split('/')[2]}`)throw invalid();
+        // Intuit omits the customer payment link unless the invoice read asks for it.
+        if(operation.entity==='Invoice')parameters.set('include','invoiceLink');
       }else if(method==='POST'&&qboUuid(requestId)){
         parameters.set('requestid',requestId);
         if(path==='/upload'){

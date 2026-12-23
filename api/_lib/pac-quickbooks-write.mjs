@@ -3,12 +3,20 @@ import {readRecord,writeRecord} from './auth.mjs';
 import {createQuickBooksAccountingTransport} from './quickbooks.mjs';
 import {readFinanceResponse} from './patrick-quickbooks.mjs';
 import {validateQboWriteArguments,validateQboFile,QBO_WRITE_NAMES,qboPlain,qboUuid,qboId,qboFail as fail} from './pac-quickbooks-write-contract.mjs';
+import {normalizeHostedInvoiceUrl as safeLink} from '../../src/studio/hosted-invoice-url.mjs';
 
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const canonical=value=>Array.isArray(value)?value.map(canonical):qboPlain(value)?Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])):value;
 const key=id=>`integrations/quickbooks/pac-operations/${id}.json`;
 const publicResult=row=>({source:'QuickBooks Online',operation_id:row.operation_id,action_digest:row.action_digest,state:row.state,read_only:false,
   ...(row.receipt?{receipt:row.receipt}:{}),...(row.error_code?{error_code:row.error_code}:{}),updated_at:row.updated_at});
+// Never throws: a missing or unusable link must not undo an invoice QuickBooks saved.
+function invoiceReceipt(invoice){
+  const link=safeLink(invoice.InvoiceLink);
+  return {invoice_number:typeof invoice.DocNumber==='string'&&invoice.DocNumber.length<=100?invoice.DocNumber:null,
+    total:Number.isFinite(invoice.TotalAmt)?invoice.TotalAmt:null,
+    payment_link:link,payment_link_status:link?'ready':invoice.InvoiceLink==null?'pending':'invalid'};
+}
 async function bounded(response){
   const reader=response.body?.getReader();if(!reader)fail('QBO_RESPONSE_INVALID');let count=0;const chunks=[];
   for(;;){const {done,value}=await reader.read();if(done)break;count+=value.length;if(count>120000){await reader.cancel();fail('QBO_RESULT_TOO_LARGE');}chunks.push(value);}
@@ -34,13 +42,16 @@ export function createPacQuickBooksWrite({env=process.env,transport=createQuickB
     const verified=await recordRead(binding,r.entity,r.entity_id);
     if(r.entity==='Attachable'&&(verified.FileName!==r.file_name||verified.ContentType!==r.media_type||verified.Size!==r.size_bytes
       ||!verified.AttachableRef?.some(ref=>ref.EntityRef?.type===r.target_entity&&ref.EntityRef.value===r.target_id)))return publicResult(row);
-    return save({...row,state:'succeeded',error_code:undefined,receipt:{...r,readback_at:stamp()},updated_at:stamp()},record.etag);
+    return save({...row,state:'succeeded',error_code:undefined,receipt:{...r,...(r.entity==='Invoice'?invoiceReceipt(verified):{}),readback_at:stamp()},updated_at:stamp()},record.etag);
   }
   return {
     async status(input){
       const args=validateQboWriteArguments('quickbooks_operation_status',input),record=await read(key(args.operation_id));
       if(!record||record.value.action_digest!==args.action_digest)fail('QBO_OPERATION_NOT_FOUND');
-      if(record.value.state==='pending_verification'){
+      // Intuit can supply the payment link after the invoice is saved. Look again
+      // until it is ready, including for receipts saved before links were recorded.
+      const {state,receipt}=record.value,linkMissing=state==='succeeded'&&receipt?.entity==='Invoice'&&receipt.payment_link_status!=='ready';
+      if(state==='pending_verification'||linkMissing){
         try{return await verifyReceipt(record,await company());}catch{return publicResult(record.value);}
       }
       return publicResult(record.value);
