@@ -76,6 +76,46 @@ test('an accepted write can finish readback through status without posting again
   assert.equal(h.calls.filter(c=>c.method==='POST').length,1);
   await assert.rejects(h.service.status({operation_id,action_digest:'f'.repeat(64)}),/QBO_OPERATION_NOT_FOUND/);
 });
+const invoiceRequest=request('quickbooks_create',{entity:'Invoice',data:{CustomerRef:{value:'1'},Line:[]}});
+const link='https://connect.intuit.com/t/scs-v1-synthetic';
+const invoiceFixture=initial=>{
+  const state={fields:initial,fail:false};
+  const h=fixture({get:async()=>{if(state.fail)throw Error('read interrupted');return Response.json({Invoice:{Id:'2',SyncToken:'0',DocNumber:'1001',TotalAmt:125.5,...state.fields}});}});
+  const count=method=>h.calls.filter(c=>c.method===method&&!c.path.startsWith('/companyinfo/')).length;
+  return {...h,state,count,status:()=>h.service.status({operation_id,action_digest})};
+};
+test('a created invoice returns its number, total and normalized payment link',async()=>{
+  const h=invoiceFixture({InvoiceLink:`${link}?locale=en_US&cta=synthetic`}),r=await h.service.execute(invoiceRequest);
+  assert.equal(r.state,'succeeded');
+  const {invoice_number,total,payment_link,payment_link_status}=r.receipt;
+  assert.deepEqual({invoice_number,total,payment_link,payment_link_status},{invoice_number:'1001',total:125.5,payment_link:`${link}?locale=en_US`,payment_link_status:'ready'});
+  assert.deepEqual(await h.status(),r);assert.equal(h.count('GET'),1);assert.equal(h.count('POST'),1);
+  const customer=await fixture().service.execute(request());
+  assert.equal(Object.hasOwn(customer.receipt,'payment_link_status'),false);
+});
+test('a late payment link is recovered through status without creating another invoice',async()=>{
+  const h=invoiceFixture({}),first=await h.service.execute(invoiceRequest);
+  assert.equal(first.state,'succeeded');assert.equal(first.receipt.payment_link_status,'pending');assert.equal(first.receipt.payment_link,null);
+  assert.equal((await h.status()).receipt.payment_link_status,'pending');
+  h.state.fail=true;const interrupted=await h.status();
+  assert.equal(interrupted.state,'succeeded');assert.equal(interrupted.receipt.payment_link_status,'pending');
+  h.state.fail=false;h.state.fields={InvoiceLink:link};const ready=await h.status();
+  assert.equal(ready.receipt.payment_link,link);assert.equal(ready.receipt.payment_link_status,'ready');
+  assert.deepEqual(await h.service.execute(invoiceRequest),ready);assert.equal(h.count('POST'),1);
+});
+test('an unsafe link or unusable invoice fields never fail the invoice or expose the link',async()=>{
+  for(const InvoiceLink of ['','https://evil.example/portal/pay','https://connect.intuit.com.evil.example/portal/pay',7,{}]){
+    const h=invoiceFixture({InvoiceLink,DocNumber:undefined,TotalAmt:'125.5'}),r=await h.service.execute(invoiceRequest);
+    assert.equal(r.state,'succeeded');assert.equal(r.receipt.payment_link_status,'invalid');
+    assert.equal(r.receipt.payment_link,null);assert.equal(r.receipt.invoice_number,null);assert.equal(r.receipt.total,null);
+    assert.doesNotMatch(JSON.stringify([...h.records]),/evil/);
+  }
+});
+test('status finds the payment link for an invoice saved before links were recorded',async()=>{
+  const h=invoiceFixture({InvoiceLink:link});await h.service.execute(invoiceRequest);
+  const row=[...h.records.values()][0].value;for(const k of ['invoice_number','total','payment_link','payment_link_status'])delete row.receipt[k];
+  assert.equal((await h.status()).receipt.payment_link,link);assert.equal(h.count('POST'),1);
+});
 test('attachments verify bytes and target, submit multipart metadata, and read back the linked receipt',async()=>{
   const h=fixture(),file={name:'invoice.txt',media_type:'text/plain',base64:'YWJj',sha256:createHash('sha256').update('abc').digest('hex')};
   const input={...request('quickbooks_attach',{entity:'Invoice',id:'2',file_id:'registered-file',file_version:'"v1"'}),file};
