@@ -2,6 +2,10 @@ import { digest, readRecord, writeRecord } from './auth.mjs';
 import { policyMemoryPath, seedancePolicyBinding } from './fal-policy-cutaway.mjs';
 
 export const FAL_MODELS = Object.freeze({
+  seedance26: 'bytedance/seedance-2.6/reference-to-video',
+  seedance26Text: 'bytedance/seedance-2.6/text-to-video',
+  kling45: 'kling/v4.5-preview/reference-to-video',
+  kling45Text: 'kling/v4.5-preview/text-to-video',
   kling: 'fal-ai/kling-video/o3/pro/reference-to-video',
   seedance: 'bytedance/seedance-2.5/us/reference-to-video',
   seedanceText: 'bytedance/seedance-2.5/us/text-to-video',
@@ -10,6 +14,9 @@ export const FAL_MODELS = Object.freeze({
   reference: 'fal-ai/nano-banana-pro',
 });
 export const FAL_MEDIA_HOSTS = Object.freeze(['v3.fal.media', 'v3b.fal.media', 'v3c.fal.media', 'fal.media']);
+export const ROUTED_ENDPOINTS = Object.freeze([FAL_MODELS.seedance26, FAL_MODELS.seedance26Text,
+  FAL_MODELS.kling45, FAL_MODELS.kling45Text]);
+const policyEndpoints = [FAL_MODELS.seedance, FAL_MODELS.seedanceText, ...ROUTED_ENDPOINTS];
 const ID = /^[a-zA-Z0-9_-]{8,100}$/;
 const HASH = /^[a-f0-9]{64}$/;
 const failure = code => Object.assign(new Error('The video provider request needs attention.'), { code });
@@ -72,9 +79,14 @@ function contentPolicyViolation(body) {
 // A timeout or lost receipt never authorizes another submission. An unresolved
 // claim is retained for provider reconciliation; polling cannot create work.
 export function createFalClient({ key = () => process.env.FAL_KEY, read = readRecord, write = writeRecord,
-  fetchImpl = fetch, now = Date.now, submissionEndpoints = [FAL_MODELS.seedance, FAL_MODELS.seedanceText] } = {}) {
-  async function request(url, method, body, { terminal = false, requestMatched = false } = {}) {
-    const secret = typeof key === 'function' ? key() : key;
+  fetchImpl = fetch, now = Date.now, submissionEndpoints = [FAL_MODELS.seedance, FAL_MODELS.seedanceText],
+  routedKey = () => process.env.FAL_ROUTED_VIDEO_KEY } = {}) {
+  function credential(endpoint) {
+    const source = ROUTED_ENDPOINTS.includes(endpoint) ? routedKey : key;
+    return typeof source === 'function' ? source() : source;
+  }
+  async function request(endpoint, url, method, body, { terminal = false, requestMatched = false } = {}) {
+    const secret = credential(endpoint);
     if (!secret || typeof secret !== 'string') throw failure('FAL_KEY_REQUIRED');
     const response = await fetchImpl(url, { method, redirect: 'error', credentials: 'omit', cache: 'no-store',
       headers: { Authorization: `Key ${secret}`, Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) },
@@ -136,8 +148,8 @@ export function createFalClient({ key = () => process.env.FAL_KEY, read = readRe
       if (existing.value.state !== 'awaiting-authorization' || existing.value.requestId || typeof authorizeBeforePost !== 'function') return existing.value;
     }
     if (!submissionEndpoints.includes(endpoint)) throw failure('FAL_LEGACY_SUBMISSION_DISABLED');
-    if (!(typeof key === 'function' ? key() : key)) throw failure('FAL_KEY_REQUIRED');
-    const policy = policyAccount && [FAL_MODELS.seedance, FAL_MODELS.seedanceText].includes(endpoint)
+    if (!credential(endpoint)) throw failure('FAL_KEY_REQUIRED');
+    const policy = policyAccount && policyEndpoints.includes(endpoint)
       ? seedancePolicyBinding(policyAccount, endpoint, input) : null;
     const claim = { version: 1, identity, endpoint, inputHash, state: 'submitting', createdAt: new Date(now()).toISOString(),
       ...(policy ? { policy } : {}) };
@@ -175,7 +187,7 @@ export function createFalClient({ key = () => process.env.FAL_KEY, read = readRe
     try {
       const current = policy && await readPolicyMarker(policy, endpoint);
       if (current) return await blockKnownInput(current, stored.etag);
-      const result = await request(`https://queue.fal.run/${endpoint}`, 'POST', input);
+      const result = await request(endpoint, `https://queue.fal.run/${endpoint}`, 'POST', input);
       receipt = { ...claim, state: 'queued', requestId: result.request_id,
         statusUrl: falRequestUrl(result.status_url, endpoint, result.request_id, 'status'),
         responseUrl: falRequestUrl(result.response_url, endpoint, result.request_id, 'result') };
@@ -199,7 +211,7 @@ export function createFalClient({ key = () => process.env.FAL_KEY, read = readRe
     if (!Object.values(FAL_MODELS).includes(job.endpoint)) throw failure('FAL_MODEL_INVALID');
     if (['completed', 'failed'].includes(job.state)) return job;
     if (!job.requestId) return { ...job, state: 'uncertain' };
-    const status = await request(falRequestUrl(job.statusUrl, job.endpoint, job.requestId, 'status'), 'GET');
+    const status = await request(job.endpoint, falRequestUrl(job.statusUrl, job.endpoint, job.requestId, 'status'), 'GET');
     if ((requireRequestMatch || status.request_id) && status.request_id !== job.requestId) throw failure('FAL_RECEIPT_CONFLICT');
     let next = { ...job, checkedAt: new Date(now()).toISOString() };
     if (status.status === 'COMPLETED') {
@@ -207,7 +219,7 @@ export function createFalClient({ key = () => process.env.FAL_KEY, read = readRe
       if ((status.error || status.error_type) && !policyStatus) next.state = 'failed';
       else {
         try {
-          const result = await request(falRequestUrl(job.responseUrl, job.endpoint, job.requestId, 'result'), 'GET', undefined,
+          const result = await request(job.endpoint, falRequestUrl(job.responseUrl, job.endpoint, job.requestId, 'result'), 'GET', undefined,
             { terminal: true, requestMatched: status.request_id === job.requestId });
           // An error status contradicting a successful result cannot deliver
           // media or qualify as a policy refusal.
@@ -236,13 +248,13 @@ export function createFalClient({ key = () => process.env.FAL_KEY, read = readRe
   async function verifyPolicyRejection(identity) {
     const job = (await read(falRequestPath(identity)))?.value;
     if (job?.identity !== identity || job.state !== 'failed' || job.result || !HASH.test(job.inputHash)
-      || ![FAL_MODELS.seedance, FAL_MODELS.seedanceText].includes(job.endpoint)
+      || !policyEndpoints.includes(job.endpoint)
       || !ID.test(job.requestId || '') || (job.failureCode && job.failureCode !== 'FAL_RENDER_FAILED')) return null;
-    const status = await request(falRequestUrl(job.statusUrl, job.endpoint, job.requestId, 'status'), 'GET');
+    const status = await request(job.endpoint, falRequestUrl(job.statusUrl, job.endpoint, job.requestId, 'status'), 'GET');
     if (status?.status !== 'COMPLETED' || status.request_id !== job.requestId
       || (status.error_type && status.error_type !== 'content_policy_violation')) return null;
     try {
-      await request(falRequestUrl(job.responseUrl, job.endpoint, job.requestId, 'result'), 'GET', undefined,
+      await request(job.endpoint, falRequestUrl(job.responseUrl, job.endpoint, job.requestId, 'result'), 'GET', undefined,
         { terminal: true, requestMatched: true });
     } catch (error) {
       if (error.failureType === 'content_policy_violation') {

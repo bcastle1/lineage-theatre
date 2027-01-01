@@ -34,13 +34,14 @@ export function cutawayOperationIdentity(originalIdentity, alternativeId = CUTAW
   return digest(`lineage-prerender-cutaway-v1:${originalIdentity}:${alternativeId}`);
 }
 
-export function cutawayInput(seconds, alternativeId = CUTAWAY_ID, shot) {
+export function cutawayInput(seconds, alternativeId = CUTAWAY_ID, shot, routed = false) {
   if (!Number.isSafeInteger(seconds) || seconds < 4 || seconds > 30) throw new Error('Invalid replacement duration.');
   if (![CUTAWAY_ID, STORY_INSERT_ID].includes(alternativeId)) throw new Error('Invalid replacement identity.');
   const prompt = alternativeId === STORY_INSERT_ID
     ? storyInsertVisual(shot) + ' Natural location ambience only. No people, likenesses, voices, music, or lettering.'
     : 'A locked-off wide view of an unpopulated grassy valley in daylight. A breeze moves the grass. '
       + 'Natural wind ambience only. No people, buildings, reenactment, speech, music or lettering.';
+  if (routed) return { prompt, resolution: '1080p', aspect_ratio: '16:9', duration: seconds };
   return { prompt,
     resolution: '1080p', aspect_ratio: '16:9', duration: String(seconds), generate_audio: true,
     codec: 'H264', output_format: 'mp4', bitrate_mode: 'high' };

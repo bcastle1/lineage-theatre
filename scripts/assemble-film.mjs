@@ -8,6 +8,7 @@ import { verifiedMediaProfile } from "../api/_lib/media-profile.mjs";
 import { mediaFileHash } from './media-file-hash.mjs';
 import { parsedAssemblyOverlays, FILM_DISCLOSURE } from '../api/_lib/film-overlays.mjs';
 import { validateTrailerFormat } from '../api/_lib/trailer-format.mjs';
+import { nativeAudioSource } from '../api/_lib/paced-speech-receipt.mjs';
 import { trailerEndEvents, verifyTrailerEndCard } from './trailer-end-card.mjs';
 
 async function run(binary, args, onStderrLine, cwd) {
@@ -187,7 +188,8 @@ export async function assembleFilm({ manifest, manifestHash, clips, outputPath, 
   if (!Array.isArray(clips) || clips.length !== manifest.shots.length || new Set(clips.map(c => c.shotId)).size !== clips.length) throw new Error("Supply exactly one reviewed clip for each manifest shot.");
   const output = resolve(outputPath);
   if (extname(output).toLowerCase() !== ".mp4") throw new Error("The assembled film must use an MP4 output path.");
-  const seedance = manifest.productionPlan?.provider === 'seedance';
+  const nativeSource = manifest.productionPlan?.provider === 'seedance'
+    ? nativeAudioSource(manifest, clips.some(clip => clip.studioInsert)) : null;
   const inputs = [], filters = [], segments = [], reviewed = [];
   for (const shot of manifest.shots) {
     const clip = clips.find(c => c.shotId === shot.id);
@@ -196,8 +198,8 @@ export async function assembleFilm({ manifest, manifestHash, clips, outputPath, 
     if (path === output || size < 16 || size > 250 * 1024 * 1024) throw new Error("A clip is too large or conflicts with the output file.");
     const info = await mediaInfo(ffmpeg, path, { allowUnspecifiedSar: true }), seconds = shot.targetDurationMs / 1000;
     if (!Number.isFinite(seconds) || seconds <= 0 || info.durationSeconds < seconds - 0.05 || info.decodedDurationSeconds < seconds - 0.1) throw new Error(`Clip ${shot.id} is shorter than its reviewed timeline.`);
-    if (seedance && (info.width !== 1920 || info.height !== 1080 || info.videoCodec !== 'h264' || !info.hasAudio || clip.audioPath !== undefined))
-      throw new Error('Seedance scenes require 1080p H.264 video with embedded audio.');
+    if (nativeSource && (info.width !== 1920 || info.height !== 1080 || info.videoCodec !== 'h264' || !info.hasAudio || clip.audioPath !== undefined))
+      throw new Error('These scenes require 1080p H.264 video with embedded audio.');
     let audioPath = info.hasAudio ? path : null;
     if (clip.audioPath !== undefined) {
       if (typeof clip.audioPath !== "string" || ![".wav", ".mp3", ".m4a", ".aac", ".ogg", ".flac", ".mp4", ".webm"].includes(extname(clip.audioPath).toLowerCase())) throw new Error(`Invalid reviewed audio file for ${shot.id}.`);
@@ -244,7 +246,7 @@ export async function assembleFilm({ manifest, manifestHash, clips, outputPath, 
   const report = { manifestHash, playable: true, technicalSample, verification: "FFmpeg fully decoded every source and the assembled output", ...info, contentType: "video/mp4", sizeBytes, sha256, outputPath: output };
   if (manifest.trailer) report.trailerEndCard = await verifyTrailerEndCard({ffmpeg,outputPath:output,card:manifest.trailer.endCard,ass:overlays,...profile});
   await writeFile(`${output}.vtt`, filmCaptions(manifest), { flag: "wx" });
-  if (seedance) report.audioReview = { passed: true, source: clips.some(clip => clip.studioInsert) ? 'seedance-and-studio' : 'seedance-native', verification: 'audio-decode-and-duration', transcriptVerified: false };
+  if (nativeSource) report.audioReview = { passed: true, source: nativeSource, verification: 'audio-decode-and-duration', transcriptVerified: false };
   await writeFile(`${output}.verification.json`, JSON.stringify(report, null, 2), { flag: "wx" });
   return report;
 }

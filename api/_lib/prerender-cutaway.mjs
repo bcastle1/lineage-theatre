@@ -1,6 +1,7 @@
 import { digest, readRecord, userPath, writeRecord } from './auth.mjs';
 import { accessStatusForUser, isOwner } from './access.mjs';
-import { FAL_MODELS, falMediaUrl, falRequestPath } from './fal-client.mjs';
+import { falMediaUrl, falRequestPath } from './fal-client.mjs';
+import { replacementEndpoint, routedFilm, textEndpoint } from './film-engine-routing.mjs';
 import { createFalFunding, cutawayFundingId } from './fal-funding.mjs';
 import { cutawayIdFor, cutawayInput, cutawayOperationIdentity, policyMemoryPath, seedancePolicyBinding } from './fal-policy-cutaway.mjs';
 import { SEEDANCE_RECIPE_VERSION, falPlan, falShotInput } from './fal-production.mjs';
@@ -44,19 +45,18 @@ async function binding(job, email, shotId, read) {
   else requireValue(originalIdentity === policy.sourceIdentity && receipt.requestId === marker.sourceRequestId
     || /^[\w-]{8,100}$/.test(receipt.requestId || '') && receipt.failureType === 'content_policy_violation'
       && matches(receipt.policy, policy, ['ownerHash', 'fingerprint']));
-  if (policy.endpoint === FAL_MODELS.seedanceText) {
+  if (textEndpoint(policy.endpoint)) {
     const originalInput = falShotInput(job.manifest, sourceShot, 'seedance', {});
     requireValue(sha(originalInput) === receipt.inputHash && seedancePolicyBinding(email, policy.endpoint, originalInput).fingerprint === policy.fingerprint);
   }
-  const seconds = sourceShot.seconds;
-  // The reviewed Seedance recipe quotes $1.20 per generated second. The provider
-  // adapter also checks current published prices before seeking authorization.
-  const maximumCostCents = seconds * 120;
+  const seconds = sourceShot.seconds, routed = routedFilm(job.manifest);
+  // Independently cap the wordless replacement at its reviewed rate, even for a rejected speech shot.
+  const maximumCostCents = routed ? Math.ceil(seconds * 246_000 / 10_000) : seconds * 120;
   requireValue(maximumCostCents <= 2280 && maximumCostCents <= main.maximumCostCents);
   const planShot = job.manifest.shots.find(row => row.id === shotId);
   const proposal = { productionId: job.id, manifestHash: job.manifestHash, shotId, alternativeId,
     originalIdentity, sourceIdentity: marker.sourceIdentity, sourceRequestId: marker.sourceRequestId, fingerprint: marker.fingerprint,
-    operationIdentity: cutawayOperationIdentity(originalIdentity, alternativeId), inputHash: sha(cutawayInput(seconds, alternativeId, planShot)), maximumCostCents };
+    operationIdentity: cutawayOperationIdentity(originalIdentity, alternativeId), inputHash: sha(cutawayInput(seconds, alternativeId, planShot, routed)), maximumCostCents };
   const grant = { version: 1, kind: 'prerender-policy-cutaway-v1', ...proposal, ownerHash: main.ownerHash,
     originalGrantId: main.id, originalGrantHash: sha(main), originalShotHash: sha(original), policyHash: sha(policy),
     originalFundingId: main.fundingId, fundingId: cutawayFundingId(main.fundingId), quoteId: sha(proposal) };
@@ -133,7 +133,7 @@ export async function validatePrerenderCutaway({ email, id, job, shotId }, { rea
     && sha((await read(grantPath(grant.ownerHash, id)))?.value ?? null) === sha(grant));
   const op = (await read(falRequestPath(grant.operationIdentity)))?.value, video = op?.result?.video;
   requireValue(op?.state === 'completed' && op.identity === grant.operationIdentity && op.inputHash === grant.inputHash
-    && op.endpoint === FAL_MODELS.seedanceText && /^[\w-]{8,100}$/.test(op.requestId || '') && op.requestId !== grant.sourceRequestId
+    && op.endpoint === replacementEndpoint(job.manifest) && /^[\w-]{8,100}$/.test(op.requestId || '') && op.requestId !== grant.sourceRequestId
     && video?.url && falMediaUrl(video.url) === shot.output?.url && shot.output.contentType === 'video/mp4'
     && shot.output.durationSeconds === seconds && Number.isSafeInteger(shot.output.sizeBytes) && shot.output.sizeBytes > 0
     && (!video.file_size || video.file_size === shot.output.sizeBytes));

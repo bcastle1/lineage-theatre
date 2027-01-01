@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CreditCard, Download, ExternalLink, Loader2, Play, RefreshCw, ShieldCheck } from "lucide-react";
 import { api, ApiError, normalizePaymentReference, productionInputHash, productionPreparationInput, type Film, type FilmPaymentReference, type PreparedProduction } from "./model";
-import {prepareFilmPrice,type FilmPrice} from "./film-pricing";
+import {prepareFilmPrice,productionPlanConsent,type FilmPrice} from "./film-pricing";
 import { canStartFilmProduction, normalizeCheckoutConfiguration, normalizeFilmOrder, normalizeFilmQuote, normalizeFilmReceipt, paymentStatusMessage, quoteMatchesConfiguration, type CheckoutConfiguration, type FilmOrder, type FilmQuote } from "./checkout-contract";
 import { checkFilmPayment, commitFilmPayment, restartableFilmPayment, retryFilmPayment } from "./checkout-payment";
 import { createFilmReceiptData, createFilmReceiptHtml } from "./payment-receipt";
@@ -139,7 +139,7 @@ export default function FilmCheckout({ film, productionAvailable, generationAtte
   }, [prepared?.id, prepared?.manifestHash, paymentReference?.orderId, preRenderStatus?.id]);
 
   useEffect(() => {
-    let active = true; setInputHash(""); setConsent(false);
+    let active = true; setInputHash(""); setConsent(false); setPreparationConsent(false);
     void productionInputHash(input).then(value => { if (active) setInputHash(value); }).catch(() => { if (active) setError("Your saved plan could not be verified. Reload before requesting a price."); });
     return () => { active = false; };
   }, [input]);
@@ -497,7 +497,10 @@ export default function FilmCheckout({ film, productionAvailable, generationAtte
     <h3>{paymentReference ? order?.status === "captured" ? "Your paid film" : "Your saved payment" : "Create your film, then pay to unlock it"}</h3>
     {!paymentReference && !preRender && <>
       <p>Save your plan and review the price first. Lineage Theatre renders and checks the video before you pay. Payment then unlocks that finished film for watching and downloading.</p>
-      {(!currentPlan||planRefreshRequired)&&<label className="check-label film-consent"><input type="checkbox" checked={preparationConsent} disabled={Boolean(busy)} onChange={event=>setPreparationConsent(event.target.checked)}/><span>Save this screenplay, cast, and production plan privately in Lineage Theatre with administrator access. Use my selected appearance photos when producing this film.</span></label>}
+      {(!currentPlan||planRefreshRequired)&&<label className="check-label film-consent">
+        <input type="checkbox" checked={preparationConsent} disabled={Boolean(busy)} onChange={event=>setPreparationConsent(event.target.checked)}/>
+        <span>{productionPlanConsent}</span>
+      </label>}
       <button className="button primary film-checkout-lead" disabled={Boolean(busy) || !film.scenes.length || ((!currentPlan||planRefreshRequired)&&!preparationConsent)} onClick={() => void requestPrice()}>{busy?<Loader2 className="spin" size={15}/>:<RefreshCw size={15} />}{busy|| (planRefreshRequired ? "Refresh production plan" : price ? "Refresh my pricing" : "Prepare my pricing")}</button>
     </>}
     {prepared&&!paymentReference&&<p className="field-note film-plan-note">{!inputHash?"Checking your draft against its saved plan…":currentPlan?`Plan saved: ${prepared.sceneCount} scenes, ${prepared.durationSeconds} seconds target.`:"Your film has changed since this plan was saved. The download contains the saved version."} <button className="text-button" disabled={Boolean(busy)} onClick={()=>void downloadPlan()}><Download size={15}/>Download prepared plan</button></p>}

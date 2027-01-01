@@ -20,7 +20,7 @@ test("one action saves the plan and gets a fixed price without a screenplay-revi
   const result=await prepareFilmPrice({...options,persist:value=>{events.push("persist");assert.equal(value.id,prepared.id);},
     request:async(path,body)=>{
       events.push(body.action);assert.equal(path,"/api/studio");assert.equal(Object.hasOwn(body,"reviewed"),false);
-      if(body.action==="prepare")assert.deepEqual(body,{action:"prepare",project:JSON.parse(input),preparationConsent:true,idempotencyKey:options.preparationKey});
+      if(body.action==="prepare")assert.deepEqual(body,{action:"prepare",project:JSON.parse(input),preparationConsent:true,engineRoutingVersion:1,idempotencyKey:options.preparationKey});
       return body.action==="prepare"?prepared:price;
     }});
   assert.deepEqual(events,["prepare","persist","price"]);assert.equal(result.price.amountCents,378);
@@ -29,6 +29,7 @@ test("an unchanged saved plan can be priced again without another preparation or
   const existing={...prepared,inputHash:await productionInputHash(input),requestId:options.preparationKey},calls=[];
   const result=await prepareFilmPrice({...options,existing,preparationConsent:false,persist:()=>assert.fail(),request:async(path,body)=>{calls.push(body);return price;}});
   assert.deepEqual(result.prepared,existing);assert.equal(calls.length,1);assert.equal(calls[0].action,"price");
+  assert.equal(Object.hasOwn(calls[0],"engineRoutingVersion"),false);
 });
 test("saving a new or changed plan still requires storage consent before any request",async()=>{
   const existing={...prepared,inputHash:await productionInputHash(JSON.stringify({id:"film-example",title:"Earlier draft"})),requestId:options.preparationKey};
@@ -72,7 +73,12 @@ test("explicit unpaid-plan renewal checks the saved library version and creates 
     request:async(path,body)=>{
       if(!body){assert.equal(path,`/api/library?action=detail&kind=plan&id=${prepared.id}`);events.push("verify");return {entry:unpaidEntry()};}
       events.push(body.action);
-      if(body.action==="prepare"){assert.equal(body.idempotencyKey,renewalOptions.preparationKey);return renewed;}
+      if(body.action==="prepare"){
+        assert.equal(body.idempotencyKey,renewalOptions.preparationKey);
+        assert.equal(body.preparationConsent,true);
+        assert.equal(body.engineRoutingVersion,1);
+        return renewed;
+      }
       assert.equal(body.action,"price");assert.equal(body.preparedId,renewed.id);return renewedPrice;
     }});
   assert.deepEqual(events,["verify","prepare","persist","price"]);

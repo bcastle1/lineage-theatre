@@ -2,7 +2,8 @@ import { digest } from './auth.mjs';
 import { storedFinishingFailure } from './film-finishing-diagnostics.mjs';
 import { studioReviewRole, validStudioEditArtifact, verifiedVisualDecision, visualReceiptPath, VISUAL_REVIEW_MODEL } from './film-visual-review.mjs';
 import { cutawayIdFor, cutawayOperationIdentity } from './fal-policy-cutaway.mjs';
-import { FAL_MODELS, falRequestPath } from './fal-client.mjs';
+import { falRequestPath } from './fal-client.mjs';
+import { replacementEndpoint } from './film-engine-routing.mjs';
 
 import { GARMENT_GRADE, matchesStudioEditPolicy } from './studio-edit-policy.mjs';
 const hash = /^[a-f0-9]{64}$/;
@@ -52,7 +53,7 @@ async function replacementTiming({ job, queue, email, studioFunded, now }, read)
   if (grant?.version !== 1 || grant.kind !== 'prerender-policy-cutaway-v1' || grant.ownerHash !== job.ownerHash
     || grant.productionId !== job.id || grant.manifestHash !== job.manifestHash || grant.originalGrantId !== queue.preRenderGrantId
     || grant.originalShotHash !== sha(original) || ['alternativeId','originalIdentity','operationIdentity','inputHash','shotId'].some(k => grant[k] !== marker[k])
-    || op?.version !== 1 || op.identity !== marker.operationIdentity || op.endpoint !== FAL_MODELS.seedanceText || op.inputHash !== marker.inputHash) return missing;
+    || op?.version !== 1 || op.identity !== marker.operationIdentity || op.endpoint !== replacementEndpoint(job.manifest) || op.inputHash !== marker.inputHash) return missing;
   if (!/^[\w-]{8,100}$/.test(op.requestId || '') || !['queued','processing'].includes(op.state)) return op.state === 'failed' ? missing : check;
   const began = time(op.createdAt);
   if (!Number.isFinite(began) || began > now) return missing;

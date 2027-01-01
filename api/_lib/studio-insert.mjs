@@ -1,6 +1,7 @@
 import { digest, readRecord, userPath } from './auth.mjs';
 import { accessStatusForUser } from './access.mjs';
-import { FAL_MODELS, falRequestPath } from './fal-client.mjs';
+import { falRequestPath } from './fal-client.mjs';
+import { textEndpoint } from './film-engine-routing.mjs';
 import { falPlan, falShotInput, SEEDANCE_RECIPE_VERSION } from './fal-production.mjs';
 import { policyMemoryPath, seedancePolicyBinding } from './fal-policy-cutaway.mjs';
 import { parsedAssemblyOverlays } from './film-overlays.mjs';
@@ -86,7 +87,7 @@ async function verifiedMarker(email, id, job, originalShot, read) {
   const prior=await validatePrerenderCutaway({email,id,job,shotId:job.prerenderCutaway.shotId},{read});
   const key=digest([id,job.manifestHash,shotId].join(':')), identity=digest([job.provider.recipe,'seedance',key].join(':'));
   const providerShot=falPlan(job.manifest,'seedance').shots.find(s=>s.id===shotId);
-  requireProof(originalShot.requestKey===key && originalShot.providerJobId==='fal-'+identity && providerShot?.endpoint===FAL_MODELS.seedanceText);
+  requireProof(originalShot.requestKey===key && originalShot.providerJobId==='fal-'+identity && textEndpoint(providerShot?.endpoint));
   const input=falShotInput(job.manifest,providerShot,'seedance',{});
   const inputHash=sha(input), binding=seedancePolicyBinding(email,providerShot.endpoint,input);
   const [receipt, memory]=await Promise.all([read(falRequestPath(identity)),read(policyMemoryPath(job.ownerHash,binding.fingerprint))]).then(x=>x.map(r=>r?.value));

@@ -253,7 +253,7 @@ export function createFilmProductionService(dependencies = {}) {
         || job.shots.some((shot, index) => shot.id !== fixed.manifest.shots[index].id))
       throw new FilmProductionError("Prepare a new fixed fictional production test from Administration.", 403, "OPERATOR_PLAN_REQUIRED");
   }
-  async function prepare({ email, project, idempotencyKey, preparationConsent, mode = "customer" }, planningOptions = {}) {
+  async function prepare({ email, project, idempotencyKey, preparationConsent, engineRoutingVersion, mode = "customer" }, planningOptions = {}) {
     if (mode !== "operator-test" && Object.keys(planningOptions).length) invalid("Customer preparation uses the current production plan.");
     email = owner(email); key(idempotencyKey);
     if (preparationConsent !== true) invalid("Allow your screenplay, cast, and production plan to be saved privately before preparing your film.");
@@ -264,9 +264,12 @@ export function createFilmProductionService(dependencies = {}) {
     const existing = await read(path);
     // A retry must reproduce the exact treatment on an already frozen plan.
     if (!existing && mode === "customer") requireCinematicProject(project);
+    if (!existing && mode === "customer" && adapter.engineRoutingVersion === 1 && engineRoutingVersion !== 1)
+      throw new FilmProductionError("Reload the studio and confirm the updated film processing notice before preparing a new plan.", 409, "FILM_PROCESSING_CONSENT_REQUIRED");
     const savedOptions=existing?.value.manifest.productionPlan?.provider==="seedance" && adapter.model==="seedance"
       ? savedSeedancePlanningOptions(existing.value.manifest)
       : !existing && mode === 'customer' && adapter.model === 'seedance' ? {
+        engineRoutingVersion: adapter.engineRoutingVersion ?? 0,
         trailerVersion: project?.duration < 120 ? 1 : 0,
         trailerScoreVersion: project?.music === true && project.duration <= 120 ? CURRENT_TRAILER_SCORE : 0,
       } : planningOptions;
@@ -282,7 +285,7 @@ export function createFilmProductionService(dependencies = {}) {
       status: "prepared", createdAt: stamp(), updatedAt: stamp(), preparationConsentAt: stamp(),
       shots: manifest.shots.map(s => ({ id: s.id, status: "prepared", requestKey: digest(`${id}:${manifestHash}:${s.id}`) })), revision: 1 };
     try { await write(path, job); }
-    catch (error) { if (conflict(error)) return prepare({ email, project, idempotencyKey, preparationConsent, mode }, planningOptions); throw error; }
+    catch (error) { if (conflict(error)) return prepare({ email, project, idempotencyKey, preparationConsent, engineRoutingVersion, mode }, planningOptions); throw error; }
     return customerJob(job);
   }
   async function quoteForPayment(project, actor, { idempotencyKey, preparedId, manifestHash } = {}) {
