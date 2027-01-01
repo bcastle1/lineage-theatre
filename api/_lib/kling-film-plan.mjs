@@ -1,5 +1,6 @@
 import { createVisualContinuity, validateVisualContinuity } from './film-visual-continuity.mjs';
 import { paceSeedanceScene } from './seedance-pacing.mjs';
+import { separateScene } from './scene-separation.mjs';
 import { cutGrounding } from './seedance-cut-grounding.mjs';
 import { TRAILER_SCORE_VERSIONS, trailerScoreEligible, usesTrailerScore } from './trailer-score.mjs';
 import { applyTrailerFormat, trailerFormatEligible, validateTrailerFormat } from './trailer-format.mjs';
@@ -15,16 +16,23 @@ export function planKlingShots(manifest, { visualContinuity = true, characterBin
 }
 
 export function savedSeedancePlanningOptions(manifest) {
+  const plan = manifest.productionPlan;
+  if (Object.hasOwn(plan ?? {}, 'sceneSeparationVersion') && (plan.sceneSeparationVersion !== 1
+    || plan.engineRoutingVersion !== 1 || plan.cutGroundingVersion !== 2))
+    throw new Error('Unsupported scene separation version.');
   if (Object.hasOwn(manifest.productionPlan ?? {}, 'engineRoutingVersion') && manifest.productionPlan.engineRoutingVersion !== 1)
     throw new Error('Unsupported film engine routing version.');
   return { ...(manifest.productionPlan?.engineRoutingVersion === 1 ? { engineRoutingVersion: 1 } : {}),
+    ...(plan?.sceneSeparationVersion === 1 ? { sceneSeparationVersion: 1 } : {}),
     pacingVersion: manifest.productionPlan?.pacingVersion ?? 0, stagingVersion: manifest.productionPlan?.stagingVersion ?? 0,
     ...(manifest.productionPlan?.stagingVersion === 1 ? {cutGroundingVersion: manifest.productionPlan.cutGroundingVersion ?? 0,
       trailerScoreVersion: manifest.productionPlan.trailerScoreVersion ?? 0, trailerVersion: manifest.productionPlan.trailerVersion ?? 0} : {}) };
 }
 
 export function planSeedanceShots(manifest, { pacingVersion = 1, stagingVersion = pacingVersion, cutGroundingVersion = stagingVersion ? 2 : 0,
-  trailerScoreVersion = 0, trailerVersion = 0, screenplayText, engineRoutingVersion = 0 } = {}) {
+  trailerScoreVersion = 0, trailerVersion = 0, screenplayText, engineRoutingVersion = 0, sceneSeparationVersion = 0 } = {}) {
+  if (![0,1].includes(sceneSeparationVersion) || (sceneSeparationVersion && (engineRoutingVersion !== 1 || cutGroundingVersion !== 2)))
+    throw new Error('Unsupported scene separation version.');
   if (![0, 1].includes(engineRoutingVersion) || (engineRoutingVersion && !stagingVersion))
     throw new Error('Unsupported film engine routing version.');
   if (![0,1].includes(pacingVersion) || ![0,1].includes(stagingVersion) || stagingVersion>pacingVersion || ![0,2].includes(cutGroundingVersion) || (cutGroundingVersion && !stagingVersion))
@@ -33,14 +41,16 @@ export function planSeedanceShots(manifest, { pacingVersion = 1, stagingVersion 
     throw new Error('Unsupported trailer score plan.');
   if (![0,1].includes(trailerVersion) || trailerVersion && (!stagingVersion || !trailerFormatEligible(manifest))) throw new Error('Unsupported trailer format.');
   const source = trailerVersion && !manifest.productionPlan ? applyTrailerFormat(manifest) : manifest;
-  const planned = planShots(source, 'seedance', { visualContinuity: true, characterBinding: false, pacingVersion, stagingVersion, cutGroundingVersion, trailerScoreVersion, trailerVersion, screenplayText });
+  const planned = planShots(source, 'seedance', { visualContinuity: true, characterBinding: false, pacingVersion, stagingVersion,
+    cutGroundingVersion, trailerScoreVersion, trailerVersion, screenplayText, sceneSeparationVersion });
   // The route is part of the immutable manifest hash, not a runtime preference.
   if (engineRoutingVersion && !manifest.productionPlan) planned.productionPlan.engineRoutingVersion = engineRoutingVersion;
+  if (sceneSeparationVersion && !manifest.productionPlan) planned.productionPlan.sceneSeparationVersion = sceneSeparationVersion;
   validateTrailerFormat(planned);
   return planned;
 }
 
-function planShots(manifest, provider, { visualContinuity, characterBinding, characterBindingVersion, pacingVersion, stagingVersion, cutGroundingVersion, trailerScoreVersion, trailerVersion, screenplayText }) {
+function planShots(manifest, provider, { visualContinuity, characterBinding, characterBindingVersion, pacingVersion, stagingVersion, cutGroundingVersion, trailerScoreVersion, trailerVersion, screenplayText, sceneSeparationVersion }) {
   if (typeof visualContinuity !== 'boolean' || typeof characterBinding !== 'boolean') throw new KlingCharacterBindingError();
   // A prepared/paid plan is already an immutable contract. In particular, do
   // not upgrade a legacy plan or turn the cuts of one scene into new scenes.
@@ -61,7 +71,7 @@ function planShots(manifest, provider, { visualContinuity, characterBinding, cha
   const contract = visualContinuity ? createVisualContinuity(manifest, provider) : null;
   const shots = [];
   const windows = stagingVersion===1 ? authoredSceneWindows(manifest.shots,manifest.targetDurationSeconds) : null;
-  const dialoguePositions=windows ? sourceDialoguePositions(manifest.shots,screenplayText) : null;
+  const dialoguePositions=windows ? sourceDialoguePositions(manifest.shots,screenplayText,sceneSeparationVersion===1) : null;
   for (const [scenePosition, original] of manifest.shots.entries()) {
     const scene = contract ? { ...original, continuity: { ...original.continuity,
       sourceSceneId: contract.scenes[scenePosition].sceneId } } : original;
@@ -70,7 +80,12 @@ function planShots(manifest, provider, { visualContinuity, characterBinding, cha
     // and the final assembly trims the edit handle to the screenplay timeline.
     if (provider === 'seedance' && scene.targetDurationMs < 1000) throw new Error("Each scene needs at least one second. Increase the film length or combine short scenes.");
     if (provider === 'seedance' && pacingVersion === 1) {
-      const cuts=paceSeedanceScene(windows ? {...scene,...windows[scenePosition]} : scene,stagingVersion===1,dialoguePositions?.[scenePosition]);
+      const timed = windows ? {...scene,...windows[scenePosition]} : scene;
+      const positions = dialoguePositions?.[scenePosition];
+      const separated = sceneSeparationVersion === 1
+        ? separateScene(timed, positions, scenePosition === 0 ? manifest.trailer?.opening : null, manifest)
+        : null;
+      const cuts = separated ?? paceSeedanceScene(timed,stagingVersion===1,positions);
       for (const cut of cuts) {
         if (stagingVersion===1) Object.assign(cut,stagedCoverage(cut,manifest.screenplay.characters,shots.at(-1),cuts));
         if (cutGroundingVersion===2) cut.staging.grounding=cutGrounding(manifest,cut);

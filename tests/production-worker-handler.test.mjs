@@ -39,7 +39,7 @@ test('wrong secret, provider recipe, absent lease and unexpected fields cannot i
   }
 });
 test('an older worker cannot claim a routed film after a rollback', async () => {
-  const routed = { productionPlan: { ...manifest.productionPlan, engineRoutingVersion: 1 } };
+  const routed = { productionPlan: { ...manifest.productionPlan, engineRoutingVersion: 1, pacingVersion: 1, stagingVersion: 1 } };
   const manifestHash = digest(JSON.stringify(routed));
   const body = { ...input, manifestHash, model: adapter.model, recipe: adapter.modelVersion, workerProtocol: 2,
     partialCorrectionVersion: 1, partialCorrectionRetryVersion: 1, narrationSuccessorVersion: 1, sceneContextSuccessorVersion: 1 };
@@ -53,8 +53,35 @@ test('an older worker cannot claim a routed film after a rollback', async () => 
   assert.equal((await invoke(f, {body:{ ...body, engineRoutingVersion:2 }})).statusCode, 400);
   assert.equal(grants, 0);
   assert.equal((await invoke(f, {body:{ ...body, engineRoutingVersion:1 }})).statusCode, 200);
+  assert.equal((await invoke(f, {body:{ ...body, engineRoutingVersion:1, sceneSeparationVersion:1 }})).statusCode, 200);
+  assert.equal(grants, 2);
+});
+test('separated films require a qualified worker even after a rollback to the previous dual-engine release', async () => {
+  const plan = { ...manifest.productionPlan, engineRoutingVersion: 1, pacingVersion: 1, stagingVersion: 1,
+    cutGroundingVersion: 2, sceneSeparationVersion: 1 };
+  const separated = { productionPlan: plan };
+  const manifestHash = digest(JSON.stringify(separated));
+  const body = { ...input, manifestHash, model: adapter.model, recipe: adapter.modelVersion, workerProtocol: 2,
+    partialCorrectionVersion: 1, partialCorrectionRetryVersion: 1, narrationSuccessorVersion: 1,
+    sceneContextSuccessorVersion: 1, engineRoutingVersion: 1 };
+  let grants = 0;
+  const f = fixture({
+    read: async path => ({ value: path.startsWith('production/jobs/')
+      ? { ...job, manifest: separated, manifestHash } : { ...ticket, manifestHash } }),
+    paymentService: { authorizeProduction: async () => { grants++; return { allowed: true, manifestHash }; } },
+  });
+  assert.equal((await invoke(f, { body })).body.code, 'WORKER_ENGINE_ROUTING_REQUIRED');
+  for (const version of [0, 2, '1'])
+    assert.equal((await invoke(f, { body: { ...body, sceneSeparationVersion: version } })).statusCode, 400);
+  const eligible = { ...body, sceneSeparationVersion: 1 };
+  const incompatible = { ...eligible };
+  delete incompatible.engineRoutingVersion;
+  assert.equal((await invoke(f, { body: incompatible })).statusCode, 400);
+  assert.equal(grants, 0);
+  assert.equal((await invoke(f, { body: eligible })).statusCode, 200);
   assert.equal(grants, 1);
 });
+
 test('remote authorization uses a fixed origin, no redirects and bounded response bytes',async()=>{
   const service=createRemoteProductionAuthorization({adapter,env:{LINEAGE_WORKER_SECRET:secret},fetchImpl:async(url,options)=>{
     assert.equal(url,'https://lineagetheater.com/api/production-worker');assert.equal(options.redirect,'error');

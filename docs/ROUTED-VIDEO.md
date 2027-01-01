@@ -7,6 +7,14 @@ version. The original Seedance provider and recipe identifiers remain the
 compatibility contract for timing, staging and assembly. Inspect the version
 and shot endpoint to identify the actual engine.
 
+New routed plans set `productionPlan.sceneSeparationVersion` to `1`. The
+planner keeps each scene's scripted duration and spoken lines in order.
+When the scene has room for at least four seconds per shot and enough time
+to speak the lines, it can give an independent action or reaction its own
+Kling shot. A gesture during a line stays with the speaker on Seedance.
+Short scenes keep the action and speech together when a split would rush
+the words. Saved plans without this field keep their original cuts on retry.
+
 | Final timed shot | Without a selected photo | With selected photos |
 | --- | --- | --- |
 | Dialogue or narration, including speech during action | [Seedance 2.6 text](https://fal.ai/models/bytedance/seedance-2.6/text-to-video/api) | [Seedance 2.6 reference](https://fal.ai/models/bytedance/seedance-2.6/reference-to-video/api) |
@@ -38,9 +46,10 @@ Its JSON object contains `version` 1, `source` set to `production-account`,
 `audioCodec`, `nativeAudio`, `fullDecodePassed` and `browserPlaybackPassed`.
 Keep all account records and media outside source control.
 
-Check that the worker reports `engineRoutingVersion` 1 with its private runtime
-and that a fresh heartbeat reaches the web app. A stale or unsupported worker
-blocks a new quote or reservation. The web authorizer independently rejects an
+Check that a fresh worker heartbeat reaches the web app with both
+`engineRoutingVersion` and `sceneSeparationVersion` set to 1 for new plans.
+A stale or unsupported worker blocks a new quote or reservation.
+The web authorizer independently rejects an
 older worker claiming a routed job. Preserve the routed worker for queued
 films during a rollback. Never remove the version from a saved manifest.
 Fictional samples verify transport and media compatibility. They cannot

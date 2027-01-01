@@ -230,6 +230,30 @@ test('a worker rollback after a routed grant is saved blocks the hold and ticket
   assert.equal((await h.read(queuePath)).value.preRenderGrantId, grant.id);
 });
 
+test('an older dual-engine worker cannot reserve credit for a separated film on a grant retry', async () => {
+  const path = 'production/worker-health.json', grantPath = preRenderPath(email, id);
+  const queuePath = `production/queue/${digest(email)}/${id}.json`;
+  const h = fixture({ afterWrite: saved => { if (saved === grantPath) h.seed(path, rollback); } });
+  const rollback = { ...(await h.read(path)).value, pacedSpeechVersion: 1, stagingVersion: 1, cutGroundingVersion: 2, engineRoutingVersion: 1 };
+  const ready = { ...rollback, sceneSeparationVersion: 1 };
+  const manifest = { ...h.job.manifest, productionPlan: { provider: 'seedance', version: 1, pacingVersion: 1,
+    stagingVersion: 1, cutGroundingVersion: 2, engineRoutingVersion: 1, sceneSeparationVersion: 1 } };
+  h.seed(h.jobPath(id), { ...h.job, manifest, manifestHash: digest(JSON.stringify(manifest)) });
+  h.seed(path, ready);
+  await assert.rejects(h.start(), { code: 'PRERENDER_WORKER_REQUIRED' });
+  for (const sceneSeparationVersion of ['1', 2]) {
+    h.seed(path, { ...rollback, sceneSeparationVersion });
+    await assert.rejects(h.start(), { code: 'PRERENDER_WORKER_REQUIRED' });
+  }
+  assert.equal(h.fundingCalls.length, 0);
+  assert.equal(h.records.has(queuePath), false);
+  h.seed(path, ready);
+  await h.start();
+  assert.equal(h.quotes.length, 1);
+  assert.equal(h.fundingCalls.length, 1);
+  assert.equal((await h.read(queuePath)).value.preRenderGrantId, (await h.read(grantPath)).value.id);
+});
+
 test('orchestral funding waits for the exact score capability while a frozen chamber film still accepts its legacy worker', async () => {
   for (const version of [1,2]) {
     const h=fixture(), path='production/worker-health.json';

@@ -1,11 +1,24 @@
 import { FAL_MODELS, ROUTED_ENDPOINTS } from './fal-client.mjs';
 
+function validRouting(plan) {
+  if (!plan) return true;
+  const separated = Object.hasOwn(plan, 'sceneSeparationVersion');
+  if (!Object.hasOwn(plan, 'engineRoutingVersion')) return !separated;
+  return plan.provider === 'seedance' && plan.pacingVersion === 1 && plan.stagingVersion === 1
+    && plan.engineRoutingVersion === 1 && (!separated || (plan.sceneSeparationVersion === 1 && plan.cutGroundingVersion === 2));
+}
+
 export function routedFilm(manifest) {
   const plan = manifest?.productionPlan;
-  if (!plan || !Object.hasOwn(plan, 'engineRoutingVersion')) return false;
-  if (plan.provider !== 'seedance' || plan.pacingVersion !== 1 || plan.stagingVersion !== 1 || plan.engineRoutingVersion !== 1)
-    throw new Error('Unsupported film engine routing version.');
-  return true;
+  if (!validRouting(plan)) throw new Error('Unsupported film engine routing version.');
+  return plan?.engineRoutingVersion === 1;
+}
+
+// Quotes, funding and per-shot authorization all check the same saved capabilities.
+export function workerSupportsRouting(manifest, worker) {
+  const plan = manifest?.productionPlan;
+  return validRouting(plan) && (plan?.engineRoutingVersion !== 1 || worker?.engineRoutingVersion === 1)
+    && (plan?.sceneSeparationVersion !== 1 || worker?.sceneSeparationVersion === 1);
 }
 
 // Select once per final timed cut. A beat with both motion and speech needs native speech.
@@ -36,5 +49,5 @@ export function workerRoutingCapability(env = process.env) {
     && s.width === 1920 && s.height === 1080 && s.videoCodec === 'h264' && s.audioCodec === 'aac'
     && Number.isSafeInteger(s.durationMs) && s.durationMs >= 2900 && s.durationMs <= 30500
     && s.nativeAudio === true && s.fullDecodePassed === true && s.browserPlaybackPassed === true))
-    ? { engineRoutingVersion: 1 } : {};
+    ? { engineRoutingVersion: 1, sceneSeparationVersion: 1 } : {};
 }
