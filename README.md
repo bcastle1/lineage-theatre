@@ -6,6 +6,8 @@ The [media library](docs/MEDIA-LIBRARY.md) stores new original uploads privately
 
 ## Current capabilities
 
+The [private PAC film workflow](docs/PAC-FILM.md) offers Runway Kling 4.0 or fal.ai to authorized assistants when enabled. The paid tool is separate from free local previews and customer checkout.
+
 Customers approve a fixed price and start production before paying. New plans use [Seedance 2.6 for speech and Kling 4.5 Preview for wordless shots](docs/ROUTED-VIDEO.md) through fal. For new films, the worker checks the finished soundtrack against the approved words for each cut. If it finds missing or repeated lines, it can perform the script with local stock voices and check the result again. After delivery checks pass, checkout opens at the approved price. As soon as QuickBooks confirms payment, the customer can watch or download the film from their library. [Render before checkout](docs/RENDER-BEFORE-CHECKOUT.md)
 
 MagicLight, LTX and local-video creation are retired for customers. Past films retain their original production records. **Story ideas and screenplays use GPT-6.2 Astra.** The [November 18 status record](#current-status-november-18-2026) documents live tests of the earlier pipeline.

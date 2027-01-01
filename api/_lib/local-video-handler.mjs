@@ -12,25 +12,28 @@ function workerAuthorized(req, key) {
     && Buffer.byteLength(given) === Buffer.byteLength(`Bearer ${key}`)
     && timingSafeEqual(Buffer.from(given), Buffer.from(`Bearer ${key}`));
 }
+// Call only after the account-scoped service resolves the private media record.
+export async function streamPrivateVideo(req, res, media, download, { getBlob = get, filename = "family-archive-film.mp4" } = {}) {
+  const range = parseRange(req.headers.range, media.sizeBytes);
+  const result = await getBlob(media.pathname, { access: "private", useCache: false,
+    headers: { "accept-encoding": "identity", ...(range ? { Range: range.header } : {}) } });
+  if (!result?.stream || result.blob?.pathname !== media.pathname || result.blob.contentType !== media.contentType
+    || result.blob.size !== (range?.length ?? media.sizeBytes) || result.headers?.get("content-range") !== (range?.contentRange ?? null)) {
+    await result?.stream?.cancel(); throw new LocalVideoError("The video could not be loaded. Please retry.", 503);
+  }
+  res.statusCode = range ? 206 : 200;
+  res.setHeader("Content-Type", media.contentType);
+  res.setHeader("Content-Length", String(range?.length ?? media.sizeBytes));
+  res.setHeader("Accept-Ranges", "bytes");
+  if (range) res.setHeader("Content-Range", range.contentRange);
+  if (download) res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+  if (req.method === "HEAD") { await result.stream.cancel(); return res.end(); }
+  return pipeline(Readable.fromWeb(result.stream), res);
+}
+
 export function createLocalVideoHandler({ service = localVideo, sessionFor = getSession, limiter = limitAction, getBlob = get,
   workerKey = () => process.env.LINEAGE_LOCAL_VIDEO_WORKER_KEY, ratePrefix = "local-video", dailyLimit = 12, creationEnabled = true } = {}) {
-  async function stream(req, res, media, download) {
-    const range = parseRange(req.headers.range, media.sizeBytes);
-    const result = await getBlob(media.pathname, { access: "private", useCache: false,
-      headers: { "accept-encoding": "identity", ...(range ? { Range: range.header } : {}) } });
-    if (!result?.stream || result.blob.pathname !== media.pathname || result.blob.contentType !== media.contentType
-      || result.blob.size !== (range?.length ?? media.sizeBytes) || result.headers.get("content-range") !== (range?.contentRange ?? null)) {
-      await result?.stream?.cancel(); throw new LocalVideoError("The video could not be loaded. Please retry.", 503);
-    }
-    res.statusCode = range ? 206 : 200;
-    res.setHeader("Content-Type", media.contentType);
-    res.setHeader("Content-Length", String(range?.length ?? media.sizeBytes));
-    res.setHeader("Accept-Ranges", "bytes");
-    if (range) res.setHeader("Content-Range", range.contentRange);
-    if (download) res.setHeader("Content-Disposition", 'attachment; filename="family-archive-film.mp4"');
-    if (req.method === "HEAD") { await result.stream.cancel(); return res.end(); }
-    return pipeline(Readable.fromWeb(result.stream), res);
-  }
+  const stream = (req, res, media, download) => streamPrivateVideo(req, res, media, download, { getBlob });
   return async (req, res) => {
     res.setHeader("Cache-Control", "private, no-store");
     res.setHeader("Vary", "Cookie, Authorization");
