@@ -11,6 +11,7 @@ import { cutawayIdFor } from "./fal-policy-cutaway.mjs";
 import { falRequestPath } from "./fal-client.mjs";
 import { pendingPolicyOriginal, remainingInsertShot } from "./prerender-originals.mjs";
 import { heartbeatSupports } from "./worker-models.mjs";
+import { referencesReady } from "./film-visual-references.mjs";
 import { isUnwrittenOutline, outlineMessage } from "./screenplay-readiness.mjs";
 import { planKlingShots, planSeedanceShots, savedSeedancePlanningOptions } from "./kling-film-plan.mjs";
 import { savedKlingPlanningOptions, klingCharacterBindingVersion } from "./kling-character-binding.mjs";
@@ -253,7 +254,7 @@ export function createFilmProductionService(dependencies = {}) {
         || job.shots.some((shot, index) => shot.id !== fixed.manifest.shots[index].id))
       throw new FilmProductionError("Prepare a new fixed fictional production test from Administration.", 403, "OPERATOR_PLAN_REQUIRED");
   }
-  async function prepare({ email, project, idempotencyKey, preparationConsent, engineRoutingVersion, mode = "customer" }, planningOptions = {}) {
+  async function prepare({ email, project, idempotencyKey, preparationConsent, engineRoutingVersion, visualReferenceVersion, mode = "customer" }, planningOptions = {}) {
     if (mode !== "operator-test" && Object.keys(planningOptions).length) invalid("Customer preparation uses the current production plan.");
     email = owner(email); key(idempotencyKey);
     if (preparationConsent !== true) invalid("Allow your screenplay, cast, and production plan to be saved privately before preparing your film.");
@@ -264,7 +265,8 @@ export function createFilmProductionService(dependencies = {}) {
     const existing = await read(path);
     // A retry must reproduce the exact treatment on an already frozen plan.
     if (!existing && mode === "customer") requireCinematicProject(project);
-    if (!existing && mode === "customer" && adapter.engineRoutingVersion === 1 && engineRoutingVersion !== 1)
+    if (!existing && mode === "customer" && ((adapter.engineRoutingVersion === 1 && engineRoutingVersion !== 1)
+      || (adapter.visualReferenceVersion===1 && visualReferenceVersion!==1)))
       throw new FilmProductionError("Reload the studio and confirm the updated film processing notice before preparing a new plan.", 409, "FILM_PROCESSING_CONSENT_REQUIRED");
     const savedOptions=existing?.value.manifest.productionPlan?.provider==="seedance" && adapter.model==="seedance"
       ? savedSeedancePlanningOptions(existing.value.manifest)
@@ -272,6 +274,7 @@ export function createFilmProductionService(dependencies = {}) {
         engineRoutingVersion: adapter.engineRoutingVersion ?? 0,
         sceneSeparationVersion: adapter.sceneSeparationVersion ?? 0,
         shotContinuityVersion: adapter.shotContinuityVersion ?? 0,
+        visualReferenceVersion: adapter.visualReferenceVersion ?? 0,
         trailerVersion: project?.duration < 120 ? 1 : 0,
         trailerScoreVersion: project?.music === true && project.duration <= 120 ? CURRENT_TRAILER_SCORE : 0,
       } : planningOptions;
@@ -287,7 +290,7 @@ export function createFilmProductionService(dependencies = {}) {
       status: "prepared", createdAt: stamp(), updatedAt: stamp(), preparationConsentAt: stamp(),
       shots: manifest.shots.map(s => ({ id: s.id, status: "prepared", requestKey: digest(`${id}:${manifestHash}:${s.id}`) })), revision: 1 };
     try { await write(path, job); }
-    catch (error) { if (conflict(error)) return prepare({ email, project, idempotencyKey, preparationConsent, engineRoutingVersion, mode }, planningOptions); throw error; }
+    catch (error) { if (conflict(error)) return prepare({ email, project, idempotencyKey, preparationConsent, engineRoutingVersion, visualReferenceVersion, mode }, planningOptions); throw error; }
     return customerJob(job);
   }
   async function quoteForPayment(project, actor, { idempotencyKey, preparedId, manifestHash } = {}) {
@@ -382,7 +385,7 @@ export function createFilmProductionService(dependencies = {}) {
   async function save(path, job, etag) { await write(path, { ...job, revision: job.revision + 1, updatedAt: stamp() }, etag); }
   // One external operation per invocation. A scheduler/owner can resume safely.
   // No request-supplied payment, quality, or provider-ready flags are accepted.
-  async function advance({ email, id, authorizationReference, actor }, continuation) {
+  async function advance({ email, id, authorizationReference, actor, stillOwned }, continuation) {
     email = owner(email);
     let record = await get(email, id);
     let job = clone(record.value);
@@ -413,8 +416,11 @@ export function createFilmProductionService(dependencies = {}) {
     if (original && (legacyRun || inflight.length >= concurrent || original.id !== continuation.shotId)) return customerJob(job);
     const shot = original || (concurrent === 1 && !retiredBinding ? job.shots.find(s => s.status !== 'completed')
       : inflight.find(s => ['submitting', 'uncertain'].includes(s.status))
-        || (!legacyRun && !retiredBinding && inflight.length < concurrent && job.shots.find(s => s.status === 'prepared'))
+        || (!legacyRun && !retiredBinding && inflight.length < concurrent && job.shots.find(s => s.status === 'prepared' && referencesReady(job,s)))
         || [...inflight].sort((a,b) => Date.parse(a.lastCheckedAt || a.submittedAt) - Date.parse(b.lastCheckedAt || b.submittedAt))[0]);
+    if ((!shot && !inflight.length && !legacyRun && !retiredBinding && job.shots.some(s=>s.status==='prepared'))
+      || (shot?.status==='prepared' && !referencesReady(job,shot)))
+      throw new FilmProductionError('An earlier shot is needed to match the cast and setting. Review this film before continuing.',409,'PRODUCTION_REVIEW_REQUIRED');
     if (!shot) {
       if (retiredBinding && job.shots.some(s => s.status === 'prepared')) throw retiredError();
       if (legacyRun && job.shots.some(s => s.status === "prepared")) throw new FilmProductionError("This earlier production has unstarted scenes that need review.", 409, "PRODUCTION_PROVIDER_MISMATCH");
@@ -483,6 +489,11 @@ export function createFilmProductionService(dependencies = {}) {
         if (legacyRun || retiredBinding || (original && !await continuation.stillOwned())) return false;
         const current = !original && Date.parse(grant.expiresAt) > now() ? grant
           : await authorize(authorizationInput);
+        if (job.manifest.productionPlan?.visualReferenceVersion===1 && request.shot.staging.references.sources.length) {
+          const latest=(await get(email,id)).value;
+          if (latest.lease?.token!==token || latest.manifestHash!==job.manifestHash
+            || (stillOwned && !await stillOwned()) || !(latest.lease.expiresAt>now())) return false;
+        }
         return current?.allowed === true && current.manifestHash === job.manifestHash && current.environment === adapter.environment
           && current.quoteReference === job.authorization?.quoteReference && current.budgetCents === job.authorization?.budgetCents
           && Number.isFinite(Date.parse(current.expiresAt)) && Date.parse(current.expiresAt) > now();
@@ -497,7 +508,7 @@ export function createFilmProductionService(dependencies = {}) {
       else result = await runAdapter.pollShot(request);
     } catch (error) {
       bindingRetirement = error?.code === 'FILM_CHARACTER_BINDING_RETIRED';
-      result = { status: bindingRetirement ? previousStatus : 'uncertain' };
+      result = { status: bindingRetirement ? previousStatus : error?.code==='VISUAL_REFERENCE_UNAVAILABLE' ? 'failed' : 'uncertain' };
     }
     record = await get(email, id);
     job = clone(record.value);
@@ -520,7 +531,7 @@ export function createFilmProductionService(dependencies = {}) {
   async function advanceUnsubmittedOriginal({ email, id, manifestHash, actor, authorizationReference, ticketLeaseToken, stillOwned }) {
     const { value: job } = await get(email, id);
     const shot = pendingPolicyOriginal(job);
-    if (!shot || !ticketLeaseToken || job.manifestHash !== manifestHash || hash(job.manifest) !== manifestHash
+    if (!shot || !referencesReady(job,shot) || !ticketLeaseToken || job.manifestHash !== manifestHash || hash(job.manifest) !== manifestHash
       || job.ownerHash !== digest(email) || adapter.id !== 'fal' || adapter.model !== 'seedance'
       || job.provider.recipe !== adapter.modelVersion || typeof adapter.classifyPolicyShot !== 'function') return 'ineligible';
     if (job.lease?.expiresAt > now() || !await stillOwned()) return 'busy';
@@ -623,6 +634,10 @@ export function createFilmProductionService(dependencies = {}) {
     if ((!marker && !canStart) || job.shots.some(row => row.recovery)) return 'ineligible';
     const shot = marker ? failures.find(row => row.id === marker.shotId) : failures[0];
     const plan = shot && job.manifest.shots.find(row => row.id === shot.id);
+    // A substituted cut cannot become another shot's reference, and an
+    // authorized guide or frame must not be stripped from a rejected request.
+    if (!marker && job.manifest.productionPlan?.visualReferenceVersion===1 &&
+      (plan?.staging.references.sources.length || job.manifest.shots.some(row=>row.staging.references.sources.some(s=>s.shotId===shot?.id)))) return 'ineligible';
     if (!plan || !shot.providerJobId || shot.requestKey !== digest(`${id}:${manifestHash}:${shot.id}`)
       || typeof adapter.classifyPolicyShot !== 'function' || typeof adapter.runApprovedCutaway !== 'function') return 'ineligible';
     const input = { email, productionId: id, manifestHash, manifest: job.manifest, shot: plan,

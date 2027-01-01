@@ -7,12 +7,58 @@ const need = condition => {
 const hash = value => digest(JSON.stringify(value));
 const isHash = value => typeof value==='string' && /^[a-f0-9]{64}$/u.test(value);
 export const reviewsContinuity = job => job.manifest.productionPlan?.shotContinuityVersion === 1;
+export const reviewsSetting = job => job?.manifest?.productionPlan?.visualReferenceVersion === 1;
+const replacement = (job, shot) => job.studioInsert?.shotId === shot.id || job.prerenderCutaway?.shotId === shot.id;
 
 // Never use a replacement insert, a portrait from a different cast, or an
 // off-camera voice as evidence of an actor's appearance.
 function visibleCast(job, shot) {
-  if (job.studioInsert?.shotId === shot.id || job.prerenderCutaway?.shotId === shot.id) return [];
+  if (replacement(job, shot)) return [];
   return cutCastIds(shot).filter(id => shot.staging?.speechMode !== 'off-camera' || !shot.staging.speakerIds?.includes(id));
+}
+
+// Check the actual anchors first. The reviewer can also use a previous
+// midpoint when a generator had no image slot or the same location is
+// shown with a different cast. No cutaway can establish a place or a role.
+function referenceSources(job, index) {
+  const shots=job.manifest.shots, shot=shots[index];
+  if (replacement(job,shot)) return [];
+  const refs=shot.staging?.references, cast=visibleCast(job,shot);
+  need(typeof refs?.settingId==='string' && refs.settingId.trim() && Array.isArray(refs.sources) && refs.sources.length<=2);
+  // Do not compare a later-age performer with an earlier depiction of the
+  // same character when the screenplay explicitly resets the period.
+  let start=index;
+  while (start>0 && !shots[start].staging?.references?.reset) start--;
+  const candidates=[];
+  for (let i=start;i<index;i++) {
+    const prior=shots[i];
+    if (replacement(job,prior)) continue;
+    const setting=prior.staging?.references?.settingId===refs.settingId;
+    const castIds=visibleCast(job,prior).filter(id=>cast.includes(id));
+    if (setting || castIds.length) candidates.push({index:i,shotId:prior.id,atMs:Math.round(prior.targetDurationMs*.5),castIds,setting});
+  }
+  const chosen=[];
+  let last=start-1;
+  for (const anchor of refs.sources) {
+    const i=shots.findIndex(row=>row.id===anchor?.shotId);
+    need(i>last && i<index);
+    last=i;
+    if (replacement(job,shots[i])) continue;
+    const candidate=candidates.find(row=>row.index===i);
+    need(candidate && anchor.setting===candidate.setting && Array.isArray(anchor.castIds)
+      && anchor.castIds.length===candidate.castIds.length && anchor.castIds.every((id,n)=>id===candidate.castIds[n]));
+    chosen.push(candidate);
+  }
+  // Fill any remaining space with the earliest missing place or performer.
+  // If these are already covered, use the most recent relevant image.
+  while (chosen.length<2 && chosen.length<candidates.length) {
+    const available=candidates.filter(row=>!chosen.includes(row));
+    const score=row=>(row.setting && !chosen.some(c=>c.setting) ? cast.length+1 : 0)
+      + row.castIds.filter(id=>!chosen.some(c=>c.castIds.includes(id))).length;
+    const anchor=available.reduce((best,row)=>score(row)>score(best) ? row : best);
+    chosen.push(score(anchor)>0 ? anchor : available.at(-1));
+  }
+  return chosen.sort((a,b)=>a.index-b.index);
 }
 
 // Add at most two midpoints already decoded by this film's worker. The most
@@ -20,6 +66,10 @@ function visibleCast(job, shot) {
 // Keep an early appearance too, so a succession of small changes cannot
 // steadily replace the original actor. A return after an insert still works.
 export function continuitySources(job, index) {
+  if (reviewsSetting(job)) {
+    need(reviewsContinuity(job));
+    return referenceSources(job,index);
+  }
   if (!reviewsContinuity(job) || !index) return [];
   const shots = job.manifest.shots;
   const cast = visibleCast(job, shots[index]);
@@ -44,10 +94,10 @@ export function continuityBinding(job, index, evidence) {
   const sources = continuitySources(job,index);
   if (!sources.length) { need(evidence === undefined); return {}; }
   need(Array.isArray(evidence) && evidence.length===sources.length);
-  const continuity = sources.map(({index:i,shotId,atMs,castIds},n) => {
+  const continuity = sources.map(({index:i,shotId,atMs,castIds,setting},n) => {
     const prior=job.shots[i], sample=evidence[n];
     need(prior?.id===shotId && prior.status==='completed' && prior.output && isHash(sample?.frameHash));
-    return {shotId,atMs,castIds,outputHash:hash(prior.output),frameHash:sample.frameHash};
+    return {shotId,atMs,castIds,...(reviewsSetting(job) ? {setting} : {}),outputHash:hash(prior.output),frameHash:sample.frameHash};
   });
   return {continuity};
 }
@@ -77,17 +127,19 @@ export function verifyContinuitySource(job, source, prior, times) {
 
 const states=['consistent','mismatch','unverifiable'];
 const checks={actionOrder:'sceneAction',castContinuity:'appearance'};
-export function withContinuitySchema(schema) {
-  return {...schema,required:[...schema.required,...Object.keys(checks)],properties:{
-    ...schema.properties,actionOrder:{type:'string',enum:states},castContinuity:{type:'string',enum:states},
-  }};
+const referenceChecks={...checks,settingContinuity:'sceneAction'};
+const checksFor = job => reviewsSetting(job) ? referenceChecks : checks;
+export function withContinuitySchema(schema,job) {
+  const keys=Object.keys(checksFor(job));
+  const properties=Object.fromEntries(keys.map(key=>[key,{type:'string',enum:states}]));
+  return {...schema,required:[...schema.required,...keys],properties:{...schema.properties,...properties}};
 }
 
 // Fold these findings into existing failure categories for repair eligibility
-// and keep both observations on the receipt for replay and final delivery.
-export function takeContinuityDecision(decision) {
+// and keep each observation on the receipt for replay and final delivery.
+export function takeContinuityDecision(decision,job) {
   const observations={};
-  for (const [key,dimension] of Object.entries(checks)) {
+  for (const [key,dimension] of Object.entries(checksFor(job))) {
     const result=decision[key];
     need(states.includes(result) && states.includes(decision[dimension]));
     observations[key]=result;
@@ -99,12 +151,32 @@ export function takeContinuityDecision(decision) {
 export function validateContinuityDecision(job, receipt) {
   if (!reviewsContinuity(job)) return;
   const observations=receipt?.continuityDecision;
-  need(observations && Object.keys(observations).sort().join(',')==='actionOrder,castContinuity');
-  for (const [key,dimension] of Object.entries(checks)) {
+  const expected=checksFor(job);
+  need(observations && Object.keys(observations).sort().join(',')===Object.keys(expected).sort().join(','));
+  for (const [key,dimension] of Object.entries(expected)) {
     need(states.includes(receipt.decision?.[dimension]) && states.includes(observations[key]) && (observations[key]==='consistent'
       || receipt.decision?.[dimension]===observations[key] || receipt.decision?.[dimension]==='mismatch'));
   }
 }
 
-export const continuityInstructions = ' Evaluate actionOrder separately. Compare the earlier and preceding frames with the current samples in story order. A transfer, boarding, or other one-time act already completed must not start over. Mark a mismatch for a repeated exchange, a reset to the earlier owner or position, or performing an action reserved for another cut. In scene.staging.edit, before means reserved for a later cut and after identifies completed acts. A held result, a continuation of unfinished movement and an explicitly scripted repeat are allowed. For performanceOnly, the line can be performed with subtle gestures without a separate physical event.'
-  + ' For continuation verify the held outcome, including an object-only view, without demanding the original movement again. Compare castContinuity across all supplied earlier and current images for recurring roles, even across scene changes and without an approved portrait. Mark a mismatch for a different-looking performer, swapped role or unexplained appearance reset. In earlier images compare only the labeled shared roles where visible. Never require other people shown there to appear here. Respect a scripted change of age, period, location or wardrobe, an off-camera speaker, and object-only coverage. Earlier images are context, never a demand to reenact their action, copy the setting or identify a real person. Use consistent when a check does not apply. Use unverifiable when a required comparison lacks visible evidence.';
+// A scene boundary is not necessarily a location change. Label exactly
+// what the earlier image can establish, including for reverse angles.
+export function earlierFrameContext(job, shot, prior) {
+  const cast=visibleCast(job,shot), earlier=visibleCast(job,prior);
+  const reset=shot.staging?.references?.reset;
+  const sharedRoles=reset ? [] : earlier.filter(id=>cast.includes(id));
+  const sameSetting=!reset && !replacement(job,shot) && !replacement(job,prior)
+    && prior.staging?.references?.settingId===shot.staging?.references?.settingId;
+  const sharedRoleNames=job.manifest.screenplay.characters.filter(c=>sharedRoles.includes(c.id)).map(({id,name})=>({id,name}));
+  return {sameSetting,sharedRoles,sharedRoleNames,
+    ...(sameSetting && sharedRoles.length && sharedRoles.length===earlier.length ? {priorDirection:prior.visualBeat || prior.visual} : {})};
+}
+
+const continuityChecks = ' Evaluate actionOrder separately. Compare the earlier and preceding frames with the current samples in story order. A transfer, boarding, or other one-time act already completed must not start over. Mark a mismatch for a repeated exchange, a reset to the earlier owner or position, or performing an action reserved for another cut. In scene.staging.edit, before means reserved for a later cut and after identifies completed acts. A held result, a continuation of unfinished movement and an explicitly scripted repeat are allowed. For performanceOnly, the line can be performed with subtle gestures without a separate physical event.'
+  + ' For continuation verify the held outcome, including an object-only view, without demanding the original movement again. Compare castContinuity across all supplied earlier and current images for recurring roles, even across scene changes and without an approved portrait. Mark a mismatch for a different-looking performer, swapped role or unexplained appearance reset. In earlier images compare only the labeled shared roles where visible. Never require other people shown there to appear here. Respect a scripted change of age, period, location or wardrobe, an off-camera speaker, and object-only coverage.';
+const settingChecks = ' Compare the named roles in sharedRoleNames with the current cast. Check facial structure, apparent age, build, hairline, hairstyle, facial hair and clothing. An unexplained recast fails even if the costumes match. Do not compare people when sharedRoles is empty.'
+  + ' Evaluate settingContinuity within the current cut and against earlier or preceding images marked sameSetting true, including across scene boundaries and changes of cast. Ignore scenery in other locations and in approved portraits. Compare physical layout, architecture, terrain, fixed landmarks, vehicles, weather and lighting relative to the people and other landmarks. Mark mismatch for a replaced location or impossible change, such as a train moving to the opposite side of a platform with no change in viewpoint or action.'
+  + ' Allow camera movement, crops, reverse angles, depth of field, scripted movement, time changes and genuine location changes. A landmark may shift on screen with the viewpoint or fall outside an intentional close-up. Require visible evidence only for details that should be observable in this shot. Do not demand a wide view during a close-up. Never use an earlier image as a demand to reenact its action or identify a real person.';
+const conclusion = ' Use consistent when a check does not apply. Use unverifiable when a required comparison lacks visible evidence.';
+export const continuityInstructions = continuityChecks + ' Earlier images are context, never a demand to reenact their action, copy the setting or identify a real person.' + conclusion;
+export const referenceInstructions = continuityChecks + settingChecks + conclusion;

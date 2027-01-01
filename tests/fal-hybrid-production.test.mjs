@@ -332,7 +332,7 @@ test('routing capability requires four distinct qualified samples for the config
       commercialUseSource: 'https://fal.ai/models/' + endpoint,
     })) };
   const env = { FAL_ROUTED_VIDEO_KEY: 'fixture', FAL_BILLING_ACCOUNT: proof.account, FILM_ROUTING_QUALIFICATION: JSON.stringify(proof) };
-  assert.deepEqual(workerRoutingCapability(env), { engineRoutingVersion: 1, sceneSeparationVersion: 1, shotContinuityVersion: 1 });
+  assert.deepEqual(workerRoutingCapability(env), { engineRoutingVersion: 1, sceneSeparationVersion: 1, shotContinuityVersion: 1, visualReferenceVersion:1 });
   const auth = createRemoteProductionAuthorization({
     adapter: falProductionAdapter, env: { ...env, LINEAGE_WORKER_SECRET: digest('fixture') },
     fetchImpl: async (_, request) => {
@@ -340,6 +340,7 @@ test('routing capability requires four distinct qualified samples for the config
       assert.equal(body.engineRoutingVersion, 1);
       assert.equal(body.sceneSeparationVersion, 1);
       assert.equal(body.shotContinuityVersion, 1);
+      assert.equal(body.visualReferenceVersion, 1);
       assert.equal(Object.hasOwn(body, 'FAL_ROUTED_VIDEO_KEY'), false);
       return Response.json({ allowed: true });
     },

@@ -18,6 +18,8 @@ import { cutawayIdFor, cutawayInput, cutawayOperationIdentity } from './fal-poli
 import { seedanceCoverage, seedanceSpokenWords } from './seedance-pacing.mjs';
 import { cutCastIds, OBJECT_COVERAGE } from './seedance-cut-grounding.mjs';
 import { castLayout, castDirections } from './film-cast-appearance.mjs';
+import { visualDirections, usesVisualGuide, guideSources } from './film-visual-references.mjs';
+import { visualGuides } from './film-visual-guide-client.mjs';
 import { editDirection } from './shot-continuity.mjs';
 import { stagedSeedance, validateStagedCoverage } from './seedance-staging.mjs';
 import { trailerScoreWorkerSupports, usesTrailerScore } from './trailer-score.mjs';
@@ -83,7 +85,8 @@ function productionPlan(manifest, model, validatePrompts = true) {
       if (new Set(shot.characterIds).size !== shot.characterIds.length) invalid();
       const photoCount = manifest.productionPlan.shotContinuityVersion===1 ? castLayout(manifest,shot).images.length
         : manifest.screenplay.characters.filter(c => c.referencePhotoId !== undefined && cutCastIds(shot).includes(c.id)).length;
-      return { ...shot, seconds, endpoint: videoEndpoint(manifest, shot, photoCount) };
+      const anchors=(shot.staging?.references?.sources.length ?? 0)-guideSources(shot).length;
+      return { ...shot, seconds, endpoint: videoEndpoint(manifest, shot, photoCount+anchors) };
     }
     return { ...shot, seconds };
   });
@@ -309,7 +312,7 @@ export function startFrameInput(manifest, shot, references) {
     num_images: 1, limit_generations: true, enable_web_search: false };
 }
 
-function seedancePrompt(manifest, shot, characters) {
+function seedancePrompt(manifest, shot, characters, guides) {
   const grounding=shot.staging?.grounding;
   const edit=shot.staging?.edit;
   let photoIndex = 0;
@@ -334,6 +337,7 @@ function seedancePrompt(manifest, shot, characters) {
       `Photorealistic live-action ${manifest.style === 'Documentary' ? 'documentary' : 'cinema'}, ${manifest.era}. Scene: ${shot.title}.`,
       ...(!grounding || shot.providerContext ? [`Story context, silent: ${shot.providerContext?.filmContext ?? manifest.screenplay.logline}`] : []),
       ...cast, ...(photoIndex ? [VISUAL_CONTINUITY_DIRECTION] : []),
+      ...visualDirections(manifest,shot,guides),
       grounding?.objectOnly ? 'Frame only the scripted objects and surroundings; keep all people off camera.'
         : grounding ? 'Cast entries are identity references. Frame only the people required by this action in this setting, using their established faces, age and scripted wardrobe.'
         : 'Cast names identify performers. Use the same faces, age and scripted wardrobe throughout the scene.',
@@ -378,7 +382,7 @@ function seedancePrompt(manifest, shot, characters) {
   ].join('\n');
 }
 
-export function falShotInput(manifest, shot, model, references, startImageUrl) {
+export function falShotInput(manifest, shot, model, references, startImageUrl, visualFrames=[], guides=[]) {
   const plan = falPlan(manifest, model), selected = plan.shots.find(s => s.id === shot.id);
   if (!selected) invalid();
   if (manifest.productionPlan?.provider === 'seedance') {
@@ -388,7 +392,12 @@ export function falShotInput(manifest, shot, model, references, startImageUrl) {
     const photoIds = fixedCast ? castLayout(manifest,selected).images.map(c=>c.id)
       : cutCastIds(selected).filter(id => plan.characters.find(c => c.id === id).referencePhotoId !== undefined);
     const photos = photoIds.map(id => validatedPhotoDataUrl(references[id]));
-    const prompt = seedancePrompt(manifest, selected, plan.characters);
+    const expected=selected.staging?.references?.sources.length ?? 0;
+    const guided=guideSources(selected).length;
+    if (!Array.isArray(visualFrames) || visualFrames.length!==expected-guided
+      || !Array.isArray(guides) || guides.length!==guided) invalid();
+    for (const frame of visualFrames) photos.push(validatedPhotoDataUrl(frame));
+    const prompt = seedancePrompt(manifest, selected, plan.characters, guides);
     if (actionEndpoint(selected.endpoint)) return {
       prompt, duration: selected.seconds, resolution: '1080p', aspect_ratio: '16:9',
       ...(photos.length ? { image_urls: photos } : {}),
@@ -479,7 +488,9 @@ export function qualifiedFalRelease(value, model) {
 export function createFalProductionAdapter({ model = 'seedance', recipe = falRecipeVersion(model), reconcileOnly = false,
   qualification = model === 'seedance' ? loadSeedanceQualification() : falQualification,
   key = () => model === 'kling' ? process.env.FAL_KLING_KEY : process.env.FAL_KEY,
-  engineRoutingVersion, sceneSeparationVersion, shotContinuityVersion,
+  engineRoutingVersion, sceneSeparationVersion, shotContinuityVersion, visualReferenceVersion,
+  resolveVisualFrames = async (input,options) => (await import('./visual-reference-worker.mjs')).visualReferenceImages(input,options),
+  resolveGuides = visualGuides,
   client = createFalClient({ key, submissionEndpoints: [FAL_MODELS.seedance, FAL_MODELS.seedanceText, ...ROUTED_ENDPOINTS] }),
   fetchImpl = fetch, now = Date.now,
   pricing = createFalPricing({ key, fetchImpl, now }), normalizeReference = falReferenceData, read = readRecord, requireWorker = false,
@@ -489,6 +500,7 @@ export function createFalProductionAdapter({ model = 'seedance', recipe = falRec
   if (!['kling', 'wan', 'seedance'].includes(model)) invalid();
   if (sceneSeparationVersion !== undefined && (sceneSeparationVersion !== 1 || engineRoutingVersion !== 1 || model !== 'seedance')) invalid();
   if (shotContinuityVersion !== undefined && (shotContinuityVersion !== 1 || sceneSeparationVersion !== 1)) invalid();
+  if (visualReferenceVersion !== undefined && (visualReferenceVersion !== 1 || shotContinuityVersion !== 1)) invalid();
   const qualified = () => !reconcileOnly && qualifiedFalRelease(qualification, model);
   const hasKey = () => Boolean(typeof key === 'function' ? key() : key);
   const checkWorker = async (manifest, plan) => {
@@ -555,14 +567,22 @@ export function createFalProductionAdapter({ model = 'seedance', recipe = falRec
     if (!selected || providerJobId !== `fal-${identity}`) invalid();
     return { selected, identity };
   }
-  async function seedanceInput(manifest, shot, selected, characters) {
+  async function seedanceInput(manifest, shot, selected, characters, context) {
     falPlan(manifest, 'seedance');
     const references = {};
     for (const character of characters.filter(c => c.referencePhotoId !== undefined && cutCastIds(selected).includes(c.id))) {
       const original = await selectedPhoto(manifest, character, { read });
       references[character.id] = await normalizeKlingReference(original, { fetchImpl });
     }
-    return falShotInput(manifest, shot, 'seedance', references);
+    const source={ email:context.email, productionId:context.productionId, manifestHash:context.manifestHash, shotId:selected.id };
+    const frames=selected.staging?.references?.sources.length ? await resolveVisualFrames(source,
+      {read,fetchImpl,getReceipt:id=>client.get(id)}) : [];
+    if (guideSources(selected).length) {
+      const guided=selected.staging.references.sources.map(s=>usesVisualGuide(selected,s));
+      const guides=await resolveGuides({...source,manifest,frames:frames.filter((_,i)=>guided[i])},{read,fetchImpl});
+      return falShotInput(manifest, shot, 'seedance', references, undefined, frames.filter((_,i)=>!guided[i]), guides);
+    }
+    return falShotInput(manifest, shot, 'seedance', references, undefined, frames);
   }
   async function classifyPolicyShot(input) {
     const { selected, identity } = acceptedShot(input);
@@ -575,7 +595,7 @@ export function createFalProductionAdapter({ model = 'seedance', recipe = falRec
       || row.requestKey !== input.idempotencyKey || row.providerJobId !== input.providerJobId) return null;
     const saved = await client.get(identity);
     if (saved?.state !== 'failed' || saved.endpoint !== selected.endpoint || saved.identity !== identity) return null;
-    const body = await seedanceInput(manifest, shot, selected, manifest.screenplay.characters);
+    const body = await seedanceInput(manifest, shot, selected, manifest.screenplay.characters, input);
     return client.classifyPolicyReceipt({ identity, endpoint: selected.endpoint, account: email, input: body });
   }
   async function runApprovedCutaway(input, { alternativeId, authorizeReplacement } = {}) {
@@ -732,7 +752,7 @@ export function createFalProductionAdapter({ model = 'seedance', recipe = falRec
     }
     let result = prior;
     if (!result && seedanceFilm && !reconcileOnly) {
-      result = await operation(renderIdentity, renderEndpoint, await seedanceInput(manifest, shot, selected, plan.characters));
+      result = await operation(renderIdentity, renderEndpoint, await seedanceInput(manifest, shot, selected, plan.characters, input));
     }
     if (!result) {
     if (klingCharacterBindingVersion(manifest) === 1) {
@@ -859,6 +879,7 @@ export function createFalProductionAdapter({ model = 'seedance', recipe = falRec
     ...(engineRoutingVersion === 1 && model === 'seedance' ? { engineRoutingVersion } : {}),
     ...(sceneSeparationVersion === 1 ? { sceneSeparationVersion } : {}),
     ...(shotContinuityVersion === 1 ? { shotContinuityVersion } : {}),
+    ...(visualReferenceVersion === 1 ? { visualReferenceVersion } : {}),
     environment: 'production', outputHosts: FAL_MEDIA_HOSTS,
     get available() { return hasKey() && qualified(); },
     // The shared readiness contract uses qualityVerified for the technical
@@ -890,5 +911,5 @@ export function falAdapterForSavedProvider(provider, dependencies = {}) {
 }
 
 export const falProductionAdapter = createFalProductionAdapter({
-  requireWorker: true, engineRoutingVersion: 1, sceneSeparationVersion: 1, shotContinuityVersion: 1,
+  requireWorker: true, engineRoutingVersion: 1, sceneSeparationVersion: 1, shotContinuityVersion: 1, visualReferenceVersion: 1,
 });

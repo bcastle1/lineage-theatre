@@ -1,5 +1,6 @@
 import { cutGrounding } from './seedance-cut-grounding.mjs';
 import { exclusiveBounds, shotEdit } from './shot-continuity.mjs';
+import { buildVisualReferences } from './film-visual-references.mjs';
 import { FILM_DISCLOSURE, parsedAssemblyOverlays } from './film-overlays.mjs';
 import { stagedFilm as stagedSeedance } from './film-performance-review.mjs';
 
@@ -217,6 +218,8 @@ export function validateStagedCoverage(manifest) {
   const version=manifest?.productionPlan?.cutGroundingVersion;
   const separation=manifest?.productionPlan?.sceneSeparationVersion;
   const continuity=manifest?.productionPlan?.shotContinuityVersion;
+  const references=manifest?.productionPlan?.visualReferenceVersion;
+  if (references!==undefined && (references!==1 || continuity!==1)) bad();
   if (continuity!==undefined && (continuity!==1 || separation!==1)) bad();
   if (separation !== undefined && (separation !== 1 || version !== 2 || manifest.productionPlan.engineRoutingVersion !== 1)) bad();
   if (version!==undefined && (version!==2 || !stagedSeedance(manifest))) bad();
@@ -224,6 +227,7 @@ export function validateStagedCoverage(manifest) {
     if (manifest?.productionPlan?.stagingVersion!==undefined || manifest?.shots?.some(shot=>shot.staging!==undefined)) bad();
     return;
   }
+  const bindings=references===1 ? buildVisualReferences(manifest) : null;
   const byScene=new Map();
   for(const shot of manifest.shots){
     if(!Number.isSafeInteger(shot.sceneIndex)||shot.sceneIndex<0||!manifest.screenplay.scenes?.[shot.sceneIndex])bad();
@@ -245,6 +249,7 @@ export function validateStagedCoverage(manifest) {
     }
     const expected=stagedCoverage(shot,manifest.screenplay.characters,previous,cuts,continuity);
     if(version===2) expected.staging.grounding=cutGrounding(manifest,{...shot,...expected},previous);
+    if(bindings) expected.staging.references=bindings[index];
     if(shot.visualBeat!==expected.visualBeat || shot.coverage!==expected.coverage || JSON.stringify(shot.staging)!==JSON.stringify(expected.staging))bad();
   }
 }
