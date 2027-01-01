@@ -15,8 +15,9 @@ import { assembleFilm } from "./assemble-film.mjs";
 import { verifyPacedFilmSoundtrack } from './paced-film-speech.mjs';
 import { hasTrailerScoreRuntime } from './trailer-score.mjs';
 import { TRAILER_SCORE_VERSIONS } from '../api/_lib/trailer-score.mjs';
-import { pacedSeedance, verifiedPacedSpeechReceipt } from '../api/_lib/paced-speech-receipt.mjs';
+import { nativeAudioSource, pacedSeedance, verifiedPacedSpeechReceipt } from '../api/_lib/paced-speech-receipt.mjs';
 import { falProductionAdapter } from "../api/_lib/fal-production.mjs";
+import { workerRoutingCapability } from "../api/_lib/film-engine-routing.mjs";
 import { createRemoteProductionAuthorization } from "../api/_lib/remote-production-authorization.mjs";
 import { markFinishingFailure } from '../api/_lib/film-finishing-diagnostics.mjs';
 import { createFilmVisualReviewer } from './review-film-visuals.mjs';
@@ -86,8 +87,8 @@ export async function downloadProductionAudio(output, allowedHosts, { fetchImpl 
   return downloadProductionMedia(validateProviderAudio(output, allowedHosts), fetchImpl);
 }
 
-function checkedSeedanceAudio(report, hasInsert = false) {
-  return report?.audioReview?.passed === true && report.audioReview.source === (hasInsert ? 'seedance-and-studio' : 'seedance-native')
+function checkedSeedanceAudio(report, manifest, hasInsert = false) {
+  return report?.audioReview?.passed === true && report.audioReview.source === nativeAudioSource(manifest, hasInsert)
     && report.audioReview.verification === 'audio-decode-and-duration' && report.audioReview.transcriptVerified === false;
 }
 
@@ -96,7 +97,7 @@ export async function verifyPublishedFilm({ email, id, manifestHash, artifact, m
   verifiedMediaProfile(artifact);
   if (!artifact || artifact.technicalSample !== false || artifact.playable !== true || artifact.hasAudio !== true
     || manifest.productionPlan?.provider === 'seedance' && !(pacedSeedance(manifest)
-      ? verifiedPacedSpeechReceipt(artifact, manifest) : checkedSeedanceAudio(artifact))
+      ? verifiedPacedSpeechReceipt(artifact, manifest) : checkedSeedanceAudio(artifact, manifest))
     || artifact.manifestHash !== manifestHash || !/^[a-f0-9]{64}$/.test(artifact.sha256 || "")
     || artifact.pathname !== `production/media/${digest(email)}/${id}/${artifact.sha256}.mp4`
     || artifact.contentType !== "video/mp4" || !Number.isFinite(artifact.durationSeconds)
@@ -149,7 +150,7 @@ export function createWorkerAssembly({ adapter = unavailableMagicLightAdapter, f
       for (const [index, shot] of job.shots.entries()) {
         if (!await stillOwned()) throw finishingError("The worker claim expired.", "WORKER_CLAIM_EXPIRED");
         if (seedance && shot.output?.audio !== undefined)
-          throw finishingError('Seedance scenes require embedded provider audio.', 'NATIVE_AUDIO_REQUIRED');
+          throw finishingError('These scenes require embedded provider audio.', 'NATIVE_AUDIO_REQUIRED');
         const local = job.studioInsert?.shotId === shot.id;
         const bytes = local ? await readPackagedStudioInsert() : await downloadProductionClip(shot.output, adapter.outputHosts, { fetchImpl });
         if (shot.output.sha256 && sha256(bytes) !== shot.output.sha256)
@@ -219,7 +220,7 @@ export function createWorkerAssembly({ adapter = unavailableMagicLightAdapter, f
         if (size > MAX_BYTES || report.sizeBytes !== size || report.sha256 !== await studioEditFileHash(outputPath)
           || report.manifestHash !== job.manifestHash || !Number.isFinite(report.durationSeconds)
           || Math.abs(report.durationSeconds - job.manifest.targetDurationSeconds) > 1
-          || seedance && !checkedSeedanceAudio(report, Boolean(job.studioInsert))
+          || seedance && !checkedSeedanceAudio(report, job.manifest, Boolean(job.studioInsert))
           || report.hasAudio !== true || report.playable !== true || report.technicalSample !== false)
           throw finishingError('Assembly verification failed.', 'ASSEMBLY_REPORT_INVALID');
         if (pacedSeedance(job.manifest)) {
@@ -338,8 +339,9 @@ async function main() {
   const readiness = worker.readiness();
   await readPackagedStudioInsert();
   const scoreCapability = {trailerVersion:1,...(await hasTrailerScoreRuntime() ? {trailerScoreVersion:1,trailerScoreVersions:TRAILER_SCORE_VERSIONS} : {})};
+  const routing = workerRoutingCapability();
   if (args[0] === "--check") {
-    process.stdout.write(`${JSON.stringify({ available: readiness.available, provider: readiness.adapter, model: falProductionAdapter.model,...scoreCapability,
+    process.stdout.write(`${JSON.stringify({ available: readiness.available, provider: readiness.adapter, model: falProductionAdapter.model,...scoreCapability,...routing,
       recipe: falProductionAdapter.modelVersion, workerProtocol: 2, preRenderAuthorizationVersion: 1, studioReviewEditVersion: 1, studioInsertVersion: 1, pacedSpeechVersion: 1, stagingVersion: 1, cutGroundingVersion: 2,
       storageConfigured: Boolean(process.env.BLOB_READ_WRITE_TOKEN), gaps: readiness.gaps })}\n`);
     return;
@@ -350,7 +352,7 @@ async function main() {
   const heartbeat=async()=>{
     const old=await readRecord(healthPath);
     await writeRecord(healthPath, {
-      version: 1, ready: true, workerProtocol: 2,...scoreCapability, preRenderAuthorizationVersion: 1, partialCorrectionVersion: 1, partialCorrectionRetryVersion: 1, narrationSuccessorVersion: 1, sceneContextSuccessorVersion: 1, model: falProductionAdapter.model, recipe: falProductionAdapter.modelVersion,
+      version: 1, ready: true, workerProtocol: 2,...scoreCapability,...routing, preRenderAuthorizationVersion: 1, partialCorrectionVersion: 1, partialCorrectionRetryVersion: 1, narrationSuccessorVersion: 1, sceneContextSuccessorVersion: 1, model: falProductionAdapter.model, recipe: falProductionAdapter.modelVersion,
       referencePhotoVersion: 1, deliveryChecksVersion: 1, visualChecksVersion: 1, studioReviewEditVersion: 1, studioInsertVersion: 1, pacedSpeechVersion: 1, stagingVersion: 1, cutGroundingVersion: 2, checkedAt: new Date().toISOString(),
     }, old?.etag);
   };

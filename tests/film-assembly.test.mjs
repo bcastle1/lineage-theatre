@@ -136,6 +136,20 @@ test("real FFmpeg verifies native profiles and separate reviewed audio", { skip:
       assert.equal(report.sizeBytes, (await stat(outputPath)).size);
     });
 
+    await t.test('routed clips retain 1080p embedded audio and reject separate tracks', async () => {
+      const path = join(root, 'routed-clip.mp4'), outputPath = join(root, 'routed-film.mp4');
+      await run(['-v', 'error', '-n', '-i', silent1080, '-i', audio, '-t', '1', '-c:v', 'copy', '-c:a', 'aac', path]);
+      const input = inputFor([{ path }]);
+      input.manifest.productionPlan = { provider: 'seedance', pacingVersion: 1, stagingVersion: 1, engineRoutingVersion: 1 };
+      input.manifestHash = createHash('sha256').update(JSON.stringify(input.manifest)).digest('hex');
+      const report = await assembleFilm({ ...input, ffmpeg, outputPath });
+      assert.equal(report.hasAudio, true);
+      assert.deepEqual(report.audioReview, { passed: true, source: 'routed-native',
+        verification: 'audio-decode-and-duration', transcriptVerified: false });
+      input.clips[0].audioPath = audio;
+      await assert.rejects(assembleFilm({ ...input, ffmpeg, outputPath: join(root, 'routed-sidecar.mp4') }), /embedded audio/);
+    });
+
     await t.test('the saved over-action title and smaller date caption are both visible in real assembled frames', async () => {
       const input = inputFor([{ path: silent1080, audioPath: audio }]);
       input.manifest.shots[0].visual = 'A fictional green test background. Title over action: A Fictional Garden. Smaller caption: 1950–1953.';

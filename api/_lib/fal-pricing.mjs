@@ -1,7 +1,15 @@
 import { FAL_MODELS } from './fal-client.mjs';
 
 const seedanceBase = { unit: '1000 tokens', base: 0.0214 };
+const seedance26Base = { unit: '1000 tokens', base: 0.0234, rate: 'videoMicroUsdPerSecond' };
+const kling45Base = { unit: 'seconds', base: 0.246, rate: 'actionMicroUsdPerSecond' };
 const reviewed = {
+  hybrid: {
+    endpoints: { seedance26: seedance26Base, seedance26Text: seedance26Base, kling45: kling45Base, kling45Text: kling45Base },
+    // The Seedance allowance covers native audio at 1080p. Kling bills generated seconds directly.
+    videoMicroUsdPerSecond: 1_300_000, actionMicroUsdPerSecond: 246_000, referenceMicroUsd: 0,
+    pricingVersion: 'seedance-2.6-kling-4.5-preview-1080p-native-audio-v1',
+  },
   seedance: {
     endpoints: { seedance: seedanceBase, seedanceText: seedanceBase },
     // Both US endpoints publish a 1080p rate of $0.0234 per 1,000 tokens
@@ -17,7 +25,25 @@ const reviewed = {
     pricingVersion: 'kling-o3-native-audio-4k-reference-20261020',
   },
 };
-export function createFalPricing({ key = model => model === 'seedance' ? process.env.FAL_KEY : process.env.FAL_KLING_KEY, fetchImpl = fetch, now = Date.now } = {}) {
+const hybridRateFields = new Map(Object.entries(reviewed.hybrid.endpoints).map(([name, profile]) => [FAL_MODELS[name], profile.rate]));
+
+// Bill generated seconds (including edit handles) and round to cents once for the whole film.
+export function hybridCostCents(shots, rates) {
+  if (!Array.isArray(shots) || shots.length === 0) throw new Error('A hybrid quote needs production shots.');
+  let total = 0;
+  for (const shot of shots) {
+    const field = hybridRateFields.get(shot?.endpoint);
+    if (!field || typeof shot?.endpoint !== 'string' || !Number.isSafeInteger(shot.seconds) || shot.seconds <= 0)
+      throw new Error('Invalid hybrid production shot.');
+    const rate = rates?.[field];
+    if (!Number.isSafeInteger(rate) || rate <= 0) throw new Error('Invalid hybrid production rate.');
+    total += shot.seconds * rate;
+    if (!Number.isSafeInteger(total)) throw new Error('Invalid hybrid production cost.');
+  }
+  return Math.ceil(total / 10_000);
+}
+
+export function createFalPricing({ key = model => model === 'kling' ? process.env.FAL_KLING_KEY : process.env.FAL_KEY, fetchImpl = fetch, now = Date.now } = {}) {
   let cached;
   return async model => {
     if (!Object.hasOwn(reviewed, model)) throw new Error('No reviewed price for this video model.');
@@ -42,6 +68,7 @@ export function createFalPricing({ key = model => model === 'seedance' ? process
       cached = { model, until: now() + 60000 };
     }
     return { videoMicroUsdPerSecond: profile.videoMicroUsdPerSecond, referenceMicroUsd: profile.referenceMicroUsd,
+      ...(model === 'hybrid' ? { actionMicroUsdPerSecond: profile.actionMicroUsdPerSecond } : {}),
       pricingVersion: profile.pricingVersion, expiresAt: new Date(now() + 24 * 3600000).toISOString() };
   };
 }

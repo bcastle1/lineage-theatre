@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
 import { verifyPacedFilmSoundtrack } from '../scripts/paced-film-speech.mjs';
 import { verifiedPacedSpeechReceipt } from '../api/_lib/paced-speech-receipt.mjs';
+import { STUDIO_INSERT_ASSET } from '../api/_lib/studio-insert-asset.mjs';
 import { makeDialoguePerformance, measureRetainedDialogue, selectStagedRepairs } from '../scripts/dialogue-performance.mjs';
 import { verifyFilmMedia } from '../scripts/assemble-film.mjs';
 import { synthesizePacedSoundtrack } from '../scripts/rebuild-film-soundtrack.mjs';
@@ -44,6 +45,38 @@ test('native visible performance binds the named speaker, actual speech interval
   assert.throws(()=>makeDialoguePerformance({manifest,manifestHash,index:0,visualReview:visuals,source:'native-pair',timed:late}));
   const wrong=structuredClone(visuals);wrong.shots[0].performance.speakers[0].id='a different speaker';
   assert.throws(()=>makeDialoguePerformance({manifest,manifestHash,index:0,visualReview:wrong,source:'native-pair',timed:words}));
+});
+
+test('native speech sources are bound to the approved routing version and reviewed studio insert',async t=>{
+  const work=await mkdtemp(join(tmpdir(),'dialogue-routing-'));t.after(()=>rm(work,{recursive:true,force:true}));
+  const bytes=Buffer.from('synthetic routed audio fixture'),outputPath=join(work,'film.mp4');await writeFile(outputPath,bytes);
+  const checks={transcribe:async()=>[{text:'Look at the sky.',words},'The garden is green.',null],build:()=>assert.fail()};
+  const cases=[
+    {source:'seedance-native'}, {source:'seedance-and-studio',insert:true},
+    {source:'routed-native',routed:true}, {source:'routed-and-studio',routed:true,insert:true}
+  ];
+  for(const {source,routed,insert} of cases){
+    const plan=structuredClone(manifest);
+    if(routed) plan.productionPlan.engineRoutingVersion=1;
+    const mh=jhash(plan),visualReview={passed:true,manifestHash:mh,shots:plan.shots.map((s,i)=>picture(s,i,mh))};
+    if(insert) visualReview.shots[2].studioInsert={role:'current',shotId:'end',assetId:STUDIO_INSERT_ASSET.id,
+      sha256:STUDIO_INSERT_ASSET.sha256,grantHash:hash('insert approval')};
+    const report={manifestHash:mh,sha256:hash(bytes),sizeBytes:bytes.length,audioReview:{source}};
+    const args={manifest:plan,manifestHash:mh,work,outputPath,report,stillOwned:async()=>true,visualReview};
+    const result=await verifyPacedFilmSoundtrack(args,checks);
+    assert.equal(result.audioReview.source,source);
+    assert.equal(result.audioReview.cuts[0].performance.source,'native-pair');
+    for(const {source:candidate} of cases){
+      const audioReview={...result.audioReview,source:candidate};
+      assert.equal(verifiedPacedSpeechReceipt({...result,audioReview},plan),candidate===source);
+    }
+    report.audioReview.source=routed ? 'seedance-native' : 'routed-native';
+    await assert.rejects(verifyPacedFilmSoundtrack(args,checks));
+    if(insert){
+      visualReview.shots[2].studioInsert.sha256=hash('wrong insert');
+      assert.equal(verifiedPacedSpeechReceipt(result,plan),false);
+    }
+  }
 });
 
 test('a genuine offscreen cut can be voiced locally while a visible or unverified mouth cannot',()=>{

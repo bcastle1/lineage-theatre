@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import { markFinishingFailure } from '../api/_lib/film-finishing-diagnostics.mjs';
 import { standardFilmVoices, constructionFiles } from './automatic-film-soundtrack.mjs';
 import { synthesizePacedSoundtrack } from './rebuild-film-soundtrack.mjs';
-import { pacedSeedance, expectedPacedCut, verifiedPacedSpeechReceipt, canonicalSpeech, pacedSpeechMethod,
+import { pacedSeedance, nativeAudioSource, expectedPacedCut, verifiedPacedSpeechReceipt, canonicalSpeech, pacedSpeechMethod,
   pacedNameTokens, speechWordHash, speechSequenceHash, verifiedTrailerOpening, verifiedTrailerEndCard } from '../api/_lib/paced-speech-receipt.mjs';
 import { exactNamePhonemes } from './repair-name-proof.mjs';
 import { verifyFilmMedia } from './assemble-film.mjs';
@@ -134,6 +134,9 @@ export async function verifyPacedFilmSoundtrack({ manifest, manifestHash, report
     measure = measureRetainedDialogue, prepareScore = createTrailerScore } = {}) {
   if (!pacedSeedance(manifest) || jsonHash(manifest) !== manifestHash || report.manifestHash !== manifestHash
     || !isHash(report.sha256)) throw failure('SPEECH_SHOT_INVALID');
+  const nativeSource = nativeAudioSource(manifest, visualReview?.shots?.some(shot => shot.studioInsert?.role === 'current'));
+  if (report.audioReview && report.audioReview.source !== nativeSource && report.audioReview.source !== 'local-authored')
+    throw failure('SPEECH_SHOT_INVALID');
   if (!await stillOwned()) throw failure('WORKER_CLAIM_EXPIRED');
   const expected = manifest.shots.map(shot => expectedPacedCut(manifest, shot));
   if (!verifiedTrailerEndCard(report.trailerEndCard,manifest)) throw failure('SPEECH_SHOT_INVALID');
@@ -293,7 +296,7 @@ export async function verifyPacedFilmSoundtrack({ manifest, manifestHash, report
   if ((await stat(outputPath)).size !== verified.sizeBytes || await studioEditFileHash(outputPath) !== verified.sha256)
     throw failure('SPEECH_AUDIO_EDIT_FAILED');
   const result = { ...verified, ...(staged ? {visualReview}:{}), audioReview: { version: 1, passed: true,
-    source: repair ? 'local-authored' : report.audioReview?.source === 'seedance-and-studio' ? 'seedance-and-studio' : 'seedance-native',
+    source: repair ? 'local-authored' : nativeSource,
     verification: pacedSpeechMethod, transcriptVerified: true, recognizer: 'faster-whisper', manifestHash,
     artifactSha256: verified.sha256, originalArtifactSha256: first.media.sha256, providerGenerationCalls: 0, cuts, repair,
     ...(selected.proof ? {trailerScore:selected.proof} : {}),

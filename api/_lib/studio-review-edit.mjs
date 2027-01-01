@@ -1,6 +1,7 @@
 import { list } from '@vercel/blob';
 import { digest, readRecord } from './auth.mjs';
-import { FAL_MEDIA_HOSTS, FAL_MODELS, falMediaUrl, falRequestPath } from './fal-client.mjs';
+import { FAL_MEDIA_HOSTS, falMediaUrl, falRequestPath } from './fal-client.mjs';
+import { textEndpoint } from './film-engine-routing.mjs';
 import { falPlan, falShotInput } from './fal-production.mjs';
 import { SEEDANCE_RECIPE_VERSION } from './fal-qualification.mjs';
 import { storedFinishingFailure } from './film-finishing-diagnostics.mjs';
@@ -123,7 +124,7 @@ async function verifyNativeSource(job, shot, row, read) {
     && typeof provider.requestId==='string' && provider.requestId.length>0 && video?.url
     && falMediaUrl(video.url)===row.output.url && row.output.contentType==='video/mp4'
     && (!video.file_size || video.file_size===row.output.sizeBytes));
-  if (contract.endpoint===FAL_MODELS.seedanceText) need(provider.inputHash===sha(falShotInput(job.manifest,contract,'seedance',{})));
+  if (textEndpoint(contract.endpoint)) need(provider.inputHash===sha(falShotInput(job.manifest,contract,'seedance',{})));
   return sha(provider);
 }
 

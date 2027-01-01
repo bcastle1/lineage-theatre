@@ -489,7 +489,9 @@ export function createProductionWorkerHandler({ env = process.env, paymentServic
         'email,manifestHash,model,orderId,partialCorrectionVersion,preparedId,recipe,workerProtocol',
         'email,manifestHash,model,orderId,partialCorrectionRetryVersion,partialCorrectionVersion,preparedId,recipe,workerProtocol',
         'email,manifestHash,model,narrationSuccessorVersion,orderId,partialCorrectionRetryVersion,partialCorrectionVersion,preparedId,recipe,workerProtocol',
-        'email,manifestHash,model,narrationSuccessorVersion,orderId,partialCorrectionRetryVersion,partialCorrectionVersion,preparedId,recipe,sceneContextSuccessorVersion,workerProtocol'].includes(Object.keys(body).filter(field => !originalFields.includes(field)).sort().join(','))
+        'email,manifestHash,model,narrationSuccessorVersion,orderId,partialCorrectionRetryVersion,partialCorrectionVersion,preparedId,recipe,sceneContextSuccessorVersion,workerProtocol',
+        'email,engineRoutingVersion,manifestHash,model,narrationSuccessorVersion,orderId,partialCorrectionRetryVersion,partialCorrectionVersion,preparedId,recipe,sceneContextSuccessorVersion,workerProtocol'].includes(Object.keys(body).filter(field => !originalFields.includes(field)).sort().join(','))
+        || ('engineRoutingVersion' in body && body.engineRoutingVersion !== 1)
         || ('partialCorrectionVersion' in body && body.partialCorrectionVersion !== 1)
         || ('partialCorrectionRetryVersion' in body && body.partialCorrectionRetryVersion !== 1)
         || ('narrationSuccessorVersion' in body && body.narrationSuccessorVersion !== 1)
@@ -505,6 +507,10 @@ export function createProductionWorkerHandler({ env = process.env, paymentServic
         || (continuation && (ticket.authorizationKind !== PRERENDER_FLOW || ticket.lease.token !== body.ticketLeaseToken)))
         return json(res, 409, { code: 'WORKER_QUEUE_REQUIRED' });
       const job = (await read(productionJobPath(body.email, body.preparedId)))?.value;
+      const plan = job?.manifest?.productionPlan;
+      if (plan && Object.hasOwn(plan, 'engineRoutingVersion')
+        && (plan.engineRoutingVersion !== 1 || body.engineRoutingVersion !== 1))
+        return json(res, 409, { code: 'WORKER_ENGINE_ROUTING_REQUIRED' });
       if (job?.partialCorrection && body.partialCorrectionVersion !== 1)
         return json(res, 409, { code: 'WORKER_PARTIAL_CORRECTION_REQUIRED' });
       if (job?.partialCorrectionRetry && body.partialCorrectionRetryVersion !== 1)

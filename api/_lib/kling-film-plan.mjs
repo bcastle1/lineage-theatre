@@ -15,13 +15,18 @@ export function planKlingShots(manifest, { visualContinuity = true, characterBin
 }
 
 export function savedSeedancePlanningOptions(manifest) {
-  return { pacingVersion: manifest.productionPlan?.pacingVersion ?? 0, stagingVersion: manifest.productionPlan?.stagingVersion ?? 0,
+  if (Object.hasOwn(manifest.productionPlan ?? {}, 'engineRoutingVersion') && manifest.productionPlan.engineRoutingVersion !== 1)
+    throw new Error('Unsupported film engine routing version.');
+  return { ...(manifest.productionPlan?.engineRoutingVersion === 1 ? { engineRoutingVersion: 1 } : {}),
+    pacingVersion: manifest.productionPlan?.pacingVersion ?? 0, stagingVersion: manifest.productionPlan?.stagingVersion ?? 0,
     ...(manifest.productionPlan?.stagingVersion === 1 ? {cutGroundingVersion: manifest.productionPlan.cutGroundingVersion ?? 0,
       trailerScoreVersion: manifest.productionPlan.trailerScoreVersion ?? 0, trailerVersion: manifest.productionPlan.trailerVersion ?? 0} : {}) };
 }
 
 export function planSeedanceShots(manifest, { pacingVersion = 1, stagingVersion = pacingVersion, cutGroundingVersion = stagingVersion ? 2 : 0,
-  trailerScoreVersion = 0, trailerVersion = 0, screenplayText } = {}) {
+  trailerScoreVersion = 0, trailerVersion = 0, screenplayText, engineRoutingVersion = 0 } = {}) {
+  if (![0, 1].includes(engineRoutingVersion) || (engineRoutingVersion && !stagingVersion))
+    throw new Error('Unsupported film engine routing version.');
   if (![0,1].includes(pacingVersion) || ![0,1].includes(stagingVersion) || stagingVersion>pacingVersion || ![0,2].includes(cutGroundingVersion) || (cutGroundingVersion && !stagingVersion))
     throw new Error('Unsupported Seedance staging or pacing version.');
   if (trailerScoreVersion !== 0 && (!TRAILER_SCORE_VERSIONS.includes(trailerScoreVersion) || !stagingVersion || !trailerScoreEligible(manifest)))
@@ -29,6 +34,8 @@ export function planSeedanceShots(manifest, { pacingVersion = 1, stagingVersion 
   if (![0,1].includes(trailerVersion) || trailerVersion && (!stagingVersion || !trailerFormatEligible(manifest))) throw new Error('Unsupported trailer format.');
   const source = trailerVersion && !manifest.productionPlan ? applyTrailerFormat(manifest) : manifest;
   const planned = planShots(source, 'seedance', { visualContinuity: true, characterBinding: false, pacingVersion, stagingVersion, cutGroundingVersion, trailerScoreVersion, trailerVersion, screenplayText });
+  // The route is part of the immutable manifest hash, not a runtime preference.
+  if (engineRoutingVersion && !manifest.productionPlan) planned.productionPlan.engineRoutingVersion = engineRoutingVersion;
   validateTrailerFormat(planned);
   return planned;
 }

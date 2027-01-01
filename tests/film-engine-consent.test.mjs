@@ -1,0 +1,61 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { digest } from '../api/_lib/auth.mjs';
+import { FAL_MODELS } from '../api/_lib/fal-client.mjs';
+import { createFalProductionAdapter, falPlan, falProductionAdapter } from '../api/_lib/fal-production.mjs';
+import { createFilmProductionService, fictionalOperatorProject } from '../api/_lib/film-production.mjs';
+
+const email = 'studio@example.invalid';
+const routes = job => falPlan(job.manifest, 'seedance').shots.map(shot => shot.endpoint);
+
+function fixture() {
+  const records = new Map(), project = fictionalOperatorProject();
+  project.scenes[1].narration = '';
+  const request = { email, project, preparationConsent: true, idempotencyKey: 'fictional-preparation-001' };
+  const service = adapter => createFilmProductionService({ adapter, now: () => Date.parse('2026-12-01T00:00:00Z'),
+    readRecordImpl: async path => structuredClone(records.get(path) ?? null),
+    writeRecordImpl: async (path, value) => {
+      assert.ok(!records.has(path), 'A retry must never replace a saved plan');
+      records.set(path, { value: structuredClone(value), etag: 'initial' });
+    } });
+  return { request, records, current: service(falProductionAdapter), legacy: service(createFalProductionAdapter()) };
+}
+
+test('a new customer plan needs both preparation consent and the current processing notice', async () => {
+  const { request, current, records } = fixture();
+  await assert.rejects(current.prepare({ ...request, preparationConsent: false, engineRoutingVersion: 1 }),
+    { status: 400, code: 'INVALID_PRODUCTION_REQUEST' });
+  for (const engineRoutingVersion of [undefined, null, false, true, 0, '1', 2]) {
+    await assert.rejects(current.prepare({ ...request, engineRoutingVersion }),
+      { status: 409, code: 'FILM_PROCESSING_CONSENT_REQUIRED' });
+  }
+  assert.equal(records.size, 0);
+  const approved = { ...request, engineRoutingVersion: 1 };
+  const saved = await current.prepare(approved);
+  const job = await current.getPrepared({ email, id: saved.id });
+  assert.equal(job.preparationConsentAt, saved.createdAt);
+  assert.equal(job.manifest.productionPlan.engineRoutingVersion, 1);
+  assert.equal(saved.manifestHash, digest(JSON.stringify(job.manifest)));
+  assert.deepEqual(routes(job), [FAL_MODELS.seedance26Text, FAL_MODELS.kling45Text, FAL_MODELS.seedance26Text]);
+  for (const shot of job.shots) assert.equal(shot.requestKey, digest([saved.id, saved.manifestHash, shot.id].join(':')));
+  assert.deepEqual(await current.prepare(approved), saved);
+  assert.equal(records.size, 1);
+});
+
+test('retrying an earlier preparation preserves its original routes even after a new disclosure', async () => {
+  const { request, legacy, current, records } = fixture();
+  const saved = await legacy.prepare(request), original = await legacy.getPrepared({ email, id: saved.id });
+  assert.ok(!Object.hasOwn(original.manifest.productionPlan, 'engineRoutingVersion'));
+  assert.deepEqual(routes(original), Array(3).fill(FAL_MODELS.seedanceText));
+  assert.deepEqual(await current.prepare(request), saved);
+  assert.deepEqual(await current.prepare({ ...request, engineRoutingVersion: 1 }), saved);
+  assert.deepEqual(await current.getPrepared({ email, id: saved.id }), original);
+  const fresh = await current.prepare({ ...request, idempotencyKey: 'fictional-preparation-002', engineRoutingVersion: 1 });
+  const next = await current.getPrepared({ email, id: fresh.id });
+  assert.notEqual(fresh.manifestHash, saved.manifestHash);
+  assert.deepEqual(next.provider, original.provider);
+  assert.deepEqual(routes(next), [FAL_MODELS.seedance26Text, FAL_MODELS.kling45Text, FAL_MODELS.seedance26Text]);
+  delete next.manifest.productionPlan.engineRoutingVersion;
+  assert.deepEqual(next.manifest, original.manifest);
+  assert.equal(records.size, 2);
+});

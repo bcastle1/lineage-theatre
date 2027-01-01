@@ -1,9 +1,10 @@
 import { digest, readRecord, userPath } from './auth.mjs';
 import { isOwner, OWNER_EMAIL } from './access.mjs';
-import { createFalClient, FAL_MODELS, FAL_MEDIA_HOSTS, falMediaUrl } from './fal-client.mjs';
+import { createFalClient, FAL_MODELS, FAL_MEDIA_HOSTS, falMediaUrl, ROUTED_ENDPOINTS } from './fal-client.mjs';
+import { routedFilm, videoEndpoint, actionEndpoint, replacementEndpoint } from './film-engine-routing.mjs';
 import { heartbeatSupports } from './worker-models.mjs';
 import { falQualification, loadSeedanceQualification, qualifiedSeedanceRelease, SEEDANCE_RECIPE_VERSION } from './fal-qualification.mjs';
-import { createFalPricing } from './fal-pricing.mjs';
+import { createFalPricing, hybridCostCents } from './fal-pricing.mjs';
 import { falReferenceData, klingReferenceData } from './fal-reference.mjs';
 import { REALISTIC_FILM_DIRECTION, realisticCreativeText } from './film-visual-style.mjs';
 import { productionPhotoData, validateProductionPhotoBinding, validatedPhotoDataUrl } from './production-photo-reference.mjs';
@@ -33,6 +34,7 @@ export class FalProductionPlanError extends Error {
 }
 
 function productionPlan(manifest, model, validatePrompts = true) {
+  const routed = routedFilm(manifest);
   const seedancePlan = manifest?.productionPlan?.provider === 'seedance';
   if (seedancePlan && (model !== 'seedance' || manifest.productionPlan.version !== 1
     || manifest.productionPlan.visualContinuityVersion !== 1 || manifest.productionPlan.characterBindingVersion !== undefined
@@ -77,8 +79,8 @@ function productionPlan(manifest, model, validatePrompts = true) {
     if (shot.characterIds.some(id => !manifest.screenplay.characters.some(c => c.id === id))) invalid();
     if (seedancePlan) {
       if (new Set(shot.characterIds).size !== shot.characterIds.length) invalid();
-      const usesPhotos = manifest.screenplay.characters.some(c => c.referencePhotoId !== undefined && cutCastIds(shot).includes(c.id));
-      return { ...shot, seconds, endpoint: usesPhotos ? FAL_MODELS.seedance : FAL_MODELS.seedanceText };
+      const photoCount = manifest.screenplay.characters.filter(c => c.referencePhotoId !== undefined && cutCastIds(shot).includes(c.id)).length;
+      return { ...shot, seconds, endpoint: videoEndpoint(manifest, shot, photoCount) };
     }
     return { ...shot, seconds };
   });
@@ -99,7 +101,7 @@ function productionPlan(manifest, model, validatePrompts = true) {
     validateVisualContinuity(manifest);
     for (const shot of shots) seedancePrompt(manifest, shot, characters);
   }
-  return { model, endpoint: FAL_MODELS[model], shots, characters,
+  return { model, endpoint: routed ? null : FAL_MODELS[model], shots, characters,
     generatedSeconds: shots.reduce((sum, shot) => sum + shot.seconds, 0),
     referenceCount: seedancePlan ? 0 : characters.filter(c => c.referencePhotoId === undefined).length
       + (klingCharacterBindingVersion(manifest) >= 2 ? characters.length : 0)
@@ -380,7 +382,12 @@ export function falShotInput(manifest, shot, model, references, startImageUrl) {
     // the same order as the prompt. Other characters use the saved screenplay.
     const photos = cutCastIds(selected).filter(id => plan.characters.find(c => c.id === id).referencePhotoId !== undefined)
       .map(id => validatedPhotoDataUrl(references[id]));
-    return { prompt: seedancePrompt(manifest, selected, plan.characters), resolution: '1080p', aspect_ratio: '16:9',
+    const prompt = seedancePrompt(manifest, selected, plan.characters);
+    if (actionEndpoint(selected.endpoint)) return {
+      prompt, duration: selected.seconds, resolution: '1080p', aspect_ratio: '16:9',
+      ...(photos.length ? { image_urls: photos } : {}),
+    };
+    return { prompt, resolution: '1080p', aspect_ratio: '16:9',
       duration: String(selected.seconds), generate_audio: true, codec: 'H264', output_format: 'mp4', bitrate_mode: 'high',
       ...(photos.length ? { task: 'reference', image_urls: photos,
         seed: parseInt(digest(`${manifest.filmId}:${shot.id}`).slice(0, 7), 16) } : {}) };
@@ -465,7 +472,9 @@ export function qualifiedFalRelease(value, model) {
 
 export function createFalProductionAdapter({ model = 'seedance', recipe = falRecipeVersion(model), reconcileOnly = false,
   qualification = model === 'seedance' ? loadSeedanceQualification() : falQualification,
-  key = () => model === 'kling' ? process.env.FAL_KLING_KEY : process.env.FAL_KEY, client = createFalClient({ key }), fetchImpl = fetch, now = Date.now,
+  key = () => model === 'kling' ? process.env.FAL_KLING_KEY : process.env.FAL_KEY,
+  engineRoutingVersion, client = createFalClient({ key, submissionEndpoints: [FAL_MODELS.seedance, FAL_MODELS.seedanceText, ...ROUTED_ENDPOINTS] }),
+  fetchImpl = fetch, now = Date.now,
   pricing = createFalPricing({ key, fetchImpl, now }), normalizeReference = falReferenceData, read = readRecord, requireWorker = false,
   selectedPhoto = productionPhotoData, normalizeKlingReference = klingReferenceData,
   validateStartFrame = createRemoteStartFrameReview({ fetchImpl }),
@@ -487,6 +496,8 @@ export function createFalProductionAdapter({ model = 'seedance', recipe = falRec
         throw new Error('Film appearance and wardrobe checks are being updated. Please try again shortly.');
       if (paced && heartbeat.pacedSpeechVersion !== 1)
         throw new Error('Film dialogue checks are being updated. Please try again shortly.');
+      if (routedFilm(manifest) && heartbeat.engineRoutingVersion !== 1)
+        throw new Error('Film engine checks are being updated. Please try again shortly.');
       if ((stagedSeedance(manifest) && heartbeat.stagingVersion!==1)
         || (manifest.productionPlan?.cutGroundingVersion===2 && heartbeat.cutGroundingVersion!==2)
         || (manifest.productionPlan?.trailerVersion===1 && heartbeat.trailerVersion!==1)
@@ -502,10 +513,12 @@ export function createFalProductionAdapter({ model = 'seedance', recipe = falRec
     requireActiveKlingCharacterBinding(manifest);
     if (!qualified() || model === 'seedance' && manifest.productionPlan?.provider !== 'seedance') invalid();
     await checkWorker(manifest, plan);
-    const rates = await pricing(model);
+    const routed = routedFilm(manifest);
+    const rates = await pricing(routed ? 'hybrid' : model);
     if (!Number.isSafeInteger(rates.videoMicroUsdPerSecond) || rates.videoMicroUsdPerSecond <= 0
       || !Number.isSafeInteger(rates.referenceMicroUsd) || (model === 'seedance' ? rates.referenceMicroUsd !== 0 : rates.referenceMicroUsd <= 0)
       || !Number.isFinite(Date.parse(rates.expiresAt)) || Date.parse(rates.expiresAt) <= now()) invalid();
+    if (routed) return { rates, cents: hybridCostCents(plan.shots, rates) };
     return { rates, cents: Math.ceil((plan.generatedSeconds * rates.videoMicroUsdPerSecond
       + plan.referenceCount * rates.referenceMicroUsd) / 10_000) };
   };
@@ -563,11 +576,12 @@ export function createFalProductionAdapter({ model = 'seedance', recipe = falRec
     const { selected, identity } = acceptedShot(input);
     const shot = input.manifest.shots.find(row => row.id === selected.id);
     if (!shot) invalid();
-    const body = cutawayInput(selected.seconds, alternativeId, shot), operationIdentity = cutawayOperationIdentity(identity, alternativeId);
+    const routed = routedFilm(input.manifest), endpoint = replacementEndpoint(input.manifest);
+    const body = cutawayInput(selected.seconds, alternativeId, shot, routed), operationIdentity = cutawayOperationIdentity(identity, alternativeId);
     const recovery = { alternativeId, originalIdentity: identity, sourceIdentity: proof.sourceIdentity, sourceRequestId: proof.sourceRequestId,
       fingerprint: proof.fingerprint, operationIdentity, inputHash: digest(JSON.stringify(body)) };
     let saved = await client.get(operationIdentity);
-    const matches = receipt => receipt?.identity === operationIdentity && receipt.endpoint === FAL_MODELS.seedanceText
+    const matches = receipt => receipt?.identity === operationIdentity && receipt.endpoint === endpoint
       && receipt.inputHash === recovery.inputHash;
     if (saved && !matches(saved)) invalid();
     if (saved && saved.state !== 'awaiting-authorization') {
@@ -577,13 +591,14 @@ export function createFalProductionAdapter({ model = 'seedance', recipe = falRec
       await checkWorker(manifest, productionPlan(manifest, model, false));
       // This is the reviewed maximum per generated second at native 1080p.
       // Only the one independent shot is quoted, never the original film.
-      const rates = await pricing(model);
+      const rates = await pricing(routed ? 'hybrid' : model);
       if (!Number.isSafeInteger(rates?.videoMicroUsdPerSecond) || rates.videoMicroUsdPerSecond <= 0
         || rates.referenceMicroUsd !== 0 || !(Date.parse(rates.expiresAt) > now())) invalid();
-      const maximumCostCents = Math.ceil(selected.seconds * rates.videoMicroUsdPerSecond / 10_000);
+      const maximumCostCents = routed ? hybridCostCents([{ seconds: selected.seconds, endpoint }], rates)
+        : Math.ceil(selected.seconds * rates.videoMicroUsdPerSecond / 10_000);
       if (!Number.isSafeInteger(maximumCostCents) || maximumCostCents <= 0 || maximumCostCents > 2280) invalid();
       const proposal = { productionId, manifestHash, shotId: shot.id, ...recovery, maximumCostCents };
-      saved = await client.submitApproved({ identity: operationIdentity, endpoint: FAL_MODELS.seedanceText, input: body, policyAccount: email },
+      saved = await client.submitApproved({ identity: operationIdentity, endpoint, input: body, policyAccount: email },
         async () => await authorizeReplacement(proposal) === true && Date.parse(rates.expiresAt) > now());
     }
     if (!matches(saved)) invalid();
@@ -832,6 +847,7 @@ export function createFalProductionAdapter({ model = 'seedance', recipe = falRec
   }
   return {
     id: 'fal', model, modelVersion: recipe, timingVersion: `${model}:${recipe}:parallel4`, maxConcurrentShots: 4,
+    ...(engineRoutingVersion === 1 && model === 'seedance' ? { engineRoutingVersion } : {}),
     environment: 'production', outputHosts: FAL_MEDIA_HOSTS,
     get available() { return hasKey() && qualified(); },
     // The shared readiness contract uses qualityVerified for the technical
@@ -843,7 +859,9 @@ export function createFalProductionAdapter({ model = 'seedance', recipe = falRec
     quote: async ({ manifest, manifestHash }) => {
       const { rates, cents } = await maximumCost(manifest);
       return { manifestHash, currency: 'USD', providerCostCents: cents,
-        quoteReference: digest(`${recipe}:${model}:${manifestHash}:${rates.videoMicroUsdPerSecond}:${rates.referenceMicroUsd}`),
+        quoteReference: routedFilm(manifest)
+          ? digest(`${recipe}:${model}:${manifestHash}:${rates.pricingVersion}:${rates.videoMicroUsdPerSecond}:${rates.actionMicroUsdPerSecond}`)
+          : digest(`${recipe}:${model}:${manifestHash}:${rates.videoMicroUsdPerSecond}:${rates.referenceMicroUsd}`),
         expiresAt: rates.expiresAt };
     },
     submitShot: step, pollShot: step, reconcileShot: step, pollAcceptedShot, classifyPolicyShot, runApprovedCutaway,
@@ -860,4 +878,4 @@ export function falAdapterForSavedProvider(provider, dependencies = {}) {
     reconcileOnly: provider.model !== 'seedance' || provider.recipe !== SEEDANCE_RECIPE_VERSION });
 }
 
-export const falProductionAdapter = createFalProductionAdapter({requireWorker:true});
+export const falProductionAdapter = createFalProductionAdapter({ requireWorker: true, engineRoutingVersion: 1 });

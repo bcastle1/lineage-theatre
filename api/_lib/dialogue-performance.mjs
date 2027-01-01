@@ -1,5 +1,12 @@
 import { stagedDialogue, dialogueSampleTimes } from './film-performance-review.mjs';
+import { routedFilm } from './film-engine-routing.mjs';
 export { stagedFilm, stagedDialogue } from './film-performance-review.mjs';
+
+// The source records the approved routing policy, even for films using only one of its engines.
+export function nativeAudioSource(manifest, hasInsert = false) {
+  if (routedFilm(manifest)) return hasInsert ? 'routed-and-studio' : 'routed-native';
+  return hasInsert ? 'seedance-and-studio' : 'seedance-native';
+}
 
 const hash = value => /^[a-f0-9]{64}$/.test(value || '');
 const modes = new Set(['on-camera','off-camera','exchange','unassigned']);
@@ -41,8 +48,10 @@ export function verifiedDialoguePerformance(report, manifest, cut, index) {
   if (!picture || value?.version !== 1 || value.bindingHash !== picture.bindingHash || value.picture !== picture.picture
     || !['native-pair','retained-native','offscreen-local'].includes(value.source)
     || !Array.isArray(value.speakerWindows) || value.speakerWindows.length > 64) return false;
-  if (value.source === 'native-pair' ? !['seedance-native','seedance-and-studio'].includes(report.audioReview.source) || value.measurement !== undefined
-    : report.audioReview.source !== 'local-authored') return false;
+  if (value.source === 'native-pair') {
+    const hasInsert = report.visualReview.shots.some(shot => shot.studioInsert?.role === 'current');
+    if (report.audioReview.source !== nativeAudioSource(manifest, hasInsert) || value.measurement !== undefined) return false;
+  } else if (report.audioReview.source !== 'local-authored') return false;
   if (value.source === 'retained-native' && !verifiedNativeAudioMeasurement(value.measurement)) return false;
   if (value.source === 'offscreen-local' && (picture.picture !== 'offscreen' || value.measurement !== undefined)) return false;
   const ids = shot.staging.speakerIds;

@@ -1,6 +1,6 @@
 # Qualifying Seedance 2.5 US for checkout
 
-New film quotes use two Seedance routes. Shots without approved photos use the US text-to-video route. Shots with approved photos use the US reference-to-video route. The production API and media worker read the same operator-reviewed receipt from `FILM_SEEDANCE_QUALIFICATION`. An absent or invalid receipt keeps checkout closed.
+This procedure covers saved US plans. See [routed video](ROUTED-VIDEO.md) for new plans. Shots without approved photos use the US text-to-video route. Shots with approved photos use the US reference-to-video route. The production API and media worker read the same operator-reviewed receipt from `FILM_SEEDANCE_QUALIFICATION`. An absent or invalid receipt keeps checkout closed.
 
 ## Collect the two samples
 

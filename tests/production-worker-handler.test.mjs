@@ -38,6 +38,23 @@ test('wrong secret, provider recipe, absent lease and unexpected fields cannot i
     const f=fixture({read:async()=>({value:ticket})});assert.equal((await invoke(f)).statusCode,409);assert.equal(f.calls(),0);
   }
 });
+test('an older worker cannot claim a routed film after a rollback', async () => {
+  const routed = { productionPlan: { ...manifest.productionPlan, engineRoutingVersion: 1 } };
+  const manifestHash = digest(JSON.stringify(routed));
+  const body = { ...input, manifestHash, model: adapter.model, recipe: adapter.modelVersion, workerProtocol: 2,
+    partialCorrectionVersion: 1, partialCorrectionRetryVersion: 1, narrationSuccessorVersion: 1, sceneContextSuccessorVersion: 1 };
+  let grants = 0;
+  const f = fixture({
+    read: async path => ({value: path.startsWith('production/jobs/')
+      ? { ...job, manifest: routed, manifestHash } : { ...ticket, manifestHash }}),
+    paymentService: { authorizeProduction: async () => { grants++; return { allowed: true, manifestHash }; } },
+  });
+  assert.equal((await invoke(f, {body})).body.code, 'WORKER_ENGINE_ROUTING_REQUIRED');
+  assert.equal((await invoke(f, {body:{ ...body, engineRoutingVersion:2 }})).statusCode, 400);
+  assert.equal(grants, 0);
+  assert.equal((await invoke(f, {body:{ ...body, engineRoutingVersion:1 }})).statusCode, 200);
+  assert.equal(grants, 1);
+});
 test('remote authorization uses a fixed origin, no redirects and bounded response bytes',async()=>{
   const service=createRemoteProductionAuthorization({adapter,env:{LINEAGE_WORKER_SECRET:secret},fetchImpl:async(url,options)=>{
     assert.equal(url,'https://lineagetheater.com/api/production-worker');assert.equal(options.redirect,'error');

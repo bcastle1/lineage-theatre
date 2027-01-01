@@ -1,6 +1,12 @@
 import {normalizeProductionPreparation,productionInputHash,type PreparedProduction,type FilmPaymentReference} from "./model";
 import {normalizeLibraryEntry} from "./film-library";
 
+export const productionPlanConsent = "Save this screenplay, cast, and production plan privately in Lineage Theatre with administrator access. New plans use Seedance 2.6 for speech and Kling 4.5 Preview for action through fal. I agree that my scripted scenes and selected appearance photos may be processed outside the US to produce this film.";
+
+export function consentedPlanRequest(input: string, idempotencyKey: string) {
+  return { action: "prepare", project: JSON.parse(input), preparationConsent: true, engineRoutingVersion: 1, idempotencyKey };
+}
+
 export type FilmPrice = {
   preparedId:string;manifestHash:string;filmId:string;filmTitle:string;currency:"USD";
   amountCents:number;expiresAt:string;sandbox:boolean;kind:"confirmed";note:string;
@@ -44,7 +50,7 @@ export async function prepareFilmPrice({request,input,filmId,existing,preparatio
   }
   if(!prepared) {
     if(!preparationConsent)throw new Error("Allow your production plan to be saved before preparing pricing.");
-    const result=await request("/api/studio",{action:"prepare",project:JSON.parse(input),preparationConsent:true,idempotencyKey:preparationKey});
+    const result=await request("/api/studio",consentedPlanRequest(input, preparationKey));
     prepared=normalizeProductionPreparation({...result as object,inputHash,requestId:preparationKey});
     if(!prepared)throw new Error("The saved production reference could not be verified. Retry this preparation request.");
     if(renewSavedPlan&&(prepared.id===existing?.id||prepared.manifestHash===existing?.manifestHash||prepared.status!=="prepared"))

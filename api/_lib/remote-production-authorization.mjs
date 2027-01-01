@@ -1,4 +1,5 @@
 import { digest } from './auth.mjs';
+import { workerRoutingCapability } from './film-engine-routing.mjs';
 
 export function createRemoteProductionAuthorization({ adapter, env = process.env, fetchImpl = fetch } = {}) {
   async function request(body) {
@@ -20,7 +21,8 @@ export function createRemoteProductionAuthorization({ adapter, env = process.env
   }
   return {
     authorizeProduction: input => request({ ...input, workerProtocol: 2, partialCorrectionVersion: 1, partialCorrectionRetryVersion: 1,
-      narrationSuccessorVersion: 1, sceneContextSuccessorVersion: 1, model: adapter.model, recipe: adapter.modelVersion }),
+      narrationSuccessorVersion: 1, sceneContextSuccessorVersion: 1, ...workerRoutingCapability(env),
+      model: adapter.model, recipe: adapter.modelVersion }),
     authorizeCutaway: async plan => {
       const result = await request({ action: 'authorize-prerender-cutaway', workerProtocol: 2, plan });
       return result.allowed === true && result.requestHash === digest(JSON.stringify(plan));

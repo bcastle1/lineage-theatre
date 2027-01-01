@@ -1,25 +1,19 @@
 # Automatic realistic film production
 
-The customer flow is one saved screenplay and production plan, a current cost quote,
-QuickBooks hosted checkout, and the paid-film screen. Confirmed payment schedules
-the same durable queue immediately. The one-minute reconciliation sweep recovers
-payments when the customer closes the browser. Browser return alone cannot confirm
-payment or authorize rendering.
+The studio saves a customer-approved screenplay and production plan, checks
+a current quote, and asks the customer to confirm production. See
+[render before checkout](RENDER-BEFORE-CHECKOUT.md) for payment and delivery.
 
-New film orders use ByteDance Seedance 2.5 US through fal for 1080p video
-with native audio. Scenes with selected character photos use
-`bytedance/seedance-2.5/us/reference-to-video`; scenes without photos use
-`bytedance/seedance-2.5/us/text-to-video`. The worker sends the planned action,
-cast descriptions and scripted speech for each shot. Only photos selected and
-bound to that shot are sent. The film plan keeps the original script and
-target runtime alongside its generated cuts.
+New plans use [routed video](ROUTED-VIDEO.md) through fal at 1080p with native
+audio. The worker sends the planned action, cast descriptions and scripted
+speech for each shot. Only photos selected and bound to that shot are sent.
+The film plan keeps the original script and target runtime alongside its cuts.
 
-Each provider operation requires a fresh authorization for the paid manifest
-and its total cost ceiling. Before checkout, the app checks current US endpoint
-pricing, account credit and a fresh worker heartbeat advertising the Seedance
-recipe. New orders also require verified 1080p native-audio samples from both
-US endpoints on the production fal account ([Seedance qualification](SEEDANCE-QUALIFICATION.md)).
-The worker needs access to both US endpoints. Real-person references
+Each generation requires fresh authorization for the approved manifest
+and cost ceiling. The service checks current prices, unreserved credit
+and worker capabilities. Saved US plans depend on the original
+[Seedance qualification](SEEDANCE-QUALIFICATION.md).
+Real-person references
 may also need approval on the fal account. A provider rejection or uncertain
 submission leaves the request available for review under its saved identity.
 
@@ -31,7 +25,7 @@ The private worker runs every 15 seconds after its previous pass on the
 existing Docker host. Billing authorization stays in the web runtime.
 Keep the image pinned by
 digest in `/etc/lineage-worker/host.conf` and secrets in the mode-600 runtime file.
-The worker uses FFmpeg to decode the native Seedance audio and verify its duration
+The worker uses FFmpeg to decode the native provider audio and verify its duration
 for each scene and the completed film. It preserves that soundtrack, assembles
 the scenes and captions, and verifies the private storage checksum after upload.
 The audio check confirms a playable track of the expected length. It does not
