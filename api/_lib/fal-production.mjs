@@ -85,7 +85,8 @@ function productionPlan(manifest, model, validatePrompts = true) {
       if (new Set(shot.characterIds).size !== shot.characterIds.length) invalid();
       const photoCount = manifest.productionPlan.shotContinuityVersion===1 ? castLayout(manifest,shot).images.length
         : manifest.screenplay.characters.filter(c => c.referencePhotoId !== undefined && cutCastIds(shot).includes(c.id)).length;
-      const anchors=(shot.staging?.references?.sources.length ?? 0)-guideSources(shot).length;
+      const anchors=(shot.staging?.references?.sources.length ?? 0)-guideSources(shot).length
+        + (shot.staging?.references?.leadIn ? 1 : 0);
       return { ...shot, seconds, endpoint: videoEndpoint(manifest, shot, photoCount+anchors) };
     }
     return { ...shot, seconds };
@@ -392,11 +393,13 @@ export function falShotInput(manifest, shot, model, references, startImageUrl, v
     const photoIds = fixedCast ? castLayout(manifest,selected).images.map(c=>c.id)
       : cutCastIds(selected).filter(id => plan.characters.find(c => c.id === id).referencePhotoId !== undefined);
     const photos = photoIds.map(id => validatedPhotoDataUrl(references[id]));
-    const expected=selected.staging?.references?.sources.length ?? 0;
+    const leadIn=selected.staging?.references?.leadIn;
+    const expected=(selected.staging?.references?.sources.length ?? 0) + (leadIn ? 1 : 0);
     const guided=guideSources(selected).length;
     if (!Array.isArray(visualFrames) || visualFrames.length!==expected-guided
       || !Array.isArray(guides) || guides.length!==guided) invalid();
-    for (const frame of visualFrames) photos.push(validatedPhotoDataUrl(frame));
+    if (leadIn) photos.unshift(validatedPhotoDataUrl(visualFrames[0]));
+    else for (const frame of visualFrames) photos.push(validatedPhotoDataUrl(frame));
     const prompt = seedancePrompt(manifest, selected, plan.characters, guides);
     if (actionEndpoint(selected.endpoint)) return {
       prompt, duration: selected.seconds, resolution: '1080p', aspect_ratio: '16:9',
@@ -488,7 +491,7 @@ export function qualifiedFalRelease(value, model) {
 export function createFalProductionAdapter({ model = 'seedance', recipe = falRecipeVersion(model), reconcileOnly = false,
   qualification = model === 'seedance' ? loadSeedanceQualification() : falQualification,
   key = () => model === 'kling' ? process.env.FAL_KLING_KEY : process.env.FAL_KEY,
-  engineRoutingVersion, sceneSeparationVersion, shotContinuityVersion, visualReferenceVersion,
+  engineRoutingVersion, sceneSeparationVersion, shotContinuityVersion, visualReferenceVersion, performanceContinuityVersion,
   resolveVisualFrames = async (input,options) => (await import('./visual-reference-worker.mjs')).visualReferenceImages(input,options),
   resolveGuides = visualGuides,
   client = createFalClient({ key, submissionEndpoints: [FAL_MODELS.seedance, FAL_MODELS.seedanceText, ...ROUTED_ENDPOINTS] }),
@@ -500,6 +503,7 @@ export function createFalProductionAdapter({ model = 'seedance', recipe = falRec
   if (!['kling', 'wan', 'seedance'].includes(model)) invalid();
   if (sceneSeparationVersion !== undefined && (sceneSeparationVersion !== 1 || engineRoutingVersion !== 1 || model !== 'seedance')) invalid();
   if (shotContinuityVersion !== undefined && (shotContinuityVersion !== 1 || sceneSeparationVersion !== 1)) invalid();
+  if (performanceContinuityVersion !== undefined && (performanceContinuityVersion !== 1 || visualReferenceVersion !== 1)) invalid();
   if (visualReferenceVersion !== undefined && (visualReferenceVersion !== 1 || shotContinuityVersion !== 1)) invalid();
   const qualified = () => !reconcileOnly && qualifiedFalRelease(qualification, model);
   const hasKey = () => Boolean(typeof key === 'function' ? key() : key);
@@ -575,8 +579,18 @@ export function createFalProductionAdapter({ model = 'seedance', recipe = falRec
       references[character.id] = await normalizeKlingReference(original, { fetchImpl });
     }
     const source={ email:context.email, productionId:context.productionId, manifestHash:context.manifestHash, shotId:selected.id };
-    const frames=selected.staging?.references?.sources.length ? await resolveVisualFrames(source,
+    const refs=selected.staging?.references;
+    const expected=(refs?.sources.length ?? 0) + (refs?.leadIn ? 1 : 0);
+    const frames=expected ? await resolveVisualFrames(source,
       {read,fetchImpl,getReceipt:id=>client.get(id)}) : [];
+    if (!Array.isArray(frames) || frames.length!==expected) invalid();
+    if (refs?.guideVersion===2) {
+      // The multi-frame appearance sheets go only to the guide reviewer.
+      // A separately verified late frame is the only generated image for Kling.
+      const sheets=frames.slice(0,refs.sources.length);
+      const guides=sheets.length ? await resolveGuides({...source,manifest,frames:sheets},{read,fetchImpl}) : [];
+      return falShotInput(manifest, shot, 'seedance', references, undefined, frames.slice(sheets.length), guides);
+    }
     if (guideSources(selected).length) {
       const guided=selected.staging.references.sources.map(s=>usesVisualGuide(selected,s));
       const guides=await resolveGuides({...source,manifest,frames:frames.filter((_,i)=>guided[i])},{read,fetchImpl});
@@ -880,6 +894,7 @@ export function createFalProductionAdapter({ model = 'seedance', recipe = falRec
     ...(sceneSeparationVersion === 1 ? { sceneSeparationVersion } : {}),
     ...(shotContinuityVersion === 1 ? { shotContinuityVersion } : {}),
     ...(visualReferenceVersion === 1 ? { visualReferenceVersion } : {}),
+    ...(performanceContinuityVersion === 1 ? { performanceContinuityVersion } : {}),
     environment: 'production', outputHosts: FAL_MEDIA_HOSTS,
     get available() { return hasKey() && qualified(); },
     // The shared readiness contract uses qualityVerified for the technical
@@ -911,5 +926,5 @@ export function falAdapterForSavedProvider(provider, dependencies = {}) {
 }
 
 export const falProductionAdapter = createFalProductionAdapter({
-  requireWorker: true, engineRoutingVersion: 1, sceneSeparationVersion: 1, shotContinuityVersion: 1, visualReferenceVersion: 1,
+  requireWorker: true, engineRoutingVersion: 1, sceneSeparationVersion: 1, shotContinuityVersion: 1, visualReferenceVersion: 1, performanceContinuityVersion: 1,
 });

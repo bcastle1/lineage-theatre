@@ -64,12 +64,13 @@ export function castDirections(manifest,shot) {
   const cues=appearanceCues(manifest,shot);
   const lines=cast.map(({actor,character:c,image})=>{
     const look=[...Object.values(cues.get(c.id) || {})];
-    return 'Actor '+actor+' · '+clean(c.name)+(image?' (@Image'+image+')':'')+
+    return 'Actor '+actor+' · '+clean(c.name)+(image?' (@Image'+(image+(shot.staging?.references?.leadIn ? 1 : 0))+')':'')+
       ': '+clean(c.description)+(look.length?' Established look: '+look.join(', ')+'.':'');
   });
   return [
     'Fixed cast for this film. Keep each performer’s facial structure, hairline, build, hairstyle, clothing layers and accessories consistent. Apply only explicit changes of age, grooming or costume. No swaps, doubles, or unrequested additions. Cast notes describe appearance, never actions.',
     ...lines,
-    ...(images.length ? ['Use the labeled images for appearance only. Preserve the person, not the photograph’s composition, pose or prop positions. Start in the scripted state.'] : []),
+    ...(images.length && shot.staging?.references?.leadIn ? ['Use the labeled cast photographs from @Image2 onward for appearance only. Keep the positions, pose and prop ownership from @Image1.']
+      : images.length ? ['Use the labeled images for appearance only. Preserve the person, not the photograph’s composition, pose or prop positions. Start in the scripted state.'] : []),
   ];
 }

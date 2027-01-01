@@ -2,6 +2,7 @@ import { FAL_MODELS, ROUTED_ENDPOINTS } from './fal-client.mjs';
 
 function validRouting(plan) {
   if (!plan) return true;
+  if (Object.hasOwn(plan, 'performanceContinuityVersion') && (plan.performanceContinuityVersion!==1 || plan.visualReferenceVersion!==1)) return false;
   const separated = Object.hasOwn(plan, 'sceneSeparationVersion');
   if (Object.hasOwn(plan, 'visualReferenceVersion') && (plan.visualReferenceVersion!==1 || plan.shotContinuityVersion!==1)) return false;
   if (Object.hasOwn(plan, 'shotContinuityVersion') && (!separated || plan.shotContinuityVersion !== 1)) return false;
@@ -22,7 +23,8 @@ export function workerSupportsRouting(manifest, worker) {
   return validRouting(plan) && (plan?.engineRoutingVersion !== 1 || worker?.engineRoutingVersion === 1)
     && (plan?.sceneSeparationVersion !== 1 || worker?.sceneSeparationVersion === 1)
     && (plan?.shotContinuityVersion !== 1 || worker?.shotContinuityVersion === 1)
-    && (plan?.visualReferenceVersion !== 1 || worker?.visualReferenceVersion === 1);
+    && (plan?.visualReferenceVersion !== 1 || worker?.visualReferenceVersion === 1)
+    && (plan?.performanceContinuityVersion !== 1 || worker?.performanceContinuityVersion === 1);
 }
 
 // Select once per final timed cut. A beat with both motion and speech needs native speech.
@@ -53,5 +55,5 @@ export function workerRoutingCapability(env = process.env) {
     && s.width === 1920 && s.height === 1080 && s.videoCodec === 'h264' && s.audioCodec === 'aac'
     && Number.isSafeInteger(s.durationMs) && s.durationMs >= 2900 && s.durationMs <= 30500
     && s.nativeAudio === true && s.fullDecodePassed === true && s.browserPlaybackPassed === true))
-    ? { engineRoutingVersion: 1, sceneSeparationVersion: 1, shotContinuityVersion: 1, visualReferenceVersion: 1 } : {};
+    ? { engineRoutingVersion: 1, sceneSeparationVersion: 1, shotContinuityVersion: 1, visualReferenceVersion: 1, performanceContinuityVersion: 1 } : {};
 }

@@ -18,7 +18,7 @@ import { studioInsertReviewBinding } from './studio-insert-review-binding.mjs';
 import {wordlessContinuityCut, disjointContinuityCuts, splitContinuitySelectionFrames, selectContinuitySegment} from './film-continuity-selection.mjs';
 import { reviewsContinuity, continuityBinding, continuityFrameBinding, verifyContinuitySource, withContinuitySchema,
   takeContinuityDecision, validateContinuityDecision, continuityInstructions, reviewsSetting, earlierFrameContext,
-  referenceInstructions } from './film-continuity-review.mjs';
+  referenceInstructions, reviewsPerformance, performanceContinuityInstructions } from './film-continuity-review.mjs';
 
 const HASH = /^[a-f0-9]{64}$/;
 export const VISUAL_REVIEW_MODEL = STORY_MODEL;
@@ -718,14 +718,15 @@ export function createFilmVisualReviewService({ read = readRecord, write = write
     for (const [i, source] of (binding.continuity || []).entries()) {
       const prior = job.manifest.shots.find(row => row.id === source.shotId);
       const context = { earlierCut:source.shotId, sceneIndex:prior.sceneIndex, atMs:source.atMs,
-        ...(reviewsSetting(job) ? earlierFrameContext(job,shot,prior) : {
+        ...(reviewsSetting(job) ? earlierFrameContext(job,shot,prior,source.atMs) : {
           title:job.manifest.screenplay.scenes?.[prior.sceneIndex]?.title,
           sharedRoles:source.castIds, priorDirection:prior.visualBeat || prior.visual }) };
       content.push({type:'input_text',text:JSON.stringify(context)},
         {type:'input_image',image_url:await imageData(input.continuityFrames[i].dataUrl),detail:'high'});
     }
     for (const [sampleIndex, frame] of frames.entries()) {
-      const boundary=frame.shotId!==shotId && reviewsSetting(job) ? ' '+JSON.stringify(earlierFrameContext(job,shot,previous)) : '';
+      const boundary=frame.shotId!==shotId && reviewsSetting(job)
+        ? ' '+JSON.stringify(earlierFrameContext(job,shot,previous,visualSampleTimes(previous)[2])) : '';
       content.push({ type: 'input_text', text: `${stageAware || dialogueReview ? `Sample ${sampleIndex}: ` : ''}${frame.shotId === shotId ? 'Current' : 'Preceding same-scene'} cut ${frame.shotId}, sample ${frame.atMs}ms`+boundary },
         { type: 'input_image', image_url: await imageData(frame.dataUrl), detail: 'high' });
     }
@@ -767,7 +768,8 @@ export function createFilmVisualReviewService({ read = readRecord, write = write
             + (shot.staging?.grounding && !independent ? ' Use the cut’s grounded prop and worn wardrobe details as visual continuity requirements. When objectOnly is true, verify the named object action and keep people out of this shot; do not require scene-wide cast or a neighboring action.' : '')
             + (dialogueReview ? ' '+performanceInstructions : '')
             + (seedancePlan(job.manifest) ? ' For characters without an approved photo, compare the saved description, wardrobe direction and consistency across samples. Do not assume an unseen photographic likeness.' : '') + (checkCast ? ' ' + CAST_REVIEW_DIRECTION : '') + (assembled ? ' ' + assembledInstructions : stageAware ? ' ' + stageInstructions : '')
-            + (reviewsSetting(job) ? referenceInstructions : reviewsContinuity(job) ? continuityInstructions : '')
+            + (reviewsPerformance(job) ? performanceContinuityInstructions
+              : reviewsSetting(job) ? referenceInstructions : reviewsContinuity(job) ? continuityInstructions : '')
             + (seedancePlan(job.manifest) && !independent && !shot.characterIds.length ? ' The intended cast list is empty. Evaluate the people actually visible for coherent appearance, anatomy, outfit continuity and duplication, and apply any people or action requirements in the original direction. No named likeness is assigned.' : '')
             + (gradeReview ? ' Inspect the nine current pictures in order. The local treatment changed only the tracked fabric. Confirm that the cloth itself is visibly black while being folded and packed into the trunk, and that hands, skin, background, highlights and moving edges remain natural. Darkness due only to shadow or concealment inside the trunk is insufficient. Return the observed materialPerformance. Keep all original scene, action and cast checks.' : '')
             + (studio && binding.policy !== GARMENT_GRADE ? ` The ${binding.role === 'current' ? 'current cut' : 'preceding same-scene frame'} uses ${paced ? 'a continuous moving excerpt from the original footage' : 'a documentary hold with subtle camera movement taken from the original footage'}. Evaluate the actual samples against all original scene, action, wardrobe, cast and image requirements.` : '')

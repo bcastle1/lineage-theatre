@@ -27,28 +27,38 @@ the same film, verified against the previous review receipts. A mismatch
 or an unverifiable required comparison blocks acceptance. A saved plan without
 this version keeps its existing prompts and review requirements.
 
-Newly confirmed plans also record `visualReferenceVersion` 1. A shot can
-reuse up to two earlier frames from that production. The first appearance
-of a returning role supplies its look. A recurring location reuses an
-establishing view without copying the earlier gesture or prop position.
+Newly confirmed plans record both `visualReferenceVersion` 1 and
+`performanceContinuityVersion` 1. The first appearance of a returning
+role supplies its look. A recurring location reuses the original setting
+description without copying the earlier gesture or prop position.
 Use the same place cue at each return, for example “At the north platform,”
 and specify changes of setting, age or period in the visual directions.
 A scripted time jump starts a new group of references.
 
-The worker waits for required source shots. It verifies the job, manifest,
-output and provider receipt before extracting a midpoint frame. For action
-with a returning performer, Kling receives that frame after selected photos.
-For speech, the existing OpenAI reviewer describes the set and visible
-costumes and styling from the same frame. Seedance receives those notes.
-A location with a different cast uses only the scenery notes, even on Kling.
-This avoids sending an earlier performer's image for an unrelated role.
-Selected photo bindings stay in effect for either engine.
+The worker waits for the planned sources and verifies the job, manifest,
+output and provider receipt for each. Both engines use the same observations
+of visible facial features, hair, wardrobe and scenery. The OpenAI reviewer
+gets three views per source at 15%, 50% and 85% of the edited duration.
+Up to two sources can supply the notes. After a wide opening, the first
+scripted close view can fill in a missing face description. A different
+cast in the same location uses only the scenery notes.
+
+For continuous action with the same cast and setting, the first image sent
+to Kling comes from 200 ms before the preceding cut ends. The worker can
+step back to 400 or 600 ms to avoid a blank frame. It excludes unused
+footage beyond the cut. Selected cast photos follow in their original order.
+With all nine photo slots full, a separate insert, a time jump, a location
+change or a cast change, skip the motion image. Seedance receives the notes
+and any selected photos. Neither engine receives the three-view sheets.
+Saved visual-reference plans without performance continuity keep the original
+midpoint extraction, prompting, photo order and review rules.
 
 The reviewer can make one additional analysis call per source shot that
 needs notes. Its private receipt binds the observations to the source clip,
 frame and job. It does not store frame bytes. There is no extra video or
-still generation. The delivery review separately compares recurring settings
-and performers. The worker stops for review if an essential reference fails.
+still generation. The delivery review checks faces and action separately.
+It compares motion to a late sample from the preceding shot and faces to
+earlier evidence. A mismatch or missing required evidence holds delivery.
 The customer needs to confirm the updated notice for a new preparation.
 An existing plan never gains new reference permissions on retry.
 
@@ -85,8 +95,8 @@ Its JSON object contains `version` 1, `source` set to `production-account`,
 Keep all account records and media outside source control.
 
 Check that a fresh worker heartbeat reaches the web app with
-`engineRoutingVersion`, `sceneSeparationVersion`, `shotContinuityVersion`
-and `visualReferenceVersion`
+`engineRoutingVersion`, `sceneSeparationVersion`, `shotContinuityVersion`,
+`visualReferenceVersion` and `performanceContinuityVersion`
 set to 1 for new plans.
 A stale or unsupported worker blocks a new quote or reservation.
 The web authorizer independently rejects an

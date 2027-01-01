@@ -59,7 +59,8 @@ export function createFilmVisualReviewer({ extract = extractVisualFrame, review 
     const proofs = [], failures = [], history = new Map();
     const sources = job.manifest.shots.map((_,index) => continuitySources(job,index));
     const lastUse = new Map();
-    sources.forEach((rows,index) => rows.forEach(row => lastUse.set(row.shotId,index)));
+    const sampleKey = ({shotId,atMs}) => shotId + ':' + atMs;
+    sources.forEach((rows,index) => rows.forEach(row => lastUse.set(sampleKey(row),index)));
     let previousFrame;
     const extractCurrent = async (index, shot, signal) => {
       const clip = clips[index]; if (clip?.shotId !== shot.id) throw failed('VISUAL_REVIEW_REQUIRED');
@@ -97,10 +98,10 @@ export function createFilmVisualReviewer({ extract = extractVisualFrame, review 
         } else frames.push(previousFrame);
       }
       previousFrame = frames.find(frame => frame.atMs === visualSampleTimes(shot)[2]);
-      const continuityFrames = sources[index].map(({shotId}) => {
-        const prior = history.get(shotId);
+      const continuityFrames = sources[index].map(source => {
+        const key = sampleKey(source), prior = history.get(key);
         if (!prior) throw failed('VISUAL_REVIEW_REQUIRED');
-        if (lastUse.get(shotId) === index) history.delete(shotId);
+        if (lastUse.get(key) === index) history.delete(key);
         return prior;
       });
       if (!await stillOwned()) throw failed('WORKER_CLAIM_EXPIRED');
@@ -130,10 +131,9 @@ export function createFilmVisualReviewer({ extract = extractVisualFrame, review 
       if (role && (proof.reviewVersion !== 7 || !validStudioEditArtifact(proof.studioEditArtifact, job.studioReviewEdit)
         || proof.studioEditArtifact.sha256 !== studioEditArtifact.sha256 || proof.studioEditArtifact.sourceSha256 !== studioEditArtifact.sourceSha256)
         || !role && (proof.studioEditArtifact || proof.reviewVersion === 7)) throw failed('VISUAL_REVIEW_REQUIRED');
-      if (lastUse.has(shot.id)) {
-        const midpoint = frames.find(frame => frame.atMs === visualSampleTimes(shot)[1]);
-        if (!midpoint) throw failed('VISUAL_REVIEW_REQUIRED');
-        history.set(shot.id, {...midpoint,bindingHash:proof.bindingHash});
+      for (const frame of frames) {
+        if (frame.shotId===shot.id && lastUse.has(sampleKey(frame)))
+          history.set(sampleKey(frame), {...frame,bindingHash:proof.bindingHash});
       }
       if (proof.passed !== true) {
         const error = failed(proof.failureReason === 'VISUAL_EVIDENCE_INSUFFICIENT'

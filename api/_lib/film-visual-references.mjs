@@ -27,28 +27,41 @@ function settingCue(shot) {
   return null;
 }
 
-// Use the first establishing image for each performer and place. Never feed
-// one render into the next indefinitely. A-B-A cuts return to A's original.
+// Keep appearance anchored to the first evidence for each performer and place.
+// Only continuous action gets motion from the end of the adjacent shot.
+const interruption=/\b(?:flash[- ]?(?:back|forward)|time (?:jump|lapse)|(?:moments?|minutes?|hours?|days?|weeks?|months?|years?|decades?) (?:later|earlier)|the next (?:day|morning|night)|montage|fade(?:s)? (?:in|out|to)|dissolve to)\b/iu;
+function continuesAction(shot,previous) {
+  if (!previous || shot.dialogue.trim() || shot.narration.trim() || previous.staging.grounding.objectOnly
+    || shot.staging.transition==='scripted-cut' || change.test(shot.staging.firstAction)
+    || interruption.test(shot.staging.firstAction) || interruption.test(previous.staging.lastAction)
+    || (shot.sceneIndex!==previous.sceneIndex && interruption.test(shot.title))) return false;
+  const cast=visible(shot), prior=visible(previous);
+  return cast.length>0 && cast.length===prior.length && cast.every(id=>prior.includes(id));
+}
+
 // Only save shot IDs and roles. Pixels are resolved from this job at execution.
 export function buildVisualReferences(manifest) {
-  const sets=new Map(), owners=new Map(), refs=[];
+  const performance=manifest.productionPlan?.performanceContinuityVersion===1;
+  const sets=new Map(), owners=new Map(), closeups=new Map(), refs=[];
   let set, generation=0;
   const makeSet=label=>({id:'set-'+String(++generation).padStart(3,'0'),label,shots:[]});
   for (const [i,shot] of manifest.shots.entries()) {
     const label=settingCue(shot);
     const reset=timeShift.test(shot.staging.firstAction) || ((shot.scenePart ?? 1)===1 && timeShift.test(shot.title));
-    if (reset) {sets.clear(); owners.clear();set=null;}
+    if (reset) {sets.clear(); owners.clear(); closeups.clear(); set=null;}
     if (label) {
       const key=label.toLowerCase().normalize('NFKC');
       if (!sets.has(key)) sets.set(key,makeSet(label));
       set=sets.get(key);
     } else if (!set || change.test(shot.staging.firstAction) || shot.staging.transition==='scripted-cut') set=makeSet('');
     const ids=visible(shot);
-    const info={settingId:set.id,...(reset ? {reset:true} : {}),...(set.label ? {place:set.label} : {}),sources:[]};
+    const info={settingId:set.id,...(performance ? {guideVersion:2} : {}),...(reset ? {reset:true} : {}),...(set.label ? {place:set.label} : {}),sources:[]};
     refs.push(info);
     if (shot.staging.grounding.objectOnly) continue;
     const count=castLayout(manifest,shot).images.length;
-    const limit=Math.min(2,(shot.dialogue.trim()||shot.narration.trim()?30:9)-count);
+    if (performance && count<9 && refs[i-1]?.settingId===set.id && continuesAction(shot,manifest.shots[i-1]))
+      info.leadIn=manifest.shots[i-1].id;
+    const limit=performance ? 2 : Math.min(2,(shot.dialogue.trim()||shot.narration.trim()?30:9)-count);
     const selected=new Map();
     function include(index) {
       if (index===undefined || selected.has(index) || selected.size>=limit) return;
@@ -66,6 +79,17 @@ export function buildVisualReferences(manifest) {
     const place=set.shots[0];
     if (![...selected.values()].some(row=>row.setting)) include(place);
     for(const index of roots.slice(1)) include(index);
+    // A distant establishing view may not resolve a face. Keep the first
+    // scripted close view as a fixed fallback, never the latest rendition.
+    if (performance) {
+      for (const id of ids) include(closeups.get(id));
+      if (/\b(?:close[- ]?up|tight (?:angled )?(?:two[- ]shot|shot)|intimate close)\b/iu.test(shot.staging.firstAction))
+        for (const id of ids) {
+          const root=manifest.shots[owners.get(id)];
+          if (root && !closeups.has(id) && /\b(?:wide|establishing|distant|long shot)\b/iu.test(root.staging.firstAction))
+            closeups.set(id,i);
+        }
+    }
     info.sources=[...selected].sort(([a],[b])=>a-b).map(([,source])=>source);
     for (const id of ids) if (!owners.has(id)) owners.set(id,i);
     set.shots.push(i);
@@ -76,13 +100,15 @@ export function buildVisualReferences(manifest) {
 export function referencesReady(job, row) {
   if (job.manifest.productionPlan?.visualReferenceVersion!==1) return true;
   const plan=job.manifest.shots.find(s=>s.id===row.id);
-  return plan?.staging?.references?.sources?.every(source=>job.shots.some(s=>s.id===source.shotId && s.status==='completed' && s.output)
-    && source.shotId!==job.studioInsert?.shotId && source.shotId!==job.prerenderCutaway?.shotId) === true;
+  const refs=plan?.staging?.references;
+  const ready=id=>job.shots.some(s=>s.id===id && s.status==='completed' && s.output)
+    && id!==job.studioInsert?.shotId && id!==job.prerenderCutaway?.shotId;
+  return refs?.sources?.every(source=>ready(source.shotId))===true && (!refs.leadIn || ready(refs.leadIn));
 }
 
 // Speech routes use written observations from the source. Use the same
 // strategy for a shared location with no shared actors, to avoid recasting.
-export const usesVisualGuide = (shot,source) => Boolean(shot.dialogue.trim() || shot.narration.trim() || !source.castIds.length);
+export const usesVisualGuide = (shot,source) => Boolean(shot.staging?.references?.guideVersion===2 || shot.dialogue.trim() || shot.narration.trim() || !source.castIds.length);
 export const guideSources = shot => (shot.staging?.references?.sources || []).filter(s=>usesVisualGuide(shot,s));
 
 export function visualDirections(manifest,shot,guides) {
@@ -91,6 +117,11 @@ export function visualDirections(manifest,shot,guides) {
   const offset=castLayout(manifest,shot).images.length;
   const directions=['Keep the same physical set'+(refs.place?' ('+refs.place+')':'')+'. Keep architecture, landmarks, distances, horizon, light direction and palette fixed in world space. Preserve screen direction and the camera side of the action axis unless the script changes it. Never mirror the setting.'];
   const described=new Set();
+  const faces=new Set();
+  if (refs.guideVersion===2) {
+    if (refs.leadIn) directions.push('@Image1 shows the end of the immediately preceding shot. Start in that exact physical state. Continue the motion with the same hand positions, prop ownership, eyelines and direction of travel. Respect a scripted change of angle. Do not freeze, rewind, cut back to the opening view or repeat an earlier gesture.');
+    if (visible(shot).length) directions.push('Give each visible performer a distinct, consistent face. Preserve facial proportions across angles, expressions and lighting. Show natural facial detail where the scripted framing allows. Keep off-camera roles out of view.');
+  }
   let located=false, guideIndex=0, frameIndex=offset;
   refs.sources.forEach(source=>{
     const {castIds,setting,shotId}=source;
@@ -103,9 +134,14 @@ export function visualDirections(manifest,shot,guides) {
         directions.push('Established setting in this film, silent visual detail only. '+guide.setting);
         located=true;
       }
-      for (const {actor,look} of guide.cast) {
+      for (const {actor,look,face} of guide.cast) {
         const role=manifest.screenplay.characters[actor-1];
-        if (!castIds.includes(role.id) || described.has(actor)) continue;
+        if (!castIds.includes(role.id)) continue;
+        if (face && !faces.has(actor)) {
+          directions.push('Fixed face for Actor '+actor+' '+clean(role.name)+'. '+face);
+          faces.add(actor);
+        }
+        if (described.has(actor)) continue;
         directions.push('Established appearance of Actor '+actor+' '+clean(role.name)+' in this film. '+look);
         described.add(actor);
       }
