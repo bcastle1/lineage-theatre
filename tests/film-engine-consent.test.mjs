@@ -19,6 +19,7 @@ function fixture() {
       records.set(path, { value: structuredClone(value), etag: 'initial' });
     } });
   return { request, records, current: service(falProductionAdapter), legacy: service(createFalProductionAdapter()),
+    separated: service(createFalProductionAdapter({engineRoutingVersion:1,sceneSeparationVersion:1})),
     previous: service(createFalProductionAdapter({engineRoutingVersion:1})) };
 }
 
@@ -37,6 +38,7 @@ test('a new customer plan needs both preparation consent and the current process
   assert.equal(job.preparationConsentAt, saved.createdAt);
   assert.equal(job.manifest.productionPlan.engineRoutingVersion, 1);
   assert.equal(job.manifest.productionPlan.sceneSeparationVersion, 1);
+  assert.equal(job.manifest.productionPlan.shotContinuityVersion, 1);
   assert.equal(saved.manifestHash, digest(JSON.stringify(job.manifest)));
   assert.deepEqual(routes(job), [FAL_MODELS.seedance26Text, FAL_MODELS.kling45Text, FAL_MODELS.seedance26Text]);
   for (const shot of job.shots) assert.equal(shot.requestKey, digest([saved.id, saved.manifestHash, shot.id].join(':')));
@@ -59,6 +61,8 @@ test('retrying an earlier preparation preserves its original routes even after a
   assert.deepEqual(routes(next), [FAL_MODELS.seedance26Text, FAL_MODELS.kling45Text, FAL_MODELS.seedance26Text]);
   delete next.manifest.productionPlan.engineRoutingVersion;
   delete next.manifest.productionPlan.sceneSeparationVersion;
+  delete next.manifest.productionPlan.shotContinuityVersion;
+  for (const shot of next.manifest.shots) delete shot.staging.edit;
   assert.deepEqual(next.manifest, original.manifest);
   assert.equal(records.size, 2);
 });
@@ -82,4 +86,23 @@ test('new customer preparations split mixed scenes automatically while dual-engi
   assert.deepEqual(mixed.map(s=>s.visualBeat),['Alice says goodbye.','Ada walks away.']);
   assert.notEqual(fresh.manifestHash,saved.manifestHash);
   assert.deepEqual(await current.prepare({...approved,idempotencyKey:'new-automatic-cut-001'}),fresh);
+});
+
+test('a separated edit prepared before shot continuity keeps its original hash, cuts and request keys on retry', async () => {
+  const { request, records, separated, current } = fixture();
+  request.project.duration = 30;
+  Object.assign(request.project.scenes[1], { visual: 'Alice says goodbye. Ada walks away.', dialogue: 'Alice: Good luck.' });
+  const approved = { ...request, engineRoutingVersion: 1 };
+  const saved = await separated.prepare(approved);
+  const original = await separated.getPrepared({ email, id: saved.id });
+  assert.equal(original.manifest.productionPlan.sceneSeparationVersion, 1);
+  assert.ok(!Object.hasOwn(original.manifest.productionPlan, 'shotContinuityVersion'));
+  assert.deepEqual(await current.prepare({ ...approved, shotContinuityVersion: 1 }), saved);
+  assert.deepEqual(await current.getPrepared({ email, id: saved.id }), original);
+  const fresh = await current.prepare({ ...approved, idempotencyKey: 'new-continuity-film-001', shotContinuityVersion: 0 });
+  const next = await current.getPrepared({ email, id: fresh.id });
+  assert.equal(next.manifest.productionPlan.shotContinuityVersion, 1);
+  assert.deepEqual(routes(next), routes(original));
+  assert.notEqual(fresh.manifestHash, saved.manifestHash);
+  assert.equal(records.size, 2);
 });

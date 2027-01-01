@@ -17,6 +17,8 @@ import { partialCorrectionExecution } from './partial-film-correction.mjs';
 import { cutawayIdFor, cutawayInput, cutawayOperationIdentity } from './fal-policy-cutaway.mjs';
 import { seedanceCoverage, seedanceSpokenWords } from './seedance-pacing.mjs';
 import { cutCastIds, OBJECT_COVERAGE } from './seedance-cut-grounding.mjs';
+import { castLayout, castDirections } from './film-cast-appearance.mjs';
+import { editDirection } from './shot-continuity.mjs';
 import { stagedSeedance, validateStagedCoverage } from './seedance-staging.mjs';
 import { trailerScoreWorkerSupports, usesTrailerScore } from './trailer-score.mjs';
 import { validateTrailerFormat } from './trailer-format.mjs';
@@ -79,7 +81,8 @@ function productionPlan(manifest, model, validatePrompts = true) {
     if (shot.characterIds.some(id => !manifest.screenplay.characters.some(c => c.id === id))) invalid();
     if (seedancePlan) {
       if (new Set(shot.characterIds).size !== shot.characterIds.length) invalid();
-      const photoCount = manifest.screenplay.characters.filter(c => c.referencePhotoId !== undefined && cutCastIds(shot).includes(c.id)).length;
+      const photoCount = manifest.productionPlan.shotContinuityVersion===1 ? castLayout(manifest,shot).images.length
+        : manifest.screenplay.characters.filter(c => c.referencePhotoId !== undefined && cutCastIds(shot).includes(c.id)).length;
       return { ...shot, seconds, endpoint: videoEndpoint(manifest, shot, photoCount) };
     }
     return { ...shot, seconds };
@@ -308,8 +311,9 @@ export function startFrameInput(manifest, shot, references) {
 
 function seedancePrompt(manifest, shot, characters) {
   const grounding=shot.staging?.grounding;
+  const edit=shot.staging?.edit;
   let photoIndex = 0;
-  const cast = cutCastIds(shot).map(id => {
+  const cast = edit ? castDirections(manifest,shot) : cutCastIds(shot).map(id => {
     const character = characters.find(c => c.id === id);
     const photo = character.referencePhotoId !== undefined ? `@Image${++photoIndex}: ` : '';
     return `${photo}${character.name}: ${realisticCreativeText(character.description)}`;
@@ -336,7 +340,7 @@ function seedancePrompt(manifest, shot, characters) {
       ...(grounding?.props.length ? ['Visible prop continuity for this action: '+grounding.props.join(', ')+'.'] : []),
       ...(grounding?.wardrobe || []),
       ...(shot.staging ? [
-        ...(shot.staging.previousAction && (!grounding || (!grounding.objectOnly && shot.staging.transition==='same-scene')) ? [`Preceding image, continuity reference only: ${clean(shot.staging.previousAction)}`] : []),
+        ...(!edit && shot.staging.previousAction && (!grounding || (!grounding.objectOnly && shot.staging.transition==='same-scene')) ? [`Preceding image, continuity reference only: ${clean(shot.staging.previousAction)}`] : []),
         shot.staging.transition==='same-scene' ? 'Continue the same scene. Match blocking, wardrobe, screen direction and prop state across this edit.'
           : shot.staging.transition==='scripted-cut' ? 'This is the explicit cut to the next setting within the scene. Start in the new setting from frame one. Carry only the recurring person, item or sound named in the screenplay; never blend the two locations.'
           : shot.staging.transition==='new-scene' ? 'Enter the next scripted scene on its action. Connect a recurring person, gesture or object only where the screenplay carries it across.' : 'Begin on the first scripted action.',
@@ -344,15 +348,15 @@ function seedancePrompt(manifest, shot, characters) {
           : ['Keep light direction and color consistent within this scene until the script changes place, source or time.']),
         ...(cue ? [`Scripted sound cue for this cut (follow the production music setting): ${clean(cue)}`] : []),
       ] : shot.visualBeat!==shot.visual ? [`Full scene for wardrobe, setting and continuity only: ${clean(shot.visual)}`] : []),
-      `Action for this cut: ${clean(shot.visualBeat)}`, 'Camera and performance: '+(grounding?.objectOnly ? OBJECT_COVERAGE : shot.coverage),
-      ...(shot.scenePart>1 && (!grounding || shot.staging.transition==='same-scene') ? ['Pick up the action where the preceding cut left it. Do not restage its introduction.'] : []),
-      'Start inside the action. Carry its movement and an observable change through the final frame. Respect any explicitly scripted still image; otherwise avoid posed portraits, repeated establishing views or a frozen end.',
+      `Action for this cut: ${clean(shot.visualBeat)}`, 'Camera and performance: '+(grounding?.objectOnly && !edit?.continuation ? OBJECT_COVERAGE : shot.coverage),
+      ...(!edit && shot.scenePart>1 && (!grounding || shot.staging.transition==='same-scene') ? ['Pick up the action where the preceding cut left it. Do not restage its introduction.'] : []),
+      edit ? editDirection(shot) : 'Start inside the action. Carry its movement and an observable change through the final frame. Respect any explicitly scripted still image; otherwise avoid posed portraits, repeated establishing views or a frozen end.',
       `Historical boundaries: ${shot.providerContext?.historicalBoundaries ?? (shot.dramatization || 'Do not add undocumented claims.')}`,
       ...(spoken.length ? [
         'Native audio. Perform only the text below, once in order. Labels before colons are silent. Give each named character a distinct consistent voice; synchronize only that character’s mouth. Off-screen narration has no visible speaker.',
         ...(manifest.trailer && shot.startMs === 0 ? [`Opening: the off-screen narrator alone speaks the first sentence of the assigned narration. Start promptly. Reserve the opening ${(manifest.trailer.opening.durationMs/1000).toFixed(1)} seconds for this introduction, then continue the assigned screenplay in order. No voices overlap the introduction; never repeat its words.`] : []),
-        ...(grounding && shot.dialogue ? ['Play the line during the scripted action and carry the movement to its written conclusion.'] : []),
-        ...spoken, `Finish the assigned words before ${(shot.targetDurationMs/1000-0.2).toFixed(2)}s. Keep action and ambience moving afterward. Add no other speech.`,
+        ...(grounding && shot.dialogue && !edit ? ['Play the line during the scripted action and carry the movement to its written conclusion.'] : []),
+        ...spoken, `Finish the assigned words before ${(shot.targetDurationMs/1000-0.2).toFixed(2)}s. ${edit ? 'Hold the resulting positions with natural breath and ambience.' : 'Keep action and ambience moving afterward.'} Add no other speech.`,
       ] : ['Native ambience only. Nobody speaks, narrates, mouths words or repeats a previous line.']),
       scored ? 'Record only clean synchronized speech and natural sounds from the action and setting. No music, singing, or underscore; the studio scores the whole film after the edit.'
         : manifest.sound?.musicRequested ? 'Low instrumental score and scene ambience under the performance; no vocals.' : 'Use natural sound from the scripted action and setting; no music.',
@@ -380,8 +384,10 @@ export function falShotInput(manifest, shot, model, references, startImageUrl) {
   if (manifest.productionPlan?.provider === 'seedance') {
     // References are numbered only for specifically selected photographs, in
     // the same order as the prompt. Other characters use the saved screenplay.
-    const photos = cutCastIds(selected).filter(id => plan.characters.find(c => c.id === id).referencePhotoId !== undefined)
-      .map(id => validatedPhotoDataUrl(references[id]));
+    const fixedCast = manifest.productionPlan.shotContinuityVersion===1;
+    const photoIds = fixedCast ? castLayout(manifest,selected).images.map(c=>c.id)
+      : cutCastIds(selected).filter(id => plan.characters.find(c => c.id === id).referencePhotoId !== undefined);
+    const photos = photoIds.map(id => validatedPhotoDataUrl(references[id]));
     const prompt = seedancePrompt(manifest, selected, plan.characters);
     if (actionEndpoint(selected.endpoint)) return {
       prompt, duration: selected.seconds, resolution: '1080p', aspect_ratio: '16:9',
@@ -390,7 +396,7 @@ export function falShotInput(manifest, shot, model, references, startImageUrl) {
     return { prompt, resolution: '1080p', aspect_ratio: '16:9',
       duration: String(selected.seconds), generate_audio: true, codec: 'H264', output_format: 'mp4', bitrate_mode: 'high',
       ...(photos.length ? { task: 'reference', image_urls: photos,
-        seed: parseInt(digest(`${manifest.filmId}:${shot.id}`).slice(0, 7), 16) } : {}) };
+        seed: parseInt(digest(`${manifest.filmId}:${fixedCast ? 'cast-v1' : shot.id}`).slice(0, 7), 16) } : {}) };
   }
   if (model === 'kling' && hasKlingCharacterBinding(manifest)) {
     const bindings = klingCharacterBindings(selected, plan.characters);
@@ -473,7 +479,7 @@ export function qualifiedFalRelease(value, model) {
 export function createFalProductionAdapter({ model = 'seedance', recipe = falRecipeVersion(model), reconcileOnly = false,
   qualification = model === 'seedance' ? loadSeedanceQualification() : falQualification,
   key = () => model === 'kling' ? process.env.FAL_KLING_KEY : process.env.FAL_KEY,
-  engineRoutingVersion, sceneSeparationVersion,
+  engineRoutingVersion, sceneSeparationVersion, shotContinuityVersion,
   client = createFalClient({ key, submissionEndpoints: [FAL_MODELS.seedance, FAL_MODELS.seedanceText, ...ROUTED_ENDPOINTS] }),
   fetchImpl = fetch, now = Date.now,
   pricing = createFalPricing({ key, fetchImpl, now }), normalizeReference = falReferenceData, read = readRecord, requireWorker = false,
@@ -482,6 +488,7 @@ export function createFalProductionAdapter({ model = 'seedance', recipe = falRec
   verifyStartFrame = async (input, options) => (await import('./film-start-frame-review.mjs')).verifyStartFrameReceipt(input, options) } = {}) {
   if (!['kling', 'wan', 'seedance'].includes(model)) invalid();
   if (sceneSeparationVersion !== undefined && (sceneSeparationVersion !== 1 || engineRoutingVersion !== 1 || model !== 'seedance')) invalid();
+  if (shotContinuityVersion !== undefined && (shotContinuityVersion !== 1 || sceneSeparationVersion !== 1)) invalid();
   const qualified = () => !reconcileOnly && qualifiedFalRelease(qualification, model);
   const hasKey = () => Boolean(typeof key === 'function' ? key() : key);
   const checkWorker = async (manifest, plan) => {
@@ -851,6 +858,7 @@ export function createFalProductionAdapter({ model = 'seedance', recipe = falRec
     id: 'fal', model, modelVersion: recipe, timingVersion: `${model}:${recipe}:parallel4`, maxConcurrentShots: 4,
     ...(engineRoutingVersion === 1 && model === 'seedance' ? { engineRoutingVersion } : {}),
     ...(sceneSeparationVersion === 1 ? { sceneSeparationVersion } : {}),
+    ...(shotContinuityVersion === 1 ? { shotContinuityVersion } : {}),
     environment: 'production', outputHosts: FAL_MEDIA_HOSTS,
     get available() { return hasKey() && qualified(); },
     // The shared readiness contract uses qualityVerified for the technical
@@ -881,4 +889,6 @@ export function falAdapterForSavedProvider(provider, dependencies = {}) {
     reconcileOnly: provider.model !== 'seedance' || provider.recipe !== SEEDANCE_RECIPE_VERSION });
 }
 
-export const falProductionAdapter = createFalProductionAdapter({ requireWorker: true, engineRoutingVersion: 1, sceneSeparationVersion: 1 });
+export const falProductionAdapter = createFalProductionAdapter({
+  requireWorker: true, engineRoutingVersion: 1, sceneSeparationVersion: 1, shotContinuityVersion: 1,
+});

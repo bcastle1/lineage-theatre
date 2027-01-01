@@ -230,19 +230,23 @@ test('a worker rollback after a routed grant is saved blocks the hold and ticket
   assert.equal((await h.read(queuePath)).value.preRenderGrantId, grant.id);
 });
 
-test('an older dual-engine worker cannot reserve credit for a separated film on a grant retry', async () => {
+for (const capability of ['sceneSeparationVersion', 'shotContinuityVersion'])
+test(`an older worker missing ${capability} cannot reserve credit on a grant retry`, async () => {
   const path = 'production/worker-health.json', grantPath = preRenderPath(email, id);
   const queuePath = `production/queue/${digest(email)}/${id}.json`;
   const h = fixture({ afterWrite: saved => { if (saved === grantPath) h.seed(path, rollback); } });
-  const rollback = { ...(await h.read(path)).value, pacedSpeechVersion: 1, stagingVersion: 1, cutGroundingVersion: 2, engineRoutingVersion: 1 };
-  const ready = { ...rollback, sceneSeparationVersion: 1 };
+  const versions = { stagingVersion: 1, cutGroundingVersion: 2, engineRoutingVersion: 1, sceneSeparationVersion: 1 };
+  if (capability === 'shotContinuityVersion') versions.shotContinuityVersion = 1;
+  const ready = { ...(await h.read(path)).value, pacedSpeechVersion: 1, ...versions };
+  const rollback = { ...ready };
+  delete rollback[capability];
   const manifest = { ...h.job.manifest, productionPlan: { provider: 'seedance', version: 1, pacingVersion: 1,
-    stagingVersion: 1, cutGroundingVersion: 2, engineRoutingVersion: 1, sceneSeparationVersion: 1 } };
+    ...versions } };
   h.seed(h.jobPath(id), { ...h.job, manifest, manifestHash: digest(JSON.stringify(manifest)) });
   h.seed(path, ready);
   await assert.rejects(h.start(), { code: 'PRERENDER_WORKER_REQUIRED' });
-  for (const sceneSeparationVersion of ['1', 2]) {
-    h.seed(path, { ...rollback, sceneSeparationVersion });
+  for (const version of ['1', 2]) {
+    h.seed(path, { ...rollback, [capability]: version });
     await assert.rejects(h.start(), { code: 'PRERENDER_WORKER_REQUIRED' });
   }
   assert.equal(h.fundingCalls.length, 0);
