@@ -15,6 +15,18 @@ Kling shot. A gesture during a line stays with the speaker on Seedance.
 Short scenes keep the action and speech together when a split would rush
 the words. Saved plans without this field keep their original cuts on retry.
 
+New routed preparations also set `productionPlan.shotContinuityVersion` to 1.
+Each visual direction belongs to a single cut. Adjacent performances hold
+the starting or resulting state. Recurring roles keep their cast number,
+approved appearance description and selected photo binding across both engines.
+Each request numbers only the distinct photos it actually sends.
+
+The visual reviewer checks for premature or repeated action and changes of
+performer. It can compare up to two earlier frames of shared roles from
+the same film, verified against the previous review receipts. A mismatch
+or an unverifiable required comparison blocks acceptance. A saved plan without
+this version keeps its existing prompts and review requirements.
+
 | Final timed shot | Without a selected photo | With selected photos |
 | --- | --- | --- |
 | Dialogue or narration, including speech during action | [Seedance 2.6 text](https://fal.ai/models/bytedance/seedance-2.6/text-to-video/api) | [Seedance 2.6 reference](https://fal.ai/models/bytedance/seedance-2.6/reference-to-video/api) |
@@ -46,8 +58,9 @@ Its JSON object contains `version` 1, `source` set to `production-account`,
 `audioCodec`, `nativeAudio`, `fullDecodePassed` and `browserPlaybackPassed`.
 Keep all account records and media outside source control.
 
-Check that a fresh worker heartbeat reaches the web app with both
-`engineRoutingVersion` and `sceneSeparationVersion` set to 1 for new plans.
+Check that a fresh worker heartbeat reaches the web app with
+`engineRoutingVersion`, `sceneSeparationVersion` and `shotContinuityVersion`
+set to 1 for new plans.
 A stale or unsupported worker blocks a new quote or reservation.
 The web authorizer independently rejects an
 older worker claiming a routed job. Preserve the routed worker for queued

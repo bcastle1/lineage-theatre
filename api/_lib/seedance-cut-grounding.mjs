@@ -135,7 +135,19 @@ function wornWardrobe(manifest, shot) {
   return direction;
 }
 
-export function cutGrounding(manifest, shot) {
+export function cutGrounding(manifest, shot, previous) {
+  if (shot.staging?.edit?.continuation && previous?.sceneIndex===shot.sceneIndex && previous.staging?.grounding?.objectOnly) {
+    // Preserve the subject and setting of an insert without restaging the
+    // movement. A prior hold already carries these same details.
+    const props=new Set(previous.staging.grounding.props);
+    if (!previous.staging.edit.continuation) {
+      for (const sentence of previous.visualBeat.split(/[.!?]+/u)) {
+        const subject=words(sentence).filter(w=>insertWords.has(w) && !insertVerbs.has(w)).join(' ');
+        if (subject) props.add(subject);
+      }
+    }
+    return {props:[...props],wardrobe:[],objectOnly:true};
+  }
   return { props: establishedProps(manifest,shot), wardrobe: wornWardrobe(manifest,shot),
     objectOnly: onlyObjects(shot,manifest.screenplay.characters) };
 }

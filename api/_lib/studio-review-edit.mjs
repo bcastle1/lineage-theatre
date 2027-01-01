@@ -9,6 +9,7 @@ import { parsedAssemblyOverlays } from './film-overlays.mjs';
 import { readPreRenderGrant } from './film-prerender.mjs';
 import { validateProviderOutput } from './film-production.mjs';
 import { verifiedVisualDecision, visualReceiptPath, visualSampleTimes, VISUAL_REVIEW_MODEL } from './film-visual-review.mjs';
+import { continuityBinding, validateContinuityDecision } from './film-continuity-review.mjs';
 import { validatePrerenderCutaway } from './prerender-cutaway.mjs';
 import { validateStudioInsert } from './studio-insert.mjs';
 import { continuitySelectionPath, disjointContinuityCuts, wordlessContinuityCut, readContinuitySelection } from './film-continuity-selection.mjs';
@@ -41,7 +42,7 @@ async function checkJob(email, id, job, read) {
   if (job.studioInsert) await validateStudioInsert({ email, id, job, shotId:job.studioInsert.shotId }, { read });
 }
 
-function normalBinding(job, index, frameHashes) {
+function normalBinding(job, index, frameHashes, history) {
   const source = job.shots[index], shot = job.manifest.shots[index];
   const preceding = index > 0 && job.manifest.shots[index - 1].sceneIndex === shot.sceneIndex ? job.shots[index - 1] : null;
   need(Array.isArray(frameHashes) && frameHashes.length === (preceding ? 4 : 3) && frameHashes.every(v => HASH.test(v)));
@@ -52,7 +53,7 @@ function normalBinding(job, index, frameHashes) {
     binding.cutaway = { role: 'preceding', shotId: cutaway.shotId, alternativeId: cutaway.alternativeId,
       operationIdentity: cutaway.operationIdentity, inputHash: cutaway.inputHash, fingerprint: cutaway.fingerprint };
   }
-  return binding;
+  return {...binding,...continuityBinding(job, index, history)};
 }
 
 function checkEditDecision(job, shot, prior) {
@@ -104,7 +105,8 @@ async function editContext({ email, id, job, proof }, read) {
   need(prior?.version === 1 && prior.state === 'reviewed' && prior.model === VISUAL_REVIEW_MODEL
     && [1,2].includes(prior.attempts) && Number.isFinite(Date.parse(prior.createdAt)) && Date.parse(prior.reviewedAt) >= Date.parse(prior.createdAt)
     && prior.binding?.version === 1 && prior.bindingHash === proof.bindingHash && sha(prior.binding) === proof.bindingHash);
-  const originalBinding = normalBinding(job, index, prior.binding.frameHashes);
+  validateContinuityDecision(job, prior);
+  const originalBinding = normalBinding(job, index, prior.binding.frameHashes, prior.binding.continuity);
   need(sha(originalBinding) === prior.bindingHash);
   checkEditDecision(job,shot,prior);
   if (job.prerenderCutaway) {

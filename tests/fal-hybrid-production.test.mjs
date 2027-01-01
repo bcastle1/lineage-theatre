@@ -206,6 +206,42 @@ test('a scene separation marker cannot activate an ungrounded or legacy plan', (
   assert.throws(() => videoEndpoint({ productionPlan: plan }, current.shots[0], 1), /routing version/);
 });
 
+test('shot continuity requires a separated plan and a matching worker before pricing or spending', async () => {
+  const versions = { engineRoutingVersion: 1, sceneSeparationVersion: 1, shotContinuityVersion: 1 };
+  assert.equal(falProductionAdapter.shotContinuityVersion, 1);
+  assert.throws(() => createFalProductionAdapter({ ...versions, sceneSeparationVersion: undefined }));
+  assert.throws(() => createFalProductionAdapter({ ...versions, shotContinuityVersion: 2 }));
+  const { adapter, health, priceLookups, submissions } = setup();
+  const manifest = planSeedanceShots(fixture(), versions);
+  const input = submission(manifest, 0);
+  assert.equal(manifest.productionPlan.shotContinuityVersion, 1);
+  for (const missing of ['engineRoutingVersion', 'sceneSeparationVersion', 'cutGroundingVersion', 'pacingVersion', 'stagingVersion']) {
+    const plan = { ...manifest.productionPlan };
+    delete plan[missing];
+    assert.throws(() => videoEndpoint({ productionPlan: plan }, input.shot, 1), /routing version/);
+  }
+  health.sceneSeparationVersion = 1;
+  for (const shotContinuityVersion of [undefined, 0, '1', 2]) {
+    health.shotContinuityVersion = shotContinuityVersion;
+    const plan = { ...manifest.productionPlan, shotContinuityVersion };
+    assert.throws(() => videoEndpoint({ productionPlan: plan }, input.shot, 1), /routing version/);
+    await assert.rejects(adapter.quote(input), /engine checks/);
+    await assert.rejects(adapter.submitShot(input), /engine checks/);
+  }
+  health.shotContinuityVersion = 1;
+  delete health.sceneSeparationVersion;
+  await assert.rejects(adapter.validateManifest(manifest), /engine checks/);
+  assert.deepEqual(priceLookups, []);
+  assert.deepEqual(submissions, []);
+  health.sceneSeparationVersion = 1;
+  assert.ok((await adapter.quote(input)).providerCostCents > 0);
+  const result = await adapter.submitShot(input);
+  assert.equal(result.status, 'queued');
+  delete health.shotContinuityVersion;
+  assert.equal((await adapter.pollAcceptedShot({ ...input, providerJobId: result.providerJobId })).status, 'processing');
+  assert.equal(submissions.length, 1);
+});
+
 test('each submission uses the planned endpoint and already accepted shots poll without fresh capability', async () => {
   const { adapter, submissions, health } = setup();
   const manifest = routed();
@@ -296,13 +332,14 @@ test('routing capability requires four distinct qualified samples for the config
       commercialUseSource: 'https://fal.ai/models/' + endpoint,
     })) };
   const env = { FAL_ROUTED_VIDEO_KEY: 'fixture', FAL_BILLING_ACCOUNT: proof.account, FILM_ROUTING_QUALIFICATION: JSON.stringify(proof) };
-  assert.deepEqual(workerRoutingCapability(env), { engineRoutingVersion: 1, sceneSeparationVersion: 1 });
+  assert.deepEqual(workerRoutingCapability(env), { engineRoutingVersion: 1, sceneSeparationVersion: 1, shotContinuityVersion: 1 });
   const auth = createRemoteProductionAuthorization({
     adapter: falProductionAdapter, env: { ...env, LINEAGE_WORKER_SECRET: digest('fixture') },
     fetchImpl: async (_, request) => {
       const body = JSON.parse(request.body);
       assert.equal(body.engineRoutingVersion, 1);
       assert.equal(body.sceneSeparationVersion, 1);
+      assert.equal(body.shotContinuityVersion, 1);
       assert.equal(Object.hasOwn(body, 'FAL_ROUTED_VIDEO_KEY'), false);
       return Response.json({ allowed: true });
     },

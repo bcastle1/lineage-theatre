@@ -1,9 +1,11 @@
 import { spawn } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import sharp from 'sharp';
 import { visualSampleTimes, visualReviewSampleTimes, boundedVisualJson, validStudioEditArtifact, studioReviewRole, visualReceiptPath } from '../api/_lib/film-visual-review.mjs';
 import { studioInsertReviewBinding } from '../api/_lib/studio-insert-review-binding.mjs';
 import { dialogueSampleTimes, stagedFilm } from '../api/_lib/film-performance-review.mjs';
+import { continuitySources, reviewsContinuity } from '../api/_lib/film-continuity-review.mjs';
 import { digest } from '../api/_lib/auth.mjs';
 import { markFinishingFailure } from '../api/_lib/film-finishing-diagnostics.mjs';
 
@@ -26,10 +28,12 @@ export async function extractVisualFrame({ path, atMs, maxAtMs = 30_000, ffmpeg 
 export function createRemoteVisualReview({ env = process.env, fetchImpl = fetch } = {}) {
   return async body => {
     if (!/^[a-f0-9]{64}$/.test(env.LINEAGE_WORKER_SECRET || '')) throw failed('VISUAL_REVIEW_UNAVAILABLE');
+    const payload = JSON.stringify({ ...body, action: 'review-film-visuals', workerProtocol: 2 });
+    if (Buffer.byteLength(payload) > 3_500_000) throw failed('VISUAL_REVIEW_REQUIRED');
     const response = await fetchImpl('https://lineagetheater.com/api/production-worker', { method: 'POST', redirect: 'error',
       credentials: 'omit', cache: 'no-store', signal: AbortSignal.timeout(170_000),
       headers: { Authorization: `Bearer ${env.LINEAGE_WORKER_SECRET}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...body, action: 'review-film-visuals', workerProtocol: 2 }) });
+      body: payload });
     if (!response.ok) {
       let result; try { result = await boundedVisualJson(response, 4096); } catch { /* Fixed fallback only. */ }
       throw failed(['VISUAL_REVIEW_UNCERTAIN', 'VISUAL_REVIEW_INVALID', 'VISUAL_REVIEW_AUTH_REQUIRED'].includes(result?.code)
@@ -52,7 +56,11 @@ export function createFilmVisualReviewer({ extract = extractVisualFrame, review 
       || Math.abs(assembled.durationSeconds - job.manifest.targetDurationSeconds) > 1)) throw failed('VISUAL_REVIEW_REQUIRED');
     const allOriginals = reviewRemainingOriginals === true && job.mode === 'customer' && stagedFilm(job.manifest) && !assembledRecovery;
     const selecting = shot => allOriginals && !studioEditArtifact && shot.id === continuitySelectionShotId;
-    const proofs = [], failures = [], previousFrames = new Map();
+    const proofs = [], failures = [], history = new Map();
+    const sources = job.manifest.shots.map((_,index) => continuitySources(job,index));
+    const lastUse = new Map();
+    sources.forEach((rows,index) => rows.forEach(row => lastUse.set(row.shotId,index)));
+    let previousFrame;
     const extractCurrent = async (index, shot, signal) => {
       const clip = clips[index]; if (clip?.shotId !== shot.id) throw failed('VISUAL_REVIEW_REQUIRED');
       const assembledTarget = assembledRecovery?.shotId === shot.id;
@@ -60,8 +68,17 @@ export function createFilmVisualReviewer({ extract = extractVisualFrame, review 
       for (const localAtMs of selecting(shot) ? dialogueSampleTimes(shot) : visualReviewSampleTimes(job, shot)) {
         signal?.throwIfAborted();
         const atMs = assembledTarget ? shot.startMs + localAtMs : localAtMs;
-        frames.push({ shotId: shot.id, atMs, dataUrl: await extract({ path: assembledTarget ? assembled.path : clip.path,
-          atMs, ffmpeg, ...(signal ? { signal } : {}), ...(assembledTarget ? { maxAtMs: Math.ceil(assembled.durationSeconds * 1000) } : {}) }) });
+        let dataUrl = await extract({ path: assembledTarget ? assembled.path : clip.path,
+          atMs, ffmpeg, ...(signal ? { signal } : {}), ...(assembledTarget ? { maxAtMs: Math.ceil(assembled.durationSeconds * 1000) } : {}) });
+        // Keep the three original samples, boundary and both prior images
+        // byte-identical for edits and replay. Only shrink unusually large
+        // supplemental samples, keeping twelve images under the 3.5 MB cap.
+        if (reviewsContinuity(job) && dataUrl.length > 220_000 && !visualSampleTimes(shot).includes(localAtMs)) {
+          const bytes = await sharp(Buffer.from(dataUrl.slice(23),'base64'),{limitInputPixels:768*768})
+            .resize({width:640,height:640,fit:'inside',withoutEnlargement:true}).jpeg({quality:80}).toBuffer();
+          dataUrl = 'data:image/jpeg;base64,'+bytes.toString('base64');
+        }
+        frames.push({shotId:shot.id,atMs,dataUrl});
       }
       return frames;
     };
@@ -72,16 +89,23 @@ export function createFilmVisualReviewer({ extract = extractVisualFrame, review 
       const frames = nextFrames ? nextFrames.value : await extractCurrent(index, shot);
       const assembledTarget = assembledRecovery?.shotId === shot.id;
       const previous = job.manifest.shots[index - 1], role = studioReviewRole(job, shot.id);
-      previousFrames.set(shot.id, frames.find(frame => frame.atMs === visualSampleTimes(shot)[2]));
       if (previous && previous.sceneIndex === shot.sceneIndex) {
         if (assembledTarget) {
           const atMs = previous.startMs + visualSampleTimes(previous)[2];
           frames.push({ shotId: previous.id, atMs, dataUrl: await extract({ path: assembled.path, atMs, ffmpeg,
             maxAtMs: Math.ceil(assembled.durationSeconds * 1000) }) });
-        } else frames.push(previousFrames.get(previous.id));
+        } else frames.push(previousFrame);
       }
+      previousFrame = frames.find(frame => frame.atMs === visualSampleTimes(shot)[2]);
+      const continuityFrames = sources[index].map(({shotId}) => {
+        const prior = history.get(shotId);
+        if (!prior) throw failed('VISUAL_REVIEW_REQUIRED');
+        if (lastUse.get(shotId) === index) history.delete(shotId);
+        return prior;
+      });
       if (!await stillOwned()) throw failed('WORKER_CLAIM_EXPIRED');
       const reviewCurrent = review({ email, preparedId: id, manifestHash: job.manifestHash, shotId: shot.id, frames,
+        ...(continuityFrames.length ? {continuityFrames} : {}),
         ...(selecting(shot) ? { continuitySelection:true } : {}),
         ...(role ? { studioEditArtifact } : {}),
         ...(assembledTarget ? { assembledArtifact: { sha256: assembled.sha256, sizeBytes: assembled.sizeBytes,
@@ -106,6 +130,11 @@ export function createFilmVisualReviewer({ extract = extractVisualFrame, review 
       if (role && (proof.reviewVersion !== 7 || !validStudioEditArtifact(proof.studioEditArtifact, job.studioReviewEdit)
         || proof.studioEditArtifact.sha256 !== studioEditArtifact.sha256 || proof.studioEditArtifact.sourceSha256 !== studioEditArtifact.sourceSha256)
         || !role && (proof.studioEditArtifact || proof.reviewVersion === 7)) throw failed('VISUAL_REVIEW_REQUIRED');
+      if (lastUse.has(shot.id)) {
+        const midpoint = frames.find(frame => frame.atMs === visualSampleTimes(shot)[1]);
+        if (!midpoint) throw failed('VISUAL_REVIEW_REQUIRED');
+        history.set(shot.id, {...midpoint,bindingHash:proof.bindingHash});
+      }
       if (proof.passed !== true) {
         const error = failed(proof.failureReason === 'VISUAL_EVIDENCE_INSUFFICIENT'
           ? 'VISUAL_EVIDENCE_INSUFFICIENT' : 'VISUAL_CONTINUITY_MISMATCH');
@@ -129,6 +158,7 @@ export function createFilmVisualReviewer({ extract = extractVisualFrame, review 
       sampling: assembledRecovery ? 'assembled-ending-and-retained-scene-evidence'
         : job.visualEditorialRecovery ? 'editorial-expanded-evidence-and-same-scene-boundary'
         : job.visualEvidenceRecovery ? 'expanded-evidence-and-same-scene-boundary'
+        : reviewsContinuity(job) ? 'action-and-dialogue-samples-with-cross-shot-continuity'
         : job.manifest.productionPlan?.stagingVersion===1 ? 'action-and-dialogue-samples-with-same-scene-boundary'
         : 'three-frames-per-cut-and-same-scene-boundary', shots: proofs };
     if (work) await writeFile(join(work, 'visual-review.json'), JSON.stringify(result), { flag: 'wx' });

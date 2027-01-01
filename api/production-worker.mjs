@@ -50,7 +50,9 @@ export function createProductionWorkerHandler({ env = process.env, paymentServic
       // Existing authorization and normal review requests retain their limit.
       if (JSON.stringify(body).length > 1_500_000
         && !(body?.action === 'review-film-visuals' && body.workerProtocol === 2
-          && Array.isArray(body.frames) && body.frames.length > 4 && body.frames.length <= 10))
+          && Array.isArray(body.frames) && body.frames.length <= 10 && (body.frames.length > 4
+            || Array.isArray(body.continuityFrames) && body.continuityFrames.length <= 2
+              && body.frames.length + body.continuityFrames.length > 4)))
         return json(res, 400, { code: 'WORKER_REQUEST_INVALID' });
       if (body?.action === 'authorize-prerender-cutaway') {
         const plan = body.plan;
@@ -287,7 +289,10 @@ export function createProductionWorkerHandler({ env = process.env, paymentServic
         const assembled = Object.hasOwn(body, 'assembledArtifact');
         const edited = Object.hasOwn(body, 'studioEditArtifact');
         const selection = Object.hasOwn(body,'continuitySelection');
-        const keys = Object.keys(body).filter(key => key !== 'workerProtocol').sort().join(',');
+        const history = Object.hasOwn(body,'continuityFrames');
+        if (history && (startFrame || !protocol || !Array.isArray(body.continuityFrames)
+          || ![1,2].includes(body.continuityFrames.length))) return json(res,400,{code:'WORKER_REQUEST_INVALID'});
+        const keys = Object.keys(body).filter(key => key !== 'workerProtocol' && key !== 'continuityFrames').sort().join(',');
         if ('workerProtocol' in body && !protocol) return json(res, 400, { code: 'WORKER_REQUEST_INVALID' });
         if (keys !== (startFrame
           ? 'action,email,manifestHash,preparedId,referenceIdentity,shotId'
@@ -309,6 +314,8 @@ export function createProductionWorkerHandler({ env = process.env, paymentServic
           || !Number.isFinite(body.assembledArtifact.durationSeconds) || body.assembledArtifact.durationSeconds <= 0
           || body.assembledArtifact.durationSeconds > 600)) return json(res, 400, { code: 'WORKER_REQUEST_INVALID' });
         const path = productionJobPath(body.email, body.preparedId), job = (await read(path))?.value;
+        if (history && (job?.mode !== 'customer' || job.manifest?.productionPlan?.shotContinuityVersion !== 1))
+          return json(res,400,{code:'WORKER_REQUEST_INVALID'});
         if (selection && (!protocol || body.continuitySelection !== true || startFrame || edited || assembled
           || job?.mode !== 'customer' || job.studioReviewEdit || !wordlessContinuityCut(job,job.manifest?.shots?.find(s=>s.id===body.shotId))
           || body.frames.length < 9)) return json(res,400,{code:'WORKER_REQUEST_INVALID'});
@@ -465,6 +472,7 @@ export function createProductionWorkerHandler({ env = process.env, paymentServic
         return json(res, 200, await review(startFrame
           ? { email: body.email, productionId: body.preparedId, manifestHash: body.manifestHash, shotId: body.shotId, referenceIdentity: body.referenceIdentity }
           : { email: body.email, id: body.preparedId, job, shotId: body.shotId, frames: body.frames,
+            ...(history ? {continuityFrames:body.continuityFrames} : {}),
             ...(selection ? {continuitySelection:true,selectionBindingHash} : {}),
             ...(preRenderReview ? { preRenderReview: true } : {}), ...(edited ? { studioEditArtifact: body.studioEditArtifact } : {}),
             ...(assembled ? { assembledArtifact: body.assembledArtifact } : {}) }));
@@ -492,9 +500,11 @@ export function createProductionWorkerHandler({ env = process.env, paymentServic
         'email,manifestHash,model,narrationSuccessorVersion,orderId,partialCorrectionRetryVersion,partialCorrectionVersion,preparedId,recipe,workerProtocol',
         'email,manifestHash,model,narrationSuccessorVersion,orderId,partialCorrectionRetryVersion,partialCorrectionVersion,preparedId,recipe,sceneContextSuccessorVersion,workerProtocol',
         'email,engineRoutingVersion,manifestHash,model,narrationSuccessorVersion,orderId,partialCorrectionRetryVersion,partialCorrectionVersion,preparedId,recipe,sceneContextSuccessorVersion,workerProtocol',
-        'email,engineRoutingVersion,manifestHash,model,narrationSuccessorVersion,orderId,partialCorrectionRetryVersion,partialCorrectionVersion,preparedId,recipe,sceneContextSuccessorVersion,sceneSeparationVersion,workerProtocol'].includes(Object.keys(body).filter(field => !originalFields.includes(field)).sort().join(','))
+        'email,engineRoutingVersion,manifestHash,model,narrationSuccessorVersion,orderId,partialCorrectionRetryVersion,partialCorrectionVersion,preparedId,recipe,sceneContextSuccessorVersion,sceneSeparationVersion,workerProtocol',
+        'email,engineRoutingVersion,manifestHash,model,narrationSuccessorVersion,orderId,partialCorrectionRetryVersion,partialCorrectionVersion,preparedId,recipe,sceneContextSuccessorVersion,sceneSeparationVersion,shotContinuityVersion,workerProtocol'].includes(Object.keys(body).filter(field => !originalFields.includes(field)).sort().join(','))
         || ('engineRoutingVersion' in body && body.engineRoutingVersion !== 1)
         || ('sceneSeparationVersion' in body && body.sceneSeparationVersion !== 1)
+        || ('shotContinuityVersion' in body && body.shotContinuityVersion !== 1)
         || ('partialCorrectionVersion' in body && body.partialCorrectionVersion !== 1)
         || ('partialCorrectionRetryVersion' in body && body.partialCorrectionRetryVersion !== 1)
         || ('narrationSuccessorVersion' in body && body.narrationSuccessorVersion !== 1)

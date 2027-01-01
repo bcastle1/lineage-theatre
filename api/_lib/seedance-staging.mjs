@@ -1,4 +1,5 @@
 import { cutGrounding } from './seedance-cut-grounding.mjs';
+import { exclusiveBounds, shotEdit } from './shot-continuity.mjs';
 import { FILM_DISCLOSURE, parsedAssemblyOverlays } from './film-overlays.mjs';
 import { stagedFilm as stagedSeedance } from './film-performance-review.mjs';
 
@@ -160,22 +161,26 @@ function actionBounds(actions,cuts) {
   return [...bounds,actions.length];
 }
 
-export function stagedCoverage(shot, characters, previous = null, cuts=[shot]) {
+export function stagedCoverage(shot, characters, previous = null, cuts=[shot], continuityVersion=0) {
   const parts=shot.sceneParts ?? 1, part=(shot.scenePart ?? 1)-1;
   const separated = shot.actionStart !== undefined;
   const {actions,cues,camera}=sceneBeats(shot.visual,separated);
-  const bounds=separated ? [...cuts.map(c=>c.actionStart),actions.length] : visualBounds(actions,parts,false,cuts);
+  const rawBounds=separated ? [...cuts.map(c=>c.actionStart),actions.length] : visualBounds(actions,parts,false,cuts);
+  const bounds=continuityVersion===1 && !separated ? exclusiveBounds(rawBounds,actions,cuts) : rawBounds;
   const first=bounds[part];
-  const end=separated ? bounds[part+1] : Math.max(first+1,bounds[part+1]);
+  const end=separated || continuityVersion===1 ? bounds[part+1] : Math.max(first+1,bounds[part+1]);
+  const cast=characters.filter(c=>shot.characterIds.includes(c.id));
+  const edit=continuityVersion===1 ? shotEdit(actions,first,end,shot,locationChange,previous,cast) : null;
   const slice=actions.slice(first,end);
   // When a line falls between two physical actions, give it its own performance
   // shot. Replaying either neighboring action would change the story.
-  if (separated && !slice.length) slice.push('Stay with the established cast for the assigned words. Preserve the setting and current positions.');
+  if (edit?.continuation) slice.push('Stay with the resulting view. Preserve the setting and current positions without replaying the movement.');
+  else if (edit && !slice.length && !shot.dialogue && !shot.narration) slice.push('Establish the setting and starting positions. Wait before any movement.');
+  else if ((separated || edit) && !slice.length) slice.push('Stay with the established cast for the assigned words. Preserve the setting and current positions.');
   const firstAction=slice[0],lastAction=slice.at(-1),visualBeat=slice.join(' ');
   const transition=!previous ? 'opening' : previous.sceneIndex!==shot.sceneIndex ? 'new-scene'
-    : first>0 && (separated || first!==bounds[part-1]) && locationChange.test(firstAction) ? 'scripted-cut' : 'same-scene';
+    : first>0 && (edit || separated || first!==bounds[part-1]) && locationChange.test(firstAction) ? 'scripted-cut' : 'same-scene';
   const previousAction=previous?.staging?.lastAction ?? null;
-  const cast=characters.filter(c=>shot.characterIds.includes(c.id));
   const {speechMode,speakerIds}=performers(shot,cast,visualBeat);
   const names=speakerIds.map(id=>cast.find(c=>c.id===id).name);
   const lastLocation=actions.slice(0,first+1).findLastIndex((action,i)=>i>0 && locationChange.test(action));
@@ -192,19 +197,27 @@ export function stagedCoverage(shot, characters, previous = null, cuts=[shot]) {
   else if (speechMode==='exchange') coverage=`Keep the exchange legible in order: ${names.join(' then ')}. Place the actors across a stable eyeline. Show the performer responsible for each line and the listener's scripted response.`;
   else if (speechMode==='off-camera') coverage='Keep the assigned performer off camera during the line. Stay with the scripted visible response and leave the listener’s mouth at rest.';
   else if (/\b(?:both faces|looks? (?:at|from|to|back)|catches? (?:his|her|their) eye|shakes? (?:his|her|their) head|smiles? back|nods?|listening)\b/iu.test(visualBeat)) coverage='Frame the look or gesture and the person receiving it in geographic continuity; hold long enough to see the response.';
-  else if (/\b(?:offers?|gives?|hands? (?:it|him|her|them|over)|passes?|takes? (?:the|it)|together|from hand to hand)\b/iu.test(visualBeat)) coverage='Keep both sides of the exchange readable. Follow the object or shared task from the first person to the second and finish on its new position.';
+  else if (edit ? edit.owned.includes('transfer') : /\b(?:offers?|gives?|hands? (?:it|him|her|them|over)|passes?|takes? (?:the|it)|together|from hand to hand)\b/iu.test(visualBeat)) coverage='Keep both sides of the exchange readable. Follow the object or shared task from the first person to the second and finish on its new position.';
   else if (previousAction && firstAction===previousAction) coverage=part===parts-1 ? 'Show the result of the same ongoing beat from a closer angle; keep the existing action advancing.' : 'Pick up the same beat already in motion, changing distance or viewpoint without repeating the start.';
   else if (transition==='same-scene') coverage='Cut in on the continuing movement or its visible consequence. Keep screen direction, positions and the state of the objects consistent across the edit.';
   else coverage='Establish the people or subject, their surroundings, and the first visible action together. Move the framing with the action, respecting the camera direction in the approved beat.';
+  if (edit && speechMode==='on-camera') coverage='Frame '+names[0]+' delivering the assigned line. Keep the mouth readable and preserve the listener’s eyeline.';
+  if (edit && speechMode==='exchange') coverage='Show the speakers in order: '+names.join(' then ')+'. Preserve their eyelines and perform only the described gestures.';
+  if (edit?.continuation) coverage='Hold on the established outcome from another angle. Keep the same arrangement and screen direction.';
+  if (edit?.performanceOnly && speechMode==='on-camera') coverage='Stay close on '+names[0]+' speaking. Keep the mouth visible and the eyeline steady. End on the face.';
+  if (edit?.performanceOnly && speechMode==='exchange') coverage='Show the speaking faces in order: '+names.join(' then ')+'. Keep hands below frame and preserve eyelines.';
   const authoredCamera=camera.filter(here).map(c=>c.line).join(' ');
   if (authoredCamera) coverage+=' '+authoredCamera;
-  return {visualBeat,coverage,staging:{firstAction,lastAction,previousAction,transition,lightingCue,audioCue,speechMode,speakerIds}};
+  return {visualBeat,coverage,staging:{firstAction,lastAction,previousAction,transition,lightingCue,audioCue,speechMode,speakerIds,
+    ...(edit ? {edit} : {})}};
 }
 
 export function validateStagedCoverage(manifest) {
   const bad=()=>{throw new Error('The saved shot staging does not match its screenplay.');};
   const version=manifest?.productionPlan?.cutGroundingVersion;
   const separation=manifest?.productionPlan?.sceneSeparationVersion;
+  const continuity=manifest?.productionPlan?.shotContinuityVersion;
+  if (continuity!==undefined && (continuity!==1 || separation!==1)) bad();
   if (separation !== undefined && (separation !== 1 || version !== 2 || manifest.productionPlan.engineRoutingVersion !== 1)) bad();
   if (version!==undefined && (version!==2 || !stagedSeedance(manifest))) bad();
   if (!stagedSeedance(manifest)) {
@@ -230,8 +243,8 @@ export function validateStagedCoverage(manifest) {
           || (cut.actionStart===end && !cut.dialogue.trim() && !cut.narration.trim())) bad();
       }
     }
-    const expected=stagedCoverage(shot,manifest.screenplay.characters,previous,cuts);
-    if(version===2) expected.staging.grounding=cutGrounding(manifest,{...shot,...expected});
+    const expected=stagedCoverage(shot,manifest.screenplay.characters,previous,cuts,continuity);
+    if(version===2) expected.staging.grounding=cutGrounding(manifest,{...shot,...expected},previous);
     if(shot.visualBeat!==expected.visualBeat || shot.coverage!==expected.coverage || JSON.stringify(shot.staging)!==JSON.stringify(expected.staging))bad();
   }
 }
