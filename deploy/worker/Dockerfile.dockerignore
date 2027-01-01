@@ -10,6 +10,8 @@
 !src/studio/hosted-invoice-url.mjs
 !scripts/
 !scripts/production-worker.mjs
+!scripts/pac-film-worker.mjs
+!scripts/pac-film-assembly.mjs
 !scripts/test-kling-production.mjs
 !scripts/test-kling-quality.mjs
 !scripts/assemble-film.mjs

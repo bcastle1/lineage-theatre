@@ -9,6 +9,7 @@ import quickbooks from "../api/quickbooks.mjs";
 import library from "../api/library.mjs";
 import media from "../api/media.mjs";
 import filmDelivery from "../api/film-delivery.mjs";
+import pacFilm from "../api/pac-film.mjs";
 const vite = await viteServer({
   server: { middlewareMode: true },
   appType: "spa",
@@ -25,6 +26,7 @@ createServer(async (req, res) => {
     if (path === "/api/library") return await library(req, res);
     if (path === "/api/media") return await media(req, res);
     if (path === "/api/film-delivery") return await filmDelivery(req, res);
+    if (path === "/api/pac-film") return await pacFilm(req, res);
     vite.middlewares(req, res);
   } catch {
     res.statusCode = 500;
