@@ -39,12 +39,12 @@ function performers(shot, cast, visual) {
 }
 const soundOnly = /^(?:no (?:music|score|voice[- ]?over|dialogue)\b|(?:music|score|ambience|sound design|sound cue)\s*:|(?:a |the )?(?:(?:quiet|soft|low|solo|faint|gentle|single|distant)\s+)*(?:fiddle|violin|piano|cello|orchestral|instrumental|music|score)(?:\s+(?:phrase|cue|theme|motif|score))?\s+(?:comes|enters|begins|swells|fades|rises)|let\b[^.!?]*(?:sound|hiss|rattle|scrape)[^.!?]*(?:carry|bridge)[^.!?]*cut\b)|\b(?:is heard off[- ]?screen|(?:rattling|ringing|calling) somewhere ahead)\b/iu;
 const lighting = /\b(?:daylight|moonlight|sunlight|candlelight|firelight|dawn|dusk|sunset|lamplight|(?:warm|cold|cool|dim|filtered|hearth|window|morning|afternoon|evening|winter|thin) light|shadows? (?:grow|lengthen|fall))\b/iu;
-const locationChange = /^(?:(?:(?:hard|match|jump|smash)\s+)?(?:cut|dissolve)(?:\s+back)?\s+to\b|(?:back|later|meanwhile|elsewhere)\s+(?:at|in|on|inside|outside)\b|in (?:a|the) (?:pew|church|hospital|station|classroom|parlor|office|cottage|kitchen|workshop|carriage|train|courtroom),)/iu;
+export const locationChange = /^(?:(?:(?:hard|match|jump|smash)\s+)?(?:cut|dissolve)(?:\s+back)?\s+to\b|(?:back|later|meanwhile|elsewhere)\s+(?:at|in|on|inside|outside)\b|in (?:a|the) (?:pew|church|hospital|station|classroom|parlor|office|cottage|kitchen|workshop|carriage|train|courtroom),)/iu;
 const simpleSound = /^(?:the same rustle|one last rustle\b[^.]*|(?:the |a |an )?(?:church |distant )?(?:bell|chime)|the (?:silk rustles|lock clicks))\s*[.!]?$/iu;
 const bareCamera = /^(?:(?:hold|stay|end|linger)(?:\s+on|\s+with)? (?:the |a )?(?:two[- ]shot|close[- ]up|wide shot|wide|reverse angle|medium shot)|(?:wait |hold )?a beat)\s*[.!]?$/iu;
 const normalize = text => text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
 const spokenLine = line=>line.replace(/^[^:\n]{1,100}:\s*/u,'').trim();
-export function sourceDialoguePositions(scenes,text) {
+export function sourceDialoguePositions(scenes,text,separate=false) {
   if (typeof text!=='string') return null;
   const headings=[...text.matchAll(/^\s*(\d{1,2}:[0-5]\d)\s*[-–—]\s*(\d{1,2}:[0-5]\d)[^\r\n]*$/gmu)];
   if (!headings.length || headings.length!==scenes.length) return null;
@@ -52,7 +52,7 @@ export function sourceDialoguePositions(scenes,text) {
     const heading=headings[i];
     if(!scene.title.startsWith(heading[1]) || !scene.title.slice(heading[1].length,heading[1].length+heading[2].length+4).includes(heading[2]))return null;
     const raw=normalize(text.slice(heading.index+heading[0].length,headings[i+1]?.index));
-    const {actions}=sceneBeats(scene.visual);
+    const {actions}=sceneBeats(scene.visual,separate);
     const tokens=actions.map(normalize);
     let pos=0;
     const ends=[];
@@ -111,7 +111,7 @@ export function stagedDialogueSlots(scene,count,offsets) {
   });
 }
 
-function sceneBeats(visual) {
+export function sceneBeats(visual,separate=false) {
   let text=visual.replaceAll(FILM_DISCLOSURE,'');
   for (const overlay of parsedAssemblyOverlays(text).reverse()) text=text.slice(0,overlay.start)+' '+text.slice(overlay.end);
   text=text.replace(/\s+with the (?:disclosure|caption)\s*:\s*(?=$|[.!?])/giu,'')
@@ -124,7 +124,10 @@ function sceneBeats(visual) {
     if (!/[\p{L}\p{N}]/u.test(line) || /^SAMPLE ONLY\s*[-–—]\s*FICTIONAL DATA[.!]?$/iu.test(line)) continue;
     if (soundOnly.test(line)||simpleSound.test(line)) { cues.push({after:actions.length,line}); continue; }
     if (bareCamera.test(line)) { camera.push({after:actions.length,line}); continue; }
-    actions.push(line);
+    if (separate) {
+      // Keep synchronous motion in its sentence. A sequential clause can be its own cut.
+      actions.push(...line.split(/(?<=;)\s+|(?<=,)\s+(?=then\b|after (?:his|her|the|their) (?:line|reply|answer)\b)/iu).filter(Boolean));
+    } else actions.push(line);
   }
   if (!actions.length) throw Object.assign(new Error('Add a visible subject or action to this scene before preparing production.'),{status:422,code:'FILM_ACTION_REQUIRED'});
   return {actions,cues,camera};
@@ -159,14 +162,18 @@ function actionBounds(actions,cuts) {
 
 export function stagedCoverage(shot, characters, previous = null, cuts=[shot]) {
   const parts=shot.sceneParts ?? 1, part=(shot.scenePart ?? 1)-1;
-  const {actions,cues,camera}=sceneBeats(shot.visual);
-  const bounds=visualBounds(actions,parts,false,cuts);
+  const separated = shot.actionStart !== undefined;
+  const {actions,cues,camera}=sceneBeats(shot.visual,separated);
+  const bounds=separated ? [...cuts.map(c=>c.actionStart),actions.length] : visualBounds(actions,parts,false,cuts);
   const first=bounds[part];
-  const end=Math.max(first+1,bounds[part+1]);
+  const end=separated ? bounds[part+1] : Math.max(first+1,bounds[part+1]);
   const slice=actions.slice(first,end);
+  // When a line falls between two physical actions, give it its own performance
+  // shot. Replaying either neighboring action would change the story.
+  if (separated && !slice.length) slice.push('Stay with the established cast for the assigned words. Preserve the setting and current positions.');
   const firstAction=slice[0],lastAction=slice.at(-1),visualBeat=slice.join(' ');
   const transition=!previous ? 'opening' : previous.sceneIndex!==shot.sceneIndex ? 'new-scene'
-    : first>0 && first!==bounds[part-1] && locationChange.test(firstAction) ? 'scripted-cut' : 'same-scene';
+    : first>0 && (separated || first!==bounds[part-1]) && locationChange.test(firstAction) ? 'scripted-cut' : 'same-scene';
   const previousAction=previous?.staging?.lastAction ?? null;
   const cast=characters.filter(c=>shot.characterIds.includes(c.id));
   const {speechMode,speakerIds}=performers(shot,cast,visualBeat);
@@ -197,6 +204,8 @@ export function stagedCoverage(shot, characters, previous = null, cuts=[shot]) {
 export function validateStagedCoverage(manifest) {
   const bad=()=>{throw new Error('The saved shot staging does not match its screenplay.');};
   const version=manifest?.productionPlan?.cutGroundingVersion;
+  const separation=manifest?.productionPlan?.sceneSeparationVersion;
+  if (separation !== undefined && (separation !== 1 || version !== 2 || manifest.productionPlan.engineRoutingVersion !== 1)) bad();
   if (version!==undefined && (version!==2 || !stagedSeedance(manifest))) bad();
   if (!stagedSeedance(manifest)) {
     if (manifest?.productionPlan?.stagingVersion!==undefined || manifest?.shots?.some(shot=>shot.staging!==undefined)) bad();
@@ -212,6 +221,15 @@ export function validateStagedCoverage(manifest) {
     const cuts=byScene.get(shot.sceneIndex), part=shot.scenePart??1, previous=manifest.shots[index-1];
     if((shot.sceneParts??1)!==cuts.length || cuts[part-1]!==shot ||
       (index===0 ? shot.sceneIndex!==0 : previous.sceneIndex!==shot.sceneIndex && shot.sceneIndex!==previous.sceneIndex+1)) bad();
+    if (part===1 && cuts.some(c=>Object.hasOwn(c,'actionStart'))) {
+      if (separation!==1 || cuts[0].actionStart!==0 || cuts.length<2) bad();
+      const {actions}=sceneBeats(shot.visual,true);
+      for (const [i,cut] of cuts.entries()) {
+        const end=i+1===cuts.length ? actions.length : cuts[i+1].actionStart;
+        if (!Number.isSafeInteger(cut.actionStart) || cut.actionStart>end || cut.visual!==shot.visual
+          || (cut.actionStart===end && !cut.dialogue.trim() && !cut.narration.trim())) bad();
+      }
+    }
     const expected=stagedCoverage(shot,manifest.screenplay.characters,previous,cuts);
     if(version===2) expected.staging.grounding=cutGrounding(manifest,{...shot,...expected});
     if(shot.visualBeat!==expected.visualBeat || shot.coverage!==expected.coverage || JSON.stringify(shot.staging)!==JSON.stringify(expected.staging))bad();

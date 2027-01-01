@@ -270,6 +270,7 @@ export function createFilmProductionService(dependencies = {}) {
       ? savedSeedancePlanningOptions(existing.value.manifest)
       : !existing && mode === 'customer' && adapter.model === 'seedance' ? {
         engineRoutingVersion: adapter.engineRoutingVersion ?? 0,
+        sceneSeparationVersion: adapter.sceneSeparationVersion ?? 0,
         trailerVersion: project?.duration < 120 ? 1 : 0,
         trailerScoreVersion: project?.music === true && project.duration <= 120 ? CURRENT_TRAILER_SCORE : 0,
       } : planningOptions;

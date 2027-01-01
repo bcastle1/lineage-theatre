@@ -4,6 +4,7 @@ import { list as listBlobs } from '@vercel/blob';
 import { digest, json, readBody, readRecord, limitAction, userPath } from './_lib/auth.mjs';
 import { payments } from './_lib/payments.mjs';
 import { falProductionAdapter, SEEDANCE_RECIPE_VERSION, FAL_RECIPE_VERSION } from './_lib/fal-production.mjs';
+import { workerSupportsRouting } from './_lib/film-engine-routing.mjs';
 import { productionQueuePath } from './_lib/production-queue.mjs';
 import { falReviewedDelivery } from './_lib/fal-reviewed-delivery.mjs';
 import { productionAuthorizationDiagnostic } from './_lib/production-authorization-diagnostics.mjs';
@@ -490,8 +491,10 @@ export function createProductionWorkerHandler({ env = process.env, paymentServic
         'email,manifestHash,model,orderId,partialCorrectionRetryVersion,partialCorrectionVersion,preparedId,recipe,workerProtocol',
         'email,manifestHash,model,narrationSuccessorVersion,orderId,partialCorrectionRetryVersion,partialCorrectionVersion,preparedId,recipe,workerProtocol',
         'email,manifestHash,model,narrationSuccessorVersion,orderId,partialCorrectionRetryVersion,partialCorrectionVersion,preparedId,recipe,sceneContextSuccessorVersion,workerProtocol',
-        'email,engineRoutingVersion,manifestHash,model,narrationSuccessorVersion,orderId,partialCorrectionRetryVersion,partialCorrectionVersion,preparedId,recipe,sceneContextSuccessorVersion,workerProtocol'].includes(Object.keys(body).filter(field => !originalFields.includes(field)).sort().join(','))
+        'email,engineRoutingVersion,manifestHash,model,narrationSuccessorVersion,orderId,partialCorrectionRetryVersion,partialCorrectionVersion,preparedId,recipe,sceneContextSuccessorVersion,workerProtocol',
+        'email,engineRoutingVersion,manifestHash,model,narrationSuccessorVersion,orderId,partialCorrectionRetryVersion,partialCorrectionVersion,preparedId,recipe,sceneContextSuccessorVersion,sceneSeparationVersion,workerProtocol'].includes(Object.keys(body).filter(field => !originalFields.includes(field)).sort().join(','))
         || ('engineRoutingVersion' in body && body.engineRoutingVersion !== 1)
+        || ('sceneSeparationVersion' in body && body.sceneSeparationVersion !== 1)
         || ('partialCorrectionVersion' in body && body.partialCorrectionVersion !== 1)
         || ('partialCorrectionRetryVersion' in body && body.partialCorrectionRetryVersion !== 1)
         || ('narrationSuccessorVersion' in body && body.narrationSuccessorVersion !== 1)
@@ -507,9 +510,7 @@ export function createProductionWorkerHandler({ env = process.env, paymentServic
         || (continuation && (ticket.authorizationKind !== PRERENDER_FLOW || ticket.lease.token !== body.ticketLeaseToken)))
         return json(res, 409, { code: 'WORKER_QUEUE_REQUIRED' });
       const job = (await read(productionJobPath(body.email, body.preparedId)))?.value;
-      const plan = job?.manifest?.productionPlan;
-      if (plan && Object.hasOwn(plan, 'engineRoutingVersion')
-        && (plan.engineRoutingVersion !== 1 || body.engineRoutingVersion !== 1))
+      if (!workerSupportsRouting(job?.manifest, body))
         return json(res, 409, { code: 'WORKER_ENGINE_ROUTING_REQUIRED' });
       if (job?.partialCorrection && body.partialCorrectionVersion !== 1)
         return json(res, 409, { code: 'WORKER_PARTIAL_CORRECTION_REQUIRED' });

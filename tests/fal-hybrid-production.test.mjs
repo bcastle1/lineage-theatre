@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import { workerRoutingCapability, videoEndpoint } from '../api/_lib/film-engine-routing.mjs';
 import { buildFilmManifest, fictionalOperatorProject } from '../api/_lib/film-production.mjs';
 import { planSeedanceShots, savedSeedancePlanningOptions } from '../api/_lib/kling-film-plan.mjs';
-import { createFalProductionAdapter, falPlan, falShotInput, SEEDANCE_RECIPE_VERSION } from '../api/_lib/fal-production.mjs';
+import { createFalProductionAdapter, falPlan, falProductionAdapter, falShotInput, SEEDANCE_RECIPE_VERSION } from '../api/_lib/fal-production.mjs';
 import { digest } from '../api/_lib/auth.mjs';
 import { createFalClient, FAL_MODELS } from '../api/_lib/fal-client.mjs';
+import { createRemoteProductionAuthorization } from '../api/_lib/remote-production-authorization.mjs';
 import { testSeedanceQualification } from './fixtures/seedance-qualification.mjs';
 
 const sourceId = '22222222-3333-4444-8555-666666666666';
@@ -167,6 +168,44 @@ test('the worker must advertise the exact routing capability before pricing or s
   assert.deepEqual(submissions, []);
 });
 
+test('automatic scene separation requires the exact planning and worker capabilities before pricing and spending', async () => {
+  assert.equal(falProductionAdapter.sceneSeparationVersion, 1);
+  assert.throws(() => createFalProductionAdapter({ sceneSeparationVersion: 1 }));
+  assert.throws(() => createFalProductionAdapter({ engineRoutingVersion: 1, sceneSeparationVersion: 2 }));
+  const { adapter, health, priceLookups, submissions } = setup();
+  const manifest = planSeedanceShots(fixture(), { engineRoutingVersion: 1, sceneSeparationVersion: 1 });
+  assert.equal(manifest.productionPlan.sceneSeparationVersion, 1);
+  const input = submission(manifest, 0);
+  for (const version of [undefined, 0, '1', 2]) {
+    health.sceneSeparationVersion = version;
+    await assert.rejects(adapter.quote(input), /engine checks/);
+    await assert.rejects(adapter.submitShot(input), /engine checks/);
+  }
+  health.sceneSeparationVersion = 1;
+  delete health.engineRoutingVersion;
+  await assert.rejects(adapter.validateManifest(manifest), /engine checks/);
+  assert.deepEqual(priceLookups, []);
+  assert.deepEqual(submissions, []);
+  health.engineRoutingVersion = 1;
+  assert.ok((await adapter.quote(input)).providerCostCents > 0);
+  const result = await adapter.submitShot(input);
+  assert.equal(result.status, 'queued');
+  delete health.sceneSeparationVersion;
+  assert.equal((await adapter.pollAcceptedShot({ ...input, providerJobId: result.providerJobId })).status, 'processing');
+  assert.equal(submissions.length, 1);
+});
+
+test('a scene separation marker cannot activate an ungrounded or legacy plan', () => {
+  const current = routed();
+  const plan = { ...current.productionPlan, sceneSeparationVersion: 1 };
+  const invalid = [{ engineRoutingVersion: undefined }, { cutGroundingVersion: undefined },
+    { stagingVersion: 0 }, { pacingVersion: 0 }, { provider: 'kling' }, { sceneSeparationVersion: '1' }, { sceneSeparationVersion: 2 }];
+  for (const change of invalid)
+    assert.throws(() => videoEndpoint({ productionPlan: { ...plan, ...change } }, current.shots[0], 1), /routing version/);
+  delete plan.engineRoutingVersion;
+  assert.throws(() => videoEndpoint({ productionPlan: plan }, current.shots[0], 1), /routing version/);
+});
+
 test('each submission uses the planned endpoint and already accepted shots poll without fresh capability', async () => {
   const { adapter, submissions, health } = setup();
   const manifest = routed();
@@ -250,14 +289,25 @@ test('the default client allows only legacy routes and scoped routes keep their 
   }
 });
 
-test('routing capability requires four distinct qualified samples for the configured billing account', () => {
+test('routing capability requires four distinct qualified samples for the configured billing account', async () => {
   const proof = { version: 1, account: 'fixture-billing', commercialUse: true, source: 'production-account',
     reviewedAt: new Date(now).toISOString(), samples: routes.map((endpoint, i) => ({
       ...testSeedanceQualification().technicalSamples[0], endpoint, requestId: 'fixture-request-' + i, mediaSha256: digest(endpoint),
       commercialUseSource: 'https://fal.ai/models/' + endpoint,
     })) };
   const env = { FAL_ROUTED_VIDEO_KEY: 'fixture', FAL_BILLING_ACCOUNT: proof.account, FILM_ROUTING_QUALIFICATION: JSON.stringify(proof) };
-  assert.deepEqual(workerRoutingCapability(env), { engineRoutingVersion: 1 });
+  assert.deepEqual(workerRoutingCapability(env), { engineRoutingVersion: 1, sceneSeparationVersion: 1 });
+  const auth = createRemoteProductionAuthorization({
+    adapter: falProductionAdapter, env: { ...env, LINEAGE_WORKER_SECRET: digest('fixture') },
+    fetchImpl: async (_, request) => {
+      const body = JSON.parse(request.body);
+      assert.equal(body.engineRoutingVersion, 1);
+      assert.equal(body.sceneSeparationVersion, 1);
+      assert.equal(Object.hasOwn(body, 'FAL_ROUTED_VIDEO_KEY'), false);
+      return Response.json({ allowed: true });
+    },
+  });
+  assert.equal((await auth.authorizeProduction({ preparedId: productionId })).allowed, true);
   for (const invalid of [{ FAL_ROUTED_VIDEO_KEY: '' }, { FAL_BILLING_ACCOUNT: 'other' }, { FILM_ROUTING_QUALIFICATION: '{' }])
     assert.deepEqual(workerRoutingCapability({ ...env, ...invalid }), {});
   for (const mutate of [p => { p.commercialUse = 'false'; }, p => { p.source = 'example'; }, p => p.samples.pop(),

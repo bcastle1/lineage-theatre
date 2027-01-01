@@ -8,7 +8,7 @@ import { validateStoredProductionMedia, requireFinishedFilmPayment } from './pro
 import { FilmProductionError } from './film-production.mjs';
 import { head } from '@vercel/blob';
 import { heartbeatSupports } from './worker-models.mjs';
-import { routedFilm } from './film-engine-routing.mjs';
+import { workerSupportsRouting } from './film-engine-routing.mjs';
 import { stagedFilm } from './film-performance-review.mjs';
 import { pendingPolicyOriginal } from './prerender-originals.mjs';
 
@@ -137,7 +137,7 @@ export function createFilmPreRenderService({ read = readRecord, write = writeRec
     if (!old && job.status !== 'completed') {
       const health = (await read('production/worker-health.json'))?.value, checkedAt = Date.parse(health?.checkedAt);
       if (!heartbeatSupports(health, grant.model, grant.recipe) || health.preRenderAuthorizationVersion !== 1
-        || (routedFilm(job.manifest) && health.engineRoutingVersion !== 1)
+        || !workerSupportsRouting(job.manifest, health)
         || (stagedFilm(job.manifest) && (health.stagingVersion !== 1 || health.pacedSpeechVersion !== 1))
         || (job.manifest.productionPlan?.cutGroundingVersion === 2 && health.cutGroundingVersion !== 2)
         || !trailerScoreWorkerSupports(job.manifest,health)

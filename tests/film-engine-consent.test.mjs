@@ -18,7 +18,8 @@ function fixture() {
       assert.ok(!records.has(path), 'A retry must never replace a saved plan');
       records.set(path, { value: structuredClone(value), etag: 'initial' });
     } });
-  return { request, records, current: service(falProductionAdapter), legacy: service(createFalProductionAdapter()) };
+  return { request, records, current: service(falProductionAdapter), legacy: service(createFalProductionAdapter()),
+    previous: service(createFalProductionAdapter({engineRoutingVersion:1})) };
 }
 
 test('a new customer plan needs both preparation consent and the current processing notice', async () => {
@@ -35,6 +36,7 @@ test('a new customer plan needs both preparation consent and the current process
   const job = await current.getPrepared({ email, id: saved.id });
   assert.equal(job.preparationConsentAt, saved.createdAt);
   assert.equal(job.manifest.productionPlan.engineRoutingVersion, 1);
+  assert.equal(job.manifest.productionPlan.sceneSeparationVersion, 1);
   assert.equal(saved.manifestHash, digest(JSON.stringify(job.manifest)));
   assert.deepEqual(routes(job), [FAL_MODELS.seedance26Text, FAL_MODELS.kling45Text, FAL_MODELS.seedance26Text]);
   for (const shot of job.shots) assert.equal(shot.requestKey, digest([saved.id, saved.manifestHash, shot.id].join(':')));
@@ -56,6 +58,28 @@ test('retrying an earlier preparation preserves its original routes even after a
   assert.deepEqual(next.provider, original.provider);
   assert.deepEqual(routes(next), [FAL_MODELS.seedance26Text, FAL_MODELS.kling45Text, FAL_MODELS.seedance26Text]);
   delete next.manifest.productionPlan.engineRoutingVersion;
+  delete next.manifest.productionPlan.sceneSeparationVersion;
   assert.deepEqual(next.manifest, original.manifest);
   assert.equal(records.size, 2);
+});
+
+test('new customer preparations split mixed scenes automatically while dual-engine retries retain the old edit',async()=>{
+  const {request,current,previous}=fixture();
+  const project=request.project;
+  project.duration=30;
+  project.scenes[1].visual='Alice says goodbye. Ada walks away.';
+  project.scenes[1].dialogue='Alice: Good luck.';
+  const approved={...request,engineRoutingVersion:1};
+  const saved=await previous.prepare(approved);
+  const original=await previous.getPrepared({email,id:saved.id});
+  assert.equal(original.manifest.productionPlan.sceneSeparationVersion,undefined);
+  assert.deepEqual(await current.prepare(approved),saved);
+  assert.deepEqual(await current.getPrepared({email,id:saved.id}),original);
+  const fresh=await current.prepare({...approved,idempotencyKey:'new-automatic-cut-001'});
+  const job=await current.getPrepared({email,id:fresh.id});
+  const mixed=falPlan(job.manifest,'seedance').shots.filter(s=>s.sceneIndex===1);
+  assert.deepEqual(mixed.map(s=>s.endpoint),[FAL_MODELS.seedance26Text,FAL_MODELS.kling45Text]);
+  assert.deepEqual(mixed.map(s=>s.visualBeat),['Alice says goodbye.','Ada walks away.']);
+  assert.notEqual(fresh.manifestHash,saved.manifestHash);
+  assert.deepEqual(await current.prepare({...approved,idempotencyKey:'new-automatic-cut-001'}),fresh);
 });

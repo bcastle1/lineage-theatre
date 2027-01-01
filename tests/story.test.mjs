@@ -121,6 +121,17 @@ test("positive treatment preserves known hardship and distinguishes reconstructi
   assert.match(instructions,/Do not erase documented hardship/);assert.match(instructions,/invented dialogue/);assert.match(instructions,/Some scenes, dialogue and supporting characters are dramatized/);
 });
 
+test("only screenplay prompts place action and speaker cues in screen order",()=>{
+  const {family}=prepareStory({project:project()});
+  const instructions=storyInstructions(family,"plan");
+  assert.match(instructions,/visual field, describe events in screen order/);
+  assert.match(instructions,/independent action or reaction its own sentence/);
+  assert.match(instructions,/name the speaker in a short visible cue/);
+  assert.match(instructions,/action simultaneous with the line in that same sentence/);
+  assert.match(instructions,/actual words only in the dialogue turn/);
+  assert.doesNotMatch(storyInstructions(family,"themes"),/short visible cue/);
+});
+
 test("short screenplays introduce a source-backed subject before dialogue and reserve the final image for the trailer title",()=>{
   const instructionsFor = duration => storyInstructions(prepareStory({project:{...project(),duration}}).family,"plan");
   for (const duration of [15,60,119]) {

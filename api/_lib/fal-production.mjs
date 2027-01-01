@@ -1,7 +1,7 @@
 import { digest, readRecord, userPath } from './auth.mjs';
 import { isOwner, OWNER_EMAIL } from './access.mjs';
 import { createFalClient, FAL_MODELS, FAL_MEDIA_HOSTS, falMediaUrl, ROUTED_ENDPOINTS } from './fal-client.mjs';
-import { routedFilm, videoEndpoint, actionEndpoint, replacementEndpoint } from './film-engine-routing.mjs';
+import { routedFilm, workerSupportsRouting, videoEndpoint, actionEndpoint, replacementEndpoint } from './film-engine-routing.mjs';
 import { heartbeatSupports } from './worker-models.mjs';
 import { falQualification, loadSeedanceQualification, qualifiedSeedanceRelease, SEEDANCE_RECIPE_VERSION } from './fal-qualification.mjs';
 import { createFalPricing, hybridCostCents } from './fal-pricing.mjs';
@@ -473,13 +473,15 @@ export function qualifiedFalRelease(value, model) {
 export function createFalProductionAdapter({ model = 'seedance', recipe = falRecipeVersion(model), reconcileOnly = false,
   qualification = model === 'seedance' ? loadSeedanceQualification() : falQualification,
   key = () => model === 'kling' ? process.env.FAL_KLING_KEY : process.env.FAL_KEY,
-  engineRoutingVersion, client = createFalClient({ key, submissionEndpoints: [FAL_MODELS.seedance, FAL_MODELS.seedanceText, ...ROUTED_ENDPOINTS] }),
+  engineRoutingVersion, sceneSeparationVersion,
+  client = createFalClient({ key, submissionEndpoints: [FAL_MODELS.seedance, FAL_MODELS.seedanceText, ...ROUTED_ENDPOINTS] }),
   fetchImpl = fetch, now = Date.now,
   pricing = createFalPricing({ key, fetchImpl, now }), normalizeReference = falReferenceData, read = readRecord, requireWorker = false,
   selectedPhoto = productionPhotoData, normalizeKlingReference = klingReferenceData,
   validateStartFrame = createRemoteStartFrameReview({ fetchImpl }),
   verifyStartFrame = async (input, options) => (await import('./film-start-frame-review.mjs')).verifyStartFrameReceipt(input, options) } = {}) {
   if (!['kling', 'wan', 'seedance'].includes(model)) invalid();
+  if (sceneSeparationVersion !== undefined && (sceneSeparationVersion !== 1 || engineRoutingVersion !== 1 || model !== 'seedance')) invalid();
   const qualified = () => !reconcileOnly && qualifiedFalRelease(qualification, model);
   const hasKey = () => Boolean(typeof key === 'function' ? key() : key);
   const checkWorker = async (manifest, plan) => {
@@ -496,7 +498,7 @@ export function createFalProductionAdapter({ model = 'seedance', recipe = falRec
         throw new Error('Film appearance and wardrobe checks are being updated. Please try again shortly.');
       if (paced && heartbeat.pacedSpeechVersion !== 1)
         throw new Error('Film dialogue checks are being updated. Please try again shortly.');
-      if (routedFilm(manifest) && heartbeat.engineRoutingVersion !== 1)
+      if (!workerSupportsRouting(manifest, heartbeat))
         throw new Error('Film engine checks are being updated. Please try again shortly.');
       if ((stagedSeedance(manifest) && heartbeat.stagingVersion!==1)
         || (manifest.productionPlan?.cutGroundingVersion===2 && heartbeat.cutGroundingVersion!==2)
@@ -848,6 +850,7 @@ export function createFalProductionAdapter({ model = 'seedance', recipe = falRec
   return {
     id: 'fal', model, modelVersion: recipe, timingVersion: `${model}:${recipe}:parallel4`, maxConcurrentShots: 4,
     ...(engineRoutingVersion === 1 && model === 'seedance' ? { engineRoutingVersion } : {}),
+    ...(sceneSeparationVersion === 1 ? { sceneSeparationVersion } : {}),
     environment: 'production', outputHosts: FAL_MEDIA_HOSTS,
     get available() { return hasKey() && qualified(); },
     // The shared readiness contract uses qualityVerified for the technical
@@ -878,4 +881,4 @@ export function falAdapterForSavedProvider(provider, dependencies = {}) {
     reconcileOnly: provider.model !== 'seedance' || provider.recipe !== SEEDANCE_RECIPE_VERSION });
 }
 
-export const falProductionAdapter = createFalProductionAdapter({ requireWorker: true, engineRoutingVersion: 1 });
+export const falProductionAdapter = createFalProductionAdapter({ requireWorker: true, engineRoutingVersion: 1, sceneSeparationVersion: 1 });
