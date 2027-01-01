@@ -4,7 +4,12 @@ import { createProductionWorkerHandler } from '../api/production-worker.mjs';
 import { createRemoteProductionAuthorization } from '../api/_lib/remote-production-authorization.mjs';
 
 const secret='a'.repeat(64), at=1792372000000;
-import { digest } from '../api/_lib/auth.mjs';
+import { digest, userPath } from '../api/_lib/auth.mjs';
+import { OWNER_EMAIL } from '../api/_lib/access.mjs';
+import { productionJobPath } from '../api/_lib/film-production.mjs';
+import { productionQueuePath } from '../api/_lib/production-queue.mjs';
+import { preRenderPath, PRERENDER_FLOW } from '../api/_lib/film-prerender.mjs';
+import sharp from 'sharp';
 import { SEEDANCE_RECIPE_VERSION } from '../api/_lib/fal-production.mjs';
 const manifest = { productionPlan: { provider: 'seedance', version: 1 } };
 const input={email:'family@example.invalid',preparedId:'11111111-1111-4111-8111-111111111111',manifestHash:digest(JSON.stringify(manifest)),orderId:'c'.repeat(64)};
@@ -102,6 +107,31 @@ test('an earlier separation worker cannot authorize a new shot continuity film',
   const eligible = { ...body, shotContinuityVersion: 1 };
   const incompatible = { ...eligible };
   delete incompatible.sceneSeparationVersion;
+  assert.equal((await invoke(f, { body: incompatible })).statusCode, 400);
+  assert.equal(grants, 0);
+  assert.equal((await invoke(f, { body: eligible })).statusCode, 200);
+  assert.equal(grants, 1);
+});
+
+test('an earlier worker cannot authorize a film with reference frames', async () => {
+  const film = { productionPlan: { ...manifest.productionPlan, pacingVersion: 1, stagingVersion: 1,
+    cutGroundingVersion: 2, engineRoutingVersion: 1, sceneSeparationVersion: 1, shotContinuityVersion: 1, visualReferenceVersion:1 } };
+  const manifestHash = digest(JSON.stringify(film));
+  const body = { ...input, manifestHash, model: adapter.model, recipe: adapter.modelVersion, workerProtocol: 2,
+    partialCorrectionVersion: 1, partialCorrectionRetryVersion: 1, narrationSuccessorVersion: 1,
+    sceneContextSuccessorVersion: 1, engineRoutingVersion: 1, sceneSeparationVersion: 1, shotContinuityVersion:1 };
+  let grants = 0;
+  const f = fixture({
+    read: async path => ({ value: path.startsWith('production/jobs/')
+      ? { ...job, manifest: film, manifestHash } : { ...ticket, manifestHash } }),
+    paymentService: { authorizeProduction: async () => { grants++; return { allowed: true, manifestHash }; } },
+  });
+  assert.equal((await invoke(f, { body })).body.code, 'WORKER_ENGINE_ROUTING_REQUIRED');
+  for (const visualReferenceVersion of [0, 2, '1'])
+    assert.equal((await invoke(f, { body: { ...body, visualReferenceVersion } })).statusCode, 400);
+  const eligible = { ...body, visualReferenceVersion: 1 };
+  const incompatible = { ...eligible };
+  delete incompatible.shotContinuityVersion;
   assert.equal((await invoke(f, { body: incompatible })).statusCode, 400);
   assert.equal(grants, 0);
   assert.equal((await invoke(f, { body: eligible })).statusCode, 200);
@@ -233,4 +263,101 @@ test('retired Kling recovery cannot issue worker spending grants', async () => {
   const result = await invoke(f, {body: {action: 'authorize-failed-shot-recovery', ...input, model: 'kling', recipe: 'lineage-realistic-kling-o3-v1'}});
   assert.equal(result.statusCode, 410);
   assert.equal(f.calls(), 0);
+});
+
+async function guideFixture({ preRender = false, changePlan = () => {}, limiter = async () => true } = {}) {
+  const { email, preparedId: id } = input, sourceShotId = 'shot-001', shotId = 'shot-002';
+  const film = { visualContinuity: { version: 1 }, productionPlan: { ...manifest.productionPlan,
+    engineRoutingVersion: 1, pacingVersion: 1, stagingVersion: 1, cutGroundingVersion: 2, sceneSeparationVersion: 1,
+    shotContinuityVersion: 1, visualReferenceVersion: 1 }, shots: [{ id: sourceShotId },
+    { id: shotId, dialogue: 'Wait for me.', narration: '',
+      staging: { references: { sources: [{ shotId: sourceShotId, castIds: ['ada'], setting: true }] } } }] };
+  changePlan(film);
+  const manifestHash = digest(JSON.stringify(film)), orderId = digest(email + ':production:' + manifestHash);
+  const image = 'data:image/jpeg;base64,' + (await sharp({ create: { width: 64, height: 64, channels: 3,
+    background: '#446688' } }).jpeg().toBuffer()).toString('base64');
+  const body = { action: 'review-visual-guide', workerProtocol: 2, email, preparedId: id, manifestHash, shotId, sourceShotId, image };
+  const current = { ...job, mode: 'customer', status: 'processing', filmId: 'fictional', manifest: film, manifestHash,
+    lease: { token: 'job-claim', expiresAt: at + 90000 }, shots: [
+      { id: sourceShotId, status: 'completed', output: { contentType: 'video/mp4' } }, { id: shotId, status: 'submitting' }],
+    authorization: { environment: 'production', manifestHash, budgetCents: 300, quoteReference: 'test-quote' } };
+  const queue = { ...ticket, manifestHash, orderId, lease: { token: 'queue-claim', expiresAt: at + 120000 } };
+  const user = { email, status: 'active', approvedAt: new Date(at - 1000).toISOString(), approvedBy: OWNER_EMAIL };
+  const order = { id: orderId, customerEmail: email, preparedId: id, filmId: current.filmId, manifestHash, status: 'captured',
+    capturedAt: user.approvedAt, currency: 'USD', amountCents: 300, refundedCents: 0, provider: 'quickbooks',
+    merchantBinding: { environment: 'production', grantId: 'c'.repeat(64) }, providerChargeId: 'synthetic-charge' };
+  const records = new Map([[productionJobPath(email, id), current], [productionQueuePath(email, id), queue], [userPath(email), user]]);
+  if (preRender) {
+    const grantId = digest('prerender:' + email + ':' + manifestHash);
+    Object.assign(queue, { authorizationKind: PRERENDER_FLOW, preRenderGrantId: grantId });
+    records.set(preRenderPath(email, id), { version: 1, kind: PRERENDER_FLOW, id: grantId, ownerHash: current.ownerHash,
+      preparedId: id, manifestHash, filmId: current.filmId, model: 'seedance', recipe: SEEDANCE_RECIPE_VERSION,
+      orderId, fundingId: digest('prerender-funding:' + grantId), quoteId: digest('locked-price'), maximumCostCents: 300,
+      providerCostCents: 200, amountCents: 300, markupCents: 100, pricingRevision: 1, quoteReference: 'test-quote', createdAt: user.approvedAt });
+  } else records.set('payments/orders/' + orderId + '.json', order);
+  const granted = { ...current.authorization, allowed: true, expiresAt: new Date(at + 60000).toISOString() };
+  let authorize, calls = 0;
+  const f = fixture({ limiter, read: async path => ({ value: structuredClone(records.get(path)) }),
+    paymentService: { authorizeProduction: async () => { assert.equal(preRender, false); return granted; } },
+    preRenderService: { authorize: async (request, options) => {
+      assert.equal(preRender, true); assert.deepEqual(options, { spending: false }); return granted;
+    } },
+    visualGuideReviewFactory: options => async payload => {
+      calls++; authorize = options.authorize;
+      assert.deepEqual(payload, { email, id, job: current, manifestHash, shotId, sourceShotId, image });
+      return { sourceShotId, imageHash: digest(image) };
+    } });
+  return { ...f, body, current, queue, user, order, calls: () => calls, recheck: () => authorize() };
+}
+
+test('guide review pins the active render and queue leases for paid and pre-rendered films', async () => {
+  for (const preRender of [false, true]) for (const lease of ['current', 'queue']) {
+    const f = await guideFixture({ preRender });
+    const result = await invoke(f, { body: f.body });
+    assert.equal(result.statusCode, 200);
+    assert.equal(result.body.imageHash, digest(f.body.image));
+    assert.equal(await f.recheck(), true);
+    f[lease].lease.token = 'replacement';
+    assert.equal(await f.recheck(), false);
+  }
+});
+
+test('a wordless action with a different cast can use a setting guide without requesting an actor reference', async () => {
+  const f = await guideFixture({ changePlan: film => {
+    const shot = film.shots[1];
+    shot.dialogue = '';
+    shot.staging.references.sources[0].castIds = [];
+  } });
+  assert.equal((await invoke(f, { body: f.body })).statusCode, 200);
+  assert.equal(f.calls(), 1);
+});
+
+test('guide review accepts only protocol 2, exact fields and a bounded JPEG from the authenticated worker', async () => {
+  const f = await guideFixture();
+  assert.equal((await invoke(f, { body: f.body, headers: {} })).statusCode, 401);
+  for (const change of [{ workerProtocol: 1 }, { extra: true }, { continuityFrames: [{}] }, { image: 'https://example.invalid/a.jpg' },
+    { image: 'data:image/jpeg;base64,YQ==' }, { image: 'a'.repeat(1500000) }, { sourceShotId: ['shot-001'] }])
+    assert.equal((await invoke(f, { body: { ...f.body, ...change } })).statusCode, 400);
+  assert.equal(f.calls(), 0);
+  const limited = await guideFixture({ limiter: async () => false });
+  assert.equal((await invoke(limited, { body: limited.body })).statusCode, 429);
+  assert.equal(limited.calls(), 0);
+});
+
+test('guide review refuses stale, unrelated, unapproved and substituted sources before inference', async () => {
+  for (const mutate of [f => f.current.mode = 'operator-test', f => f.current.lease.expiresAt = at, f => f.queue.lease.expiresAt = at,
+    f => f.user.status = 'suspended', f => f.order.refundedCents = 300, f => f.body.sourceShotId = f.body.shotId,
+    f => f.current.shots[0].status = 'processing', f => f.current.shots[1].status = 'completed',
+    f => f.current.prerenderCutaway = { shotId: f.body.sourceShotId }, f => f.current.studioInsert = { shotId: f.body.sourceShotId }]) {
+    const f = await guideFixture();
+    mutate(f);
+    assert.equal((await invoke(f, { body: f.body })).statusCode, 409);
+    assert.equal(f.calls(), 0);
+  }
+  for (const changePlan of [m => delete m.productionPlan.visualReferenceVersion,
+    m => m.shots[1].staging.references.sources = [], m => m.shots.reverse(), m => m.shots[1].dialogue = '']) {
+    const f = await guideFixture({ changePlan });
+    assert.equal((await invoke(f, { body: f.body })).statusCode, 409);
+    assert.equal(f.calls(), 0);
+  }
 });

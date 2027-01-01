@@ -27,12 +27,38 @@ the same film, verified against the previous review receipts. A mismatch
 or an unverifiable required comparison blocks acceptance. A saved plan without
 this version keeps its existing prompts and review requirements.
 
-| Final timed shot | Without a selected photo | With selected photos |
+Newly confirmed plans also record `visualReferenceVersion` 1. A shot can
+reuse up to two earlier frames from that production. The first appearance
+of a returning role supplies its look. A recurring location reuses an
+establishing view without copying the earlier gesture or prop position.
+Use the same place cue at each return, for example “At the north platform,”
+and specify changes of setting, age or period in the visual directions.
+A scripted time jump starts a new group of references.
+
+The worker waits for required source shots. It verifies the job, manifest,
+output and provider receipt before extracting a midpoint frame. For action
+with a returning performer, Kling receives that frame after selected photos.
+For speech, the existing OpenAI reviewer describes the set and visible
+costumes and styling from the same frame. Seedance receives those notes.
+A location with a different cast uses only the scenery notes, even on Kling.
+This avoids sending an earlier performer's image for an unrelated role.
+Selected photo bindings stay in effect for either engine.
+
+The reviewer can make one additional analysis call per source shot that
+needs notes. Its private receipt binds the observations to the source clip,
+frame and job. It does not store frame bytes. There is no extra video or
+still generation. The delivery review separately compares recurring settings
+and performers. The worker stops for review if an essential reference fails.
+The customer needs to confirm the updated notice for a new preparation.
+An existing plan never gains new reference permissions on retry.
+
+| Final timed shot | No attached images | Selected photos or eligible action frames |
 | --- | --- | --- |
 | Dialogue or narration, including speech during action | [Seedance 2.6 text](https://fal.ai/models/bytedance/seedance-2.6/text-to-video/api) | [Seedance 2.6 reference](https://fal.ai/models/bytedance/seedance-2.6/reference-to-video/api) |
 | Wordless action, establishing shot or approved cutaway | [Kling 4.5 Preview text](https://fal.ai/models/kling/v4.5-preview/text-to-video/api) | [Kling 4.5 Preview reference](https://fal.ai/models/kling/v4.5-preview/reference-to-video/api) |
 
-Only selected photos bound to the visible cast go to fal. Wordless cutaway
+Only selected photos bound to this cast and authorized same-film frames
+go to fal. Wordless cutaway
 replacements use text only. Action shots accept up to nine photos. All routes
 request 16:9 video at 1080p with native audio. Processing can occur outside the
 US. A review or rejection never grants permission to switch engines.
@@ -59,7 +85,8 @@ Its JSON object contains `version` 1, `source` set to `production-account`,
 Keep all account records and media outside source control.
 
 Check that a fresh worker heartbeat reaches the web app with
-`engineRoutingVersion`, `sceneSeparationVersion` and `shotContinuityVersion`
+`engineRoutingVersion`, `sceneSeparationVersion`, `shotContinuityVersion`
+and `visualReferenceVersion`
 set to 1 for new plans.
 A stale or unsupported worker blocks a new quote or reservation.
 The web authorizer independently rejects an

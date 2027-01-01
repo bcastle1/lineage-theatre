@@ -17,7 +17,8 @@ import { studioInsertPictureSamples } from './studio-insert-pictures.mjs';
 import { studioInsertReviewBinding } from './studio-insert-review-binding.mjs';
 import {wordlessContinuityCut, disjointContinuityCuts, splitContinuitySelectionFrames, selectContinuitySegment} from './film-continuity-selection.mjs';
 import { reviewsContinuity, continuityBinding, continuityFrameBinding, verifyContinuitySource, withContinuitySchema,
-  takeContinuityDecision, validateContinuityDecision, continuityInstructions } from './film-continuity-review.mjs';
+  takeContinuityDecision, validateContinuityDecision, continuityInstructions, reviewsSetting, earlierFrameContext,
+  referenceInstructions } from './film-continuity-review.mjs';
 
 const HASH = /^[a-f0-9]{64}$/;
 export const VISUAL_REVIEW_MODEL = STORY_MODEL;
@@ -467,7 +468,7 @@ export async function visualReferenceImages(job, shot, { read, selectedPhoto = p
 }
 export function visualReferenceContext(job, shot) {
   return job.manifest.screenplay.characters.filter(character => cutCastIds(shot).includes(character.id)).map(character => ({
-    id: character.id, description: character.description,
+    id: character.id, ...(reviewsSetting(job) ? {name:character.name} : {}), description: character.description,
     appearanceReference: character.referencePhotoId || !seedancePlan(job.manifest) ? 'supplied-reference-image' : 'description-and-cross-frame-consistency',
   }));
 }
@@ -634,7 +635,7 @@ export function createFilmVisualReviewService({ read = readRecord, write = write
     const gradeReview = studio && binding.role === 'current' && isGradedShot(job,shot.id);
     const baseSchema = requestAdvice ? continuityAdviceSchema : evidence ? evidenceVisualReviewSchema
       : stageAware ? stageVisualReviewSchema : checkCast ? castVisualReviewSchema : visualReviewSchema;
-    const decisionSchema = reviewsContinuity(job) ? withContinuitySchema(baseSchema) : baseSchema;
+    const decisionSchema = reviewsContinuity(job) ? withContinuitySchema(baseSchema,job) : baseSchema;
     const path = visualReceiptPath(job.ownerHash, id, bindingHash);
     const old = await read(path);
     const receipt = value => {
@@ -676,6 +677,7 @@ export function createFilmVisualReviewService({ read = readRecord, write = write
     if (stageAware && !assembled) {
       const originalHash = digest(JSON.stringify(originalBinding)), originalPath = visualReceiptPath(job.ownerHash, id, originalHash);
       const original = (await read(originalPath))?.value;
+      if (original && reviewsSetting(job)) validateContinuityDecision(job,original);
       if (shotId === job.visualReviewRecovery.shotId) requireValue(original?.version === 1 && original.state === 'reviewed'
         && original.bindingHash === originalHash && digest(JSON.stringify(original)) === job.visualReviewRecovery.priorReceiptHash
         && !verifiedVisualDecision(original.decision, checkCast).passed);
@@ -716,13 +718,17 @@ export function createFilmVisualReviewService({ read = readRecord, write = write
     for (const [i, source] of (binding.continuity || []).entries()) {
       const prior = job.manifest.shots.find(row => row.id === source.shotId);
       const context = { earlierCut:source.shotId, sceneIndex:prior.sceneIndex, atMs:source.atMs,
-        title:job.manifest.screenplay.scenes?.[prior.sceneIndex]?.title,
-        sharedRoles:source.castIds, priorDirection:prior.visualBeat || prior.visual };
+        ...(reviewsSetting(job) ? earlierFrameContext(job,shot,prior) : {
+          title:job.manifest.screenplay.scenes?.[prior.sceneIndex]?.title,
+          sharedRoles:source.castIds, priorDirection:prior.visualBeat || prior.visual }) };
       content.push({type:'input_text',text:JSON.stringify(context)},
         {type:'input_image',image_url:await imageData(input.continuityFrames[i].dataUrl),detail:'high'});
     }
-    for (const [sampleIndex, frame] of frames.entries()) content.push({ type: 'input_text', text: `${stageAware || dialogueReview ? `Sample ${sampleIndex}: ` : ''}${frame.shotId === shotId ? 'Current' : 'Preceding same-scene'} cut ${frame.shotId}, sample ${frame.atMs}ms` },
-      { type: 'input_image', image_url: await imageData(frame.dataUrl), detail: 'high' });
+    for (const [sampleIndex, frame] of frames.entries()) {
+      const boundary=frame.shotId!==shotId && reviewsSetting(job) ? ' '+JSON.stringify(earlierFrameContext(job,shot,previous)) : '';
+      content.push({ type: 'input_text', text: `${stageAware || dialogueReview ? `Sample ${sampleIndex}: ` : ''}${frame.shotId === shotId ? 'Current' : 'Preceding same-scene'} cut ${frame.shotId}, sample ${frame.atMs}ms`+boundary },
+        { type: 'input_image', image_url: await imageData(frame.dataUrl), detail: 'high' });
+    }
     if (!await authorize(input)) throw failure('VISUAL_REVIEW_AUTH_REQUIRED');
     await validateRecoveries();
     if (singleAttempt) {
@@ -755,11 +761,13 @@ export function createFilmVisualReviewService({ read = readRecord, write = write
             : binding.cutaway?.role === 'preceding' ? ' The preceding frame is an intentional landscape interlude. Evaluate the current shot against its own saved action, cast and wardrobe. The cut back from an empty landscape is intentional.' : '')
             + (paced ? ' Compare the beginning, middle and end for the specific scripted change. A posed portrait, an empty vista, or a camera zoom alone cannot fulfill a directed interaction or physical event. Mark sceneAction mismatch if the requested action is replaced by a still pose, and unverifiable if its occurrence cannot be judged.' : '')
             + (insert ? ' Independently judge the first-party illustrated insert against scene.visual. Look for the black fabric and its weave, an oak pew, evolving chapel light and a camera glide across nine current samples. Require a period-appropriate, film-quality image, coherent spatial motion and a credible transition. Mark a mismatch for frozen imagery, motionless lighting, people, lettering, absent objects or contradictory style. The original performed gesture was replaced. Do not claim that it or an actor was observed.' : binding.studioInsert?.role === 'preceding' ? ' The preceding same-scene image is an approved wordless fabric insert. Judge the transition and the current shot’s full action, people and wardrobe.' : '')
-            + (staged && !independent ? ' Use staging.firstAction and staging.lastAction to check the change the camera was meant to show. Look for the actual handoff, response, movement or visible consequence. Preserve positions and props across a same-scene cut. A new scene may change location, weather, palette and time. A static portrait or unrelated landscape does not satisfy a directed event. Allow a purposeful held reaction or object detail when that is the scripted action.' : '')
+            + (staged && !independent ? ' Use staging.firstAction and staging.lastAction to check the change the camera was meant to show. Look for the actual handoff, response, movement or visible consequence. Preserve positions and props across a same-scene cut.'
+              + (reviewsSetting(job) ? ' A new scene number alone does not change the location.' : ' A new scene may change location, weather, palette and time.')
+              + ' A static portrait or unrelated landscape does not satisfy a directed event. Allow a purposeful held reaction or object detail when that is the scripted action.' : '')
             + (shot.staging?.grounding && !independent ? ' Use the cut’s grounded prop and worn wardrobe details as visual continuity requirements. When objectOnly is true, verify the named object action and keep people out of this shot; do not require scene-wide cast or a neighboring action.' : '')
             + (dialogueReview ? ' '+performanceInstructions : '')
             + (seedancePlan(job.manifest) ? ' For characters without an approved photo, compare the saved description, wardrobe direction and consistency across samples. Do not assume an unseen photographic likeness.' : '') + (checkCast ? ' ' + CAST_REVIEW_DIRECTION : '') + (assembled ? ' ' + assembledInstructions : stageAware ? ' ' + stageInstructions : '')
-            + (reviewsContinuity(job) ? continuityInstructions : '')
+            + (reviewsSetting(job) ? referenceInstructions : reviewsContinuity(job) ? continuityInstructions : '')
             + (seedancePlan(job.manifest) && !independent && !shot.characterIds.length ? ' The intended cast list is empty. Evaluate the people actually visible for coherent appearance, anatomy, outfit continuity and duplication, and apply any people or action requirements in the original direction. No named likeness is assigned.' : '')
             + (gradeReview ? ' Inspect the nine current pictures in order. The local treatment changed only the tracked fabric. Confirm that the cloth itself is visibly black while being folded and packed into the trunk, and that hands, skin, background, highlights and moving edges remain natural. Darkness due only to shadow or concealment inside the trunk is insufficient. Return the observed materialPerformance. Keep all original scene, action and cast checks.' : '')
             + (studio && binding.policy !== GARMENT_GRADE ? ` The ${binding.role === 'current' ? 'current cut' : 'preceding same-scene frame'} uses ${paced ? 'a continuous moving excerpt from the original footage' : 'a documentary hold with subtle camera movement taken from the original footage'}. Evaluate the actual samples against all original scene, action, wardrobe, cast and image requirements.` : '')
@@ -787,7 +795,7 @@ export function createFilmVisualReviewService({ read = readRecord, write = write
     let decision, continuityEdit, performance, materialPerformance, continuityDecision;
     try {
       decision = JSON.parse(raw);
-      if (reviewsContinuity(job)) continuityDecision = takeContinuityDecision(decision);
+      if (reviewsContinuity(job)) continuityDecision = takeContinuityDecision(decision,job);
       if (gradeReview) {
         materialPerformance = decision.materialPerformance;
         requireValue(materialFindings.includes(materialPerformance));

@@ -383,7 +383,8 @@ export function createProductionQueue({ read = readRecord, write = writeRecord, 
         await film.acceptAssembly({ ...input, manifestHash: job.manifestHash, artifact, stillOwned: () => owns(ticket) });
         finishingStage = null;
       } else {
-        await film.advance({ ...input, actor, authorizationReference: ticket.value.orderId });
+        await film.advance({ ...input, actor, authorizationReference: ticket.value.orderId,
+          ...(job.manifest?.productionPlan?.visualReferenceVersion===1 ? {stillOwned:()=>owns(ticket)} : {}) });
       }
       const result = await film.getPrepared(input);
       if (result.status === 'failed') return await recoverFailedFilm(result, actor);

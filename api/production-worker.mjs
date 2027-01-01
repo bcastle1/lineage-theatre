@@ -5,12 +5,14 @@ import { digest, json, readBody, readRecord, limitAction, userPath } from './_li
 import { payments } from './_lib/payments.mjs';
 import { falProductionAdapter, SEEDANCE_RECIPE_VERSION, FAL_RECIPE_VERSION } from './_lib/fal-production.mjs';
 import { workerSupportsRouting } from './_lib/film-engine-routing.mjs';
+import { guideSources } from './_lib/film-visual-references.mjs';
 import { productionQueuePath } from './_lib/production-queue.mjs';
 import { falReviewedDelivery } from './_lib/fal-reviewed-delivery.mjs';
 import { productionAuthorizationDiagnostic } from './_lib/production-authorization-diagnostics.mjs';
 import { productionJobPath } from './_lib/film-production.mjs';
 import { createFilmVisualReviewService, visualReviewBinding, visualReceiptPath, studioReviewRole, validStudioEditArtifact } from './_lib/film-visual-review.mjs';
 import { createStartFrameReviewService } from './_lib/film-start-frame-review.mjs';
+import { createVisualGuideReviewService } from './_lib/film-visual-guide-review.mjs';
 import { stagedDialogue } from './_lib/film-performance-review.mjs';
 import {wordlessContinuityCut} from './_lib/film-continuity-selection.mjs';
 import { accessStatusForUser, isOwner } from './_lib/access.mjs';
@@ -24,12 +26,32 @@ import { createVisualEditorialRecovery } from './_lib/film-visual-editorial-reco
 import { createVisualFinalEditorialRecovery } from './_lib/film-visual-final-editorial-recovery.mjs';
 import { createAssembledReviewRecovery } from './_lib/film-assembled-review-recovery.mjs';
 
+function validGuideImage(image) {
+  const prefix = 'data:image/jpeg;base64,';
+  if (typeof image !== 'string' || !image.startsWith(prefix + '/9j/')) return false;
+  const encoded = image.slice(prefix.length), bytes = Buffer.from(encoded, 'base64');
+  return bytes.at(-2) === 0xff && bytes.at(-1) === 0xd9 && bytes.toString('base64') === encoded;
+}
+
+function guideSourceReady(job, { shotId, sourceShotId }) {
+  const plan = job.manifest?.productionPlan, shots = job.manifest?.shots;
+  if (job.mode !== 'customer' || job.provider?.model !== 'seedance' || plan?.visualReferenceVersion !== 1
+    || !workerSupportsRouting(job.manifest, plan) || !Array.isArray(shots) || !Array.isArray(job.shots)) return false;
+  const target = shots.findIndex(s => s.id === shotId), source = shots.findIndex(s => s.id === sourceShotId);
+  return source >= 0 && source < target && job.shots[target]?.id === shotId
+    && ['submitting', 'processing'].includes(job.shots[target].status)
+    && guideSources(shots[target]).some(s => s.shotId === sourceShotId)
+    && job.shots[source]?.id === sourceShotId && job.shots[source].status === 'completed' && !!job.shots[source].output
+    && job.studioInsert?.shotId !== sourceShotId && job.prerenderCutaway?.shotId !== sourceShotId;
+}
+
 // The isolated media worker receives short-lived payment grants, never the
 // merchant's QuickBooks credentials. Every grant still runs the live invoice,
 // allocation, recorded-reversal, owner, manifest and full-film budget checks.
 export function createProductionWorkerHandler({ env = process.env, paymentService = payments,
   adapter = falProductionAdapter, read = readRecord, limiter = limitAction, now = Date.now, delivery = falReviewedDelivery,
   visualReviewFactory = createFilmVisualReviewService,
+  visualGuideReviewFactory = createVisualGuideReviewService,
   visualEvidenceRecoveryFactory = createVisualEvidenceRecovery,
   visualEditorialRecoveryFactory = createVisualEditorialRecovery,
   visualFinalEditorialRecoveryFactory = createVisualFinalEditorialRecovery,
@@ -283,18 +305,19 @@ export function createProductionWorkerHandler({ env = process.env, paymentServic
           || Date.parse(permission.expiresAt) <= now()) return json(res, 409, { code: 'VISUAL_REVIEW_AUTH_REQUIRED' });
         return json(res, 200, { ...permission, recoveryRequestHash: digest(JSON.stringify(plan)) });
       }
-      if (['review-film-visuals', 'review-start-frame'].includes(body?.action)) {
+      if (['review-film-visuals', 'review-start-frame', 'review-visual-guide'].includes(body?.action)) {
         const startFrame = body.action === 'review-start-frame';
+        const guide = body.action === 'review-visual-guide', rendering = startFrame || guide;
         const protocol = body.workerProtocol === 2;
         const assembled = Object.hasOwn(body, 'assembledArtifact');
         const edited = Object.hasOwn(body, 'studioEditArtifact');
         const selection = Object.hasOwn(body,'continuitySelection');
         const history = Object.hasOwn(body,'continuityFrames');
-        if (history && (startFrame || !protocol || !Array.isArray(body.continuityFrames)
+        if (history && (rendering || !protocol || !Array.isArray(body.continuityFrames)
           || ![1,2].includes(body.continuityFrames.length))) return json(res,400,{code:'WORKER_REQUEST_INVALID'});
         const keys = Object.keys(body).filter(key => key !== 'workerProtocol' && key !== 'continuityFrames').sort().join(',');
         if ('workerProtocol' in body && !protocol) return json(res, 400, { code: 'WORKER_REQUEST_INVALID' });
-        if (keys !== (startFrame
+        if (keys !== (guide ? 'action,email,image,manifestHash,preparedId,shotId,sourceShotId' : startFrame
           ? 'action,email,manifestHash,preparedId,referenceIdentity,shotId'
           : selection ? 'action,continuitySelection,email,frames,manifestHash,preparedId,shotId'
             : assembled ? 'action,assembledArtifact,email,frames,manifestHash,preparedId,shotId'
@@ -303,7 +326,10 @@ export function createProductionWorkerHandler({ env = process.env, paymentServic
           || !/^[^\s@/\\]+@[^\s@/\\]+\.[^\s@/\\]+$/.test(body.email)
           || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(body.preparedId || '')
           || !/^[a-f0-9]{64}$/.test(body.manifestHash || '') || !/^shot-\d{3}$/.test(body.shotId || '')
-          || (startFrame ? !/^[a-f0-9]{64}$/.test(body.referenceIdentity || '')
+          || (guide ? !protocol || typeof body.preparedId !== 'string' || typeof body.manifestHash !== 'string'
+              || typeof body.shotId !== 'string' || typeof body.sourceShotId !== 'string'
+              || !/^shot-\d{3}$/.test(body.sourceShotId) || !validGuideImage(body.image)
+            : startFrame ? !/^[a-f0-9]{64}$/.test(body.referenceIdentity || '')
             : !Array.isArray(body.frames) || body.frames.length < 3 || body.frames.length > 10))
           return json(res, 400, { code: 'WORKER_REQUEST_INVALID' });
         if (assembled && (!protocol || startFrame || !body.assembledArtifact || Array.isArray(body.assembledArtifact)
@@ -319,13 +345,13 @@ export function createProductionWorkerHandler({ env = process.env, paymentServic
         if (selection && (!protocol || body.continuitySelection !== true || startFrame || edited || assembled
           || job?.mode !== 'customer' || job.studioReviewEdit || !wordlessContinuityCut(job,job.manifest?.shots?.find(s=>s.id===body.shotId))
           || body.frames.length < 9)) return json(res,400,{code:'WORKER_REQUEST_INVALID'});
-        if (!startFrame && (edited !== Boolean(studioReviewRole(job, body.shotId)) || edited
+        if (!rendering && (edited !== Boolean(studioReviewRole(job, body.shotId)) || edited
           && (!protocol || assembled || !validStudioEditArtifact(body.studioEditArtifact, job?.studioReviewEdit))))
           return json(res, 400, { code: 'WORKER_REQUEST_INVALID' });
         const assembledTarget = job?.assembledVisualReviewRecovery?.policy === 'assembled-ending-review-v6'
           && job.assembledVisualReviewRecovery.shotId === body.shotId;
-        if (!startFrame && assembled !== assembledTarget) return json(res, 400, { code: 'WORKER_REQUEST_INVALID' });
-        if (!startFrame && body.frames.length > 4
+        if (!rendering && assembled !== assembledTarget) return json(res, 400, { code: 'WORKER_REQUEST_INVALID' });
+        if (!rendering && body.frames.length > 4
           && (!protocol || !(stagedDialogue(job?.manifest,job?.manifest?.shots?.find(shot=>shot.id===body.shotId))
             || selection || job?.studioInsert?.shotId === body.shotId
             || job?.studioReviewEdit?.policy === GARMENT_GRADE && job.studioReviewEdit.shotId === body.shotId
@@ -339,7 +365,7 @@ export function createProductionWorkerHandler({ env = process.env, paymentServic
           const current = (await read(path))?.value, actor = (await read(userPath(body.email)))?.value;
           if (!current || current.id !== body.preparedId || current.ownerHash !== digest(body.email) || current.manifestHash !== body.manifestHash
             || digest(JSON.stringify(current.manifest)) !== body.manifestHash
-            || (startFrame ? !['processing', 'uncertain'].includes(current.status) : current.status !== 'awaiting-assembly')
+            || (rendering ? !['processing', 'uncertain'].includes(current.status) : current.status !== 'awaiting-assembly')
             || current.manifest?.visualContinuity?.version !== 1 || current.provider?.id !== 'fal'
             || !(current.provider.model === 'kling' && current.provider.recipe === FAL_RECIPE_VERSION
               || protocol && !startFrame && current.provider.model === 'seedance' && current.provider.recipe === SEEDANCE_RECIPE_VERSION
@@ -350,9 +376,10 @@ export function createProductionWorkerHandler({ env = process.env, paymentServic
             || digest(JSON.stringify(current.provider)) !== digest(JSON.stringify(job.provider)) || current.mode !== job.mode
             || digest(JSON.stringify(current.authorization || null)) !== digest(JSON.stringify(job.authorization || null))
             || accessStatusForUser(actor) !== 'approved' || actor.email !== body.email || actor.mustChangePassword) return false;
+          if (guide && !guideSourceReady(current, body)) return false;
           if (startFrame && (current.manifest.productionPlan?.characterBindingVersion !== 3
-            || !['submitting', 'queued', 'processing', 'uncertain'].includes(current.shots.find(s => s.id === body.shotId)?.status)
-            || !(current.lease?.expiresAt > now()) || typeof current.lease.token !== 'string' || !current.lease.token)) return false;
+            || !['submitting', 'queued', 'processing', 'uncertain'].includes(current.shots.find(s => s.id === body.shotId)?.status))) return false;
+          if (rendering && (!(current.lease?.expiresAt > now()) || typeof current.lease.token !== 'string' || !current.lease.token)) return false;
           const preRenderTicket = current.mode === 'customer' ? (await read(productionQueuePath(body.email, body.preparedId)))?.value : null;
           const preRendering = preRenderTicket?.authorizationKind === PRERENDER_FLOW;
           if ((selection || job.studioReviewEdit || job.studioInsert) && !preRendering) return false;
@@ -435,8 +462,8 @@ export function createProductionWorkerHandler({ env = process.env, paymentServic
           if (ticket?.state !== 'pending' || ticket.email !== body.email || ticket.manifestHash !== body.manifestHash
             || ticket.id !== body.preparedId || !(ticket.lease?.expiresAt > now())
             || typeof ticket.lease.token !== 'string' || !ticket.lease.token
-            || pinnedLease && pinnedLease !== digest(`${ticket.orderId}:${ticket.lease.token}:${startFrame ? current.lease.token : ''}`)) return false;
-          pinnedLease = digest(`${ticket.orderId}:${ticket.lease.token}:${startFrame ? current.lease.token : ''}`);
+            || pinnedLease && pinnedLease !== digest(`${ticket.orderId}:${ticket.lease.token}:${rendering ? current.lease.token : ''}`)) return false;
+          pinnedLease = digest(`${ticket.orderId}:${ticket.lease.token}:${rendering ? current.lease.token : ''}`);
           if (preRendering || !paymentPermission || Date.parse(paymentPermission.expiresAt) - now() <= 5000) {
             // Recovery and immutable-claim reads follow this authorization.
             // Obtain a little usable time; never stretch the payment proof's
@@ -456,6 +483,7 @@ export function createProductionWorkerHandler({ env = process.env, paymentServic
             }
             if (!usable) return false;
           }
+          if (guide && (!(current.lease.expiresAt > now()) || !(ticket.lease.expiresAt > now()))) return false;
           preRenderReview = preRendering;
           return true;
         };
@@ -468,6 +496,11 @@ export function createProductionWorkerHandler({ env = process.env, paymentServic
           if (previous && previous.value?.state !== 'reviewed') return json(res, 409, { code: 'VISUAL_REVIEW_UNCERTAIN' });
         }
         if (!await limiter(`production-worker:visual-review:${body.preparedId}`, 240, 60_000)) return json(res, 429, { code: 'WORKER_RATE_LIMITED' });
+        if (guide) {
+          const review = visualGuideReviewFactory({ read, key: () => env.OPENAI_API_KEY, authorize, now });
+          return json(res, 200, await review({ email: body.email, id: body.preparedId, job, manifestHash: body.manifestHash,
+            shotId: body.shotId, sourceShotId: body.sourceShotId, image: body.image }));
+        }
         const review = (startFrame ? startFrameReviewFactory : visualReviewFactory)({ read, key: () => env.OPENAI_API_KEY, authorize, now });
         return json(res, 200, await review(startFrame
           ? { email: body.email, productionId: body.preparedId, manifestHash: body.manifestHash, shotId: body.shotId, referenceIdentity: body.referenceIdentity }
@@ -501,10 +534,12 @@ export function createProductionWorkerHandler({ env = process.env, paymentServic
         'email,manifestHash,model,narrationSuccessorVersion,orderId,partialCorrectionRetryVersion,partialCorrectionVersion,preparedId,recipe,sceneContextSuccessorVersion,workerProtocol',
         'email,engineRoutingVersion,manifestHash,model,narrationSuccessorVersion,orderId,partialCorrectionRetryVersion,partialCorrectionVersion,preparedId,recipe,sceneContextSuccessorVersion,workerProtocol',
         'email,engineRoutingVersion,manifestHash,model,narrationSuccessorVersion,orderId,partialCorrectionRetryVersion,partialCorrectionVersion,preparedId,recipe,sceneContextSuccessorVersion,sceneSeparationVersion,workerProtocol',
-        'email,engineRoutingVersion,manifestHash,model,narrationSuccessorVersion,orderId,partialCorrectionRetryVersion,partialCorrectionVersion,preparedId,recipe,sceneContextSuccessorVersion,sceneSeparationVersion,shotContinuityVersion,workerProtocol'].includes(Object.keys(body).filter(field => !originalFields.includes(field)).sort().join(','))
+        'email,engineRoutingVersion,manifestHash,model,narrationSuccessorVersion,orderId,partialCorrectionRetryVersion,partialCorrectionVersion,preparedId,recipe,sceneContextSuccessorVersion,sceneSeparationVersion,shotContinuityVersion,workerProtocol',
+        'email,engineRoutingVersion,manifestHash,model,narrationSuccessorVersion,orderId,partialCorrectionRetryVersion,partialCorrectionVersion,preparedId,recipe,sceneContextSuccessorVersion,sceneSeparationVersion,shotContinuityVersion,visualReferenceVersion,workerProtocol'].includes(Object.keys(body).filter(field => !originalFields.includes(field)).sort().join(','))
         || ('engineRoutingVersion' in body && body.engineRoutingVersion !== 1)
         || ('sceneSeparationVersion' in body && body.sceneSeparationVersion !== 1)
         || ('shotContinuityVersion' in body && body.shotContinuityVersion !== 1)
+        || ('visualReferenceVersion' in body && body.visualReferenceVersion !== 1)
         || ('partialCorrectionVersion' in body && body.partialCorrectionVersion !== 1)
         || ('partialCorrectionRetryVersion' in body && body.partialCorrectionRetryVersion !== 1)
         || ('narrationSuccessorVersion' in body && body.narrationSuccessorVersion !== 1)

@@ -227,7 +227,7 @@ export function createStudioHandler(overrides={}) {
       if(body.preparationConsent!==true) return json(res,400,{message:"Allow your screenplay, cast, and production plan to be saved privately before preparing your film."});
       if(!(await limitAction(`prepare:${email}`,30,3600_000))) return json(res,429,{message:"Please wait before preparing another production plan."});
       return json(res,201,await filmProduction.prepare({email,project:body.project,idempotencyKey:body.idempotencyKey,
-        preparationConsent:true,engineRoutingVersion:body.engineRoutingVersion}));
+        preparationConsent:true,engineRoutingVersion:body.engineRoutingVersion,visualReferenceVersion:body.visualReferenceVersion}));
     }
     if(body?.action==="startPreRender") {
       productionStartRequest=true;

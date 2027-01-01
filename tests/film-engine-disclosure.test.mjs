@@ -9,6 +9,8 @@ function checkDisclosure(text) {
   assert.match(text, /Seedance 2\.6 for speech/);
   assert.match(text, /Kling 4\.5 Preview for action through fal/);
   assert.match(text, /selected .*photos.*processed outside the US/);
+  assert.match(text, /frames from earlier shots/);
+  assert.match(text, /OpenAI (can|may) describe/);
 }
 
 test("both customer preparation forms ask for consent before saving a new plan", async () => {

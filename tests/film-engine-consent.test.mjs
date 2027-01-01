@@ -11,7 +11,7 @@ const routes = job => falPlan(job.manifest, 'seedance').shots.map(shot => shot.e
 function fixture() {
   const records = new Map(), project = fictionalOperatorProject();
   project.scenes[1].narration = '';
-  const request = { email, project, preparationConsent: true, idempotencyKey: 'fictional-preparation-001' };
+  const request = { email, project, preparationConsent: true, visualReferenceVersion:1, idempotencyKey: 'fictional-preparation-001' };
   const service = adapter => createFilmProductionService({ adapter, now: () => Date.parse('2026-12-01T00:00:00Z'),
     readRecordImpl: async path => structuredClone(records.get(path) ?? null),
     writeRecordImpl: async (path, value) => {
@@ -32,6 +32,8 @@ test('a new customer plan needs both preparation consent and the current process
       { status: 409, code: 'FILM_PROCESSING_CONSENT_REQUIRED' });
   }
   assert.equal(records.size, 0);
+  for (const visualReferenceVersion of [undefined,0,2,'1',true])
+    await assert.rejects(current.prepare({...request,engineRoutingVersion:1,visualReferenceVersion}),{code:'FILM_PROCESSING_CONSENT_REQUIRED'});
   const approved = { ...request, engineRoutingVersion: 1 };
   const saved = await current.prepare(approved);
   const job = await current.getPrepared({ email, id: saved.id });
@@ -40,7 +42,7 @@ test('a new customer plan needs both preparation consent and the current process
   assert.equal(job.manifest.productionPlan.sceneSeparationVersion, 1);
   assert.equal(job.manifest.productionPlan.shotContinuityVersion, 1);
   assert.equal(saved.manifestHash, digest(JSON.stringify(job.manifest)));
-  assert.deepEqual(routes(job), [FAL_MODELS.seedance26Text, FAL_MODELS.kling45Text, FAL_MODELS.seedance26Text]);
+  assert.deepEqual(routes(job), [FAL_MODELS.seedance26Text, FAL_MODELS.kling45, FAL_MODELS.seedance26Text]);
   for (const shot of job.shots) assert.equal(shot.requestKey, digest([saved.id, saved.manifestHash, shot.id].join(':')));
   assert.deepEqual(await current.prepare(approved), saved);
   assert.equal(records.size, 1);
@@ -58,11 +60,12 @@ test('retrying an earlier preparation preserves its original routes even after a
   const next = await current.getPrepared({ email, id: fresh.id });
   assert.notEqual(fresh.manifestHash, saved.manifestHash);
   assert.deepEqual(next.provider, original.provider);
-  assert.deepEqual(routes(next), [FAL_MODELS.seedance26Text, FAL_MODELS.kling45Text, FAL_MODELS.seedance26Text]);
+  assert.deepEqual(routes(next), [FAL_MODELS.seedance26Text, FAL_MODELS.kling45, FAL_MODELS.seedance26Text]);
   delete next.manifest.productionPlan.engineRoutingVersion;
   delete next.manifest.productionPlan.sceneSeparationVersion;
   delete next.manifest.productionPlan.shotContinuityVersion;
-  for (const shot of next.manifest.shots) delete shot.staging.edit;
+  delete next.manifest.productionPlan.visualReferenceVersion;
+  for (const shot of next.manifest.shots) { delete shot.staging.edit; delete shot.staging.references; }
   assert.deepEqual(next.manifest, original.manifest);
   assert.equal(records.size, 2);
 });
@@ -82,7 +85,7 @@ test('new customer preparations split mixed scenes automatically while dual-engi
   const fresh=await current.prepare({...approved,idempotencyKey:'new-automatic-cut-001'});
   const job=await current.getPrepared({email,id:fresh.id});
   const mixed=falPlan(job.manifest,'seedance').shots.filter(s=>s.sceneIndex===1);
-  assert.deepEqual(mixed.map(s=>s.endpoint),[FAL_MODELS.seedance26Text,FAL_MODELS.kling45Text]);
+  assert.deepEqual(mixed.map(s=>s.endpoint),[FAL_MODELS.seedance26Text,FAL_MODELS.kling45]);
   assert.deepEqual(mixed.map(s=>s.visualBeat),['Alice says goodbye.','Ada walks away.']);
   assert.notEqual(fresh.manifestHash,saved.manifestHash);
   assert.deepEqual(await current.prepare({...approved,idempotencyKey:'new-automatic-cut-001'}),fresh);
@@ -102,7 +105,7 @@ test('a separated edit prepared before shot continuity keeps its original hash, 
   const fresh = await current.prepare({ ...approved, idempotencyKey: 'new-continuity-film-001', shotContinuityVersion: 0 });
   const next = await current.getPrepared({ email, id: fresh.id });
   assert.equal(next.manifest.productionPlan.shotContinuityVersion, 1);
-  assert.deepEqual(routes(next), routes(original));
+  assert.deepEqual(routes(next),routes(original).map(r=>r===FAL_MODELS.kling45Text?FAL_MODELS.kling45:r));
   assert.notEqual(fresh.manifestHash, saved.manifestHash);
   assert.equal(records.size, 2);
 });

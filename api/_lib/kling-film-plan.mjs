@@ -1,4 +1,5 @@
 import { createVisualContinuity, validateVisualContinuity } from './film-visual-continuity.mjs';
+import { buildVisualReferences } from './film-visual-references.mjs';
 import { paceSeedanceScene } from './seedance-pacing.mjs';
 import { separateScene } from './scene-separation.mjs';
 import { cutGrounding } from './seedance-cut-grounding.mjs';
@@ -17,6 +18,8 @@ export function planKlingShots(manifest, { visualContinuity = true, characterBin
 
 export function savedSeedancePlanningOptions(manifest) {
   const plan = manifest.productionPlan;
+  if (Object.hasOwn(plan ?? {}, 'visualReferenceVersion') && (plan.visualReferenceVersion !== 1 || plan.shotContinuityVersion !== 1))
+    throw new Error('Unsupported visual reference version.');
   if (Object.hasOwn(plan ?? {}, 'shotContinuityVersion') && (plan.shotContinuityVersion !== 1
     || plan.sceneSeparationVersion !== 1 || plan.pacingVersion !== 1 || plan.stagingVersion !== 1))
     throw new Error('Unsupported shot continuity version.');
@@ -28,13 +31,16 @@ export function savedSeedancePlanningOptions(manifest) {
   return { ...(manifest.productionPlan?.engineRoutingVersion === 1 ? { engineRoutingVersion: 1 } : {}),
     ...(plan?.sceneSeparationVersion === 1 ? { sceneSeparationVersion: 1 } : {}),
     ...(plan?.shotContinuityVersion === 1 ? { shotContinuityVersion: 1 } : {}),
+    ...(plan?.visualReferenceVersion === 1 ? { visualReferenceVersion: 1 } : {}),
     pacingVersion: manifest.productionPlan?.pacingVersion ?? 0, stagingVersion: manifest.productionPlan?.stagingVersion ?? 0,
     ...(manifest.productionPlan?.stagingVersion === 1 ? {cutGroundingVersion: manifest.productionPlan.cutGroundingVersion ?? 0,
       trailerScoreVersion: manifest.productionPlan.trailerScoreVersion ?? 0, trailerVersion: manifest.productionPlan.trailerVersion ?? 0} : {}) };
 }
 
 export function planSeedanceShots(manifest, { pacingVersion = 1, stagingVersion = pacingVersion, cutGroundingVersion = stagingVersion ? 2 : 0,
-  trailerScoreVersion = 0, trailerVersion = 0, screenplayText, engineRoutingVersion = 0, sceneSeparationVersion = 0, shotContinuityVersion = 0 } = {}) {
+  trailerScoreVersion = 0, trailerVersion = 0, screenplayText, engineRoutingVersion = 0, sceneSeparationVersion = 0, shotContinuityVersion = 0, visualReferenceVersion = 0 } = {}) {
+  if (![0,1].includes(visualReferenceVersion) || (visualReferenceVersion && shotContinuityVersion!==1))
+    throw new Error('Unsupported visual reference version.');
   if (![0,1].includes(shotContinuityVersion) || (shotContinuityVersion && sceneSeparationVersion !== 1))
     throw new Error('Unsupported shot continuity version.');
   if (![0,1].includes(sceneSeparationVersion) || (sceneSeparationVersion && (engineRoutingVersion !== 1 || cutGroundingVersion !== 2)))
@@ -53,6 +59,11 @@ export function planSeedanceShots(manifest, { pacingVersion = 1, stagingVersion 
   if (engineRoutingVersion && !manifest.productionPlan) planned.productionPlan.engineRoutingVersion = engineRoutingVersion;
   if (sceneSeparationVersion && !manifest.productionPlan) planned.productionPlan.sceneSeparationVersion = sceneSeparationVersion;
   if (shotContinuityVersion && !manifest.productionPlan) planned.productionPlan.shotContinuityVersion = shotContinuityVersion;
+  if (visualReferenceVersion && !manifest.productionPlan) {
+    planned.productionPlan.visualReferenceVersion=1;
+    const bindings=buildVisualReferences(planned);
+    planned.shots.forEach((shot,i)=>{shot.staging.references=bindings[i];});
+  }
   validateTrailerFormat(planned);
   return planned;
 }

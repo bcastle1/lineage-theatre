@@ -15,16 +15,17 @@ const email = 'example@example.invalid', id = '11111111-1111-4111-8111-111111111
 const hash = value => digest(JSON.stringify(value));
 const invalid = {code:'VISUAL_REVIEW_INVALID'};
 
-function fixture({ legacy=false, overrides={} }={}) {
+function fixture({ legacy=false, references=false, overrides={} }={}) {
   const project = fictionalOperatorProject(), scene = project.scenes[0];
   project.duration = 24;
   project.scenes = [
     {...scene,title:'00:00-00:12 | Garden',narration:'',visual:'Ada passes the seed packet to Alice. Alice answers. Alice turns toward the gate.',dialogue:'ALICE: Thank you, Ada.'},
-    {...scene,title:'00:12-00:18 | River',narration:'',dialogue:'',characterIds:['ada'],visual:'Ada walks along the river.'},
-    {...scene,title:'00:18-00:24 | Bridge',narration:'',dialogue:'',characterIds:['alice'],visual:'Alice crosses a bridge.'},
+    {...scene,title:'00:12-00:18 | River',narration:'',dialogue:'',characterIds:['ada'],visual:'At the river, Ada walks along the bank.'},
+    {...scene,title:'00:18-00:24 | Bridge',narration:'',dialogue:'',characterIds:['alice'],visual:'At the river, Alice crosses a bridge.'},
   ];
   const manifest = planSeedanceShots(buildFilmManifest(project).manifest, {
     engineRoutingVersion:1,sceneSeparationVersion:1,...(legacy ? {} : {shotContinuityVersion:1}),
+    ...(references ? {visualReferenceVersion:1} : {}),
   });
   const manifestHash = hash(manifest);
   const job = {id,ownerHash:digest(email),mode:'customer',status:'awaiting-assembly',manifest,manifestHash,
@@ -44,6 +45,7 @@ function fixture({ legacy=false, overrides={} }={}) {
       const i=prompts.push(JSON.parse(options.body))-1;
       const decision = {appearance:'consistent',wardrobe:'consistent',sceneAction:'consistent',imageIntegrity:'consistent',cast:'consistent',findings:[],
         ...(legacy ? {} : {actionOrder:'consistent',castContinuity:'consistent'}),
+        ...(references ? {settingContinuity:'consistent'} : {}),
         ...(manifest.shots[i].dialogue ? {performance:{picture:'visible-speaker',speakers:[{id:'alice',firstSample:1,lastSample:6}]}} : {}),
         ...overrides[i]};
       return new Response(JSON.stringify({status:'completed',model:VISUAL_REVIEW_MODEL,output:[
@@ -83,6 +85,7 @@ test('a dialogue cut compares the prior handoff and later scenes use real sample
   assert.equal(content.find(part=>part.type==='input_image').image_url,await imageData(first.frames[1].dataUrl));
   const schema=prompts[1].text.format.schema;
   for (const key of ['actionOrder','castContinuity','performance']) assert.ok(schema.required.includes(key));
+  assert.ok(!schema.required.includes('settingContinuity'));
   assert.match(prompts[1].instructions,/repeated exchange/);
   assert.match(prompts[1].instructions,/change of age/);
   assert.ok(job.manifest.shots[1].staging.edit.after.includes('transfer'));
@@ -92,6 +95,98 @@ test('a dialogue cut compares the prior handoff and later scenes use real sample
   assert.equal(stored.binding.continuity[0].frameHash,records.get(review.shots[0].receiptPath).value.binding.frameHashes[1]);
   assert.deepEqual(await run(),review);
   assert.equal(prompts.length,5);
+});
+
+test('new reviews compare the named performer and the physical setting independently, including a change of cast',async()=>{
+  const {requests,prompts,records,run,verify}=fixture({references:true});
+  const review=await run();
+  await verify(review);
+  assert.deepEqual(await run(),review);
+  assert.equal(prompts.length,5);
+  assert.ok(prompts.every(prompt=>prompt.text.format.schema.required.includes('settingContinuity')));
+  assert.ok(requests.every(request=>(request.continuityFrames?.length || 0)<=2));
+  const [first,dialogue,,river,bridge]=requests;
+  assert.deepEqual(bridge.continuityFrames.map(frame=>frame.shotId),[first.shotId,river.shotId]);
+  assert.equal(bridge.continuityFrames[1].dataUrl,river.frames[1].dataUrl);
+  const messages=prompts[4].input[0].content;
+  assert.equal(JSON.parse(messages[0].text).characters[0].name,'Fictional Alice');
+  const [actor,location]=messages.filter(c=>c.text?.includes('"earlierCut"')).map(c=>JSON.parse(c.text));
+  assert.deepEqual(actor.sharedRoleNames,[{id:'alice',name:'Fictional Alice'}]);
+  assert.equal(actor.sameSetting,false);
+  assert.equal(actor.priorDirection,undefined);
+  assert.deepEqual(location.sharedRoleNames,[]);
+  assert.equal(location.sameSetting,true);
+  assert.equal(location.priorDirection,undefined);
+  assert.match(prompts[4].instructions,/reverse angles/);
+  assert.match(prompts[4].instructions,/opposite side of a platform/);
+  assert.equal(dialogue.continuityFrames[0].dataUrl,first.frames[1].dataUrl);
+  assert.ok(prompts[1].input[0].content.some(c=>c.text?.includes('Preceding same-scene')&&c.text.includes('"sameSetting":true')));
+  const stored=records.get(review.shots[4].receiptPath).value;
+  assert.deepEqual(stored.binding.continuity.map(({setting,castIds})=>[setting,castIds]),[[false,['alice']],[true,[]]]);
+  assert.equal(stored.continuityDecision.settingContinuity,'consistent');
+  delete stored.continuityDecision.settingContinuity;
+  await assert.rejects(verify(review),invalid);
+  await assert.rejects(run(),invalid);
+});
+
+test('missing, inconclusive or mismatched location evidence never clears a new review',async()=>{
+  for (const [value,code] of [
+    [undefined,'VISUAL_REVIEW_UNCERTAIN'],['unverifiable','VISUAL_EVIDENCE_INSUFFICIENT'],['mismatch','VISUAL_CONTINUITY_MISMATCH'],
+  ]) {
+    const f=fixture({references:true,overrides:{1:{settingContinuity:value}}});
+    await assert.rejects(f.run(),{code});
+    assert.equal(f.prompts.length,2);
+    if(value) {
+      await assert.rejects(f.run(),{code});
+      assert.equal(f.prompts.length,2);
+    }
+  }
+});
+
+test('setting evidence omits independent replacements and never assigns a missing or off-camera cast',()=>{
+  const {job}=fixture({references:true}), shots=job.manifest.shots;
+  shots[1].staging.grounding.objectOnly=true;
+  shots[1].staging.references.sources=[];
+  assert.deepEqual(continuitySources(job,1).map(s=>[s.index,s.setting,s.castIds]),[[0,true,[]]]);
+  shots[2].staging.speechMode='off-camera';
+  shots[2].staging.speakerIds=['ada'];
+  shots[2].staging.references.sources[0].castIds=['alice'];
+  assert.deepEqual(continuitySources(job,2).map(s=>s.castIds),[['alice'],[]]);
+  job.studioInsert={shotId:shots[0].id};
+  assert.deepEqual(continuitySources(job,0),[]);
+  assert.deepEqual(continuitySources(job,2).map(s=>s.index),[1]);
+  job.prerenderCutaway={shotId:shots[1].id};
+  assert.deepEqual(continuitySources(job,2),[]);
+});
+
+test('review fallback respects an explicit period or age reset',()=>{
+  const {job}=fixture({references:true}), shots=job.manifest.shots;
+  shots[3].staging.references={settingId:shots[4].staging.references.settingId,reset:true,sources:[]};
+  shots[4].staging.references.sources=[];
+  assert.deepEqual(continuitySources(job,3),[]);
+  assert.deepEqual(continuitySources(job,4).map(s=>[s.index,s.castIds]),[[3,[]]]);
+  shots[4].staging.references.sources=[{shotId:shots[0].id,castIds:['alice'],setting:false}];
+  assert.throws(()=>continuitySources(job,4),invalid);
+});
+
+test('new reviews reject wrong-place or unrelated cast anchors and unverified location samples',async()=>{
+  const {job,requests,service,run,verify,records}=fixture({references:true});
+  const review=await run(), saved=records.get(review.shots[4].receiptPath).value;
+  const req=structuredClone({...requests[4],id,job});
+  req.continuityFrames[1].dataUrl=req.continuityFrames[0].dataUrl;
+  await assert.rejects(service(req),invalid);
+  saved.binding.continuity[1].setting=false;
+  const forged=structuredClone(review), proof=forged.shots[4];
+  saved.bindingHash=proof.bindingHash=hash(saved.binding);
+  proof.receiptPath=visualReceiptPath(job.ownerHash,id,saved.bindingHash);
+  records.set(proof.receiptPath,{value:saved});
+  await assert.rejects(verify(forged),invalid);
+  const anchor=job.manifest.shots[4].staging.references.sources[0];
+  anchor.setting=true;
+  assert.throws(()=>continuitySources(job,4),invalid);
+  anchor.setting=false;
+  anchor.castIds=['ada'];
+  assert.throws(()=>continuitySources(job,4),invalid);
 });
 
 test('unrelated, off-camera, object-only and replaced shots are excluded from cast evidence',()=>{
