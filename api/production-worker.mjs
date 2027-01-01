@@ -535,10 +535,12 @@ export function createProductionWorkerHandler({ env = process.env, paymentServic
         'email,engineRoutingVersion,manifestHash,model,narrationSuccessorVersion,orderId,partialCorrectionRetryVersion,partialCorrectionVersion,preparedId,recipe,sceneContextSuccessorVersion,workerProtocol',
         'email,engineRoutingVersion,manifestHash,model,narrationSuccessorVersion,orderId,partialCorrectionRetryVersion,partialCorrectionVersion,preparedId,recipe,sceneContextSuccessorVersion,sceneSeparationVersion,workerProtocol',
         'email,engineRoutingVersion,manifestHash,model,narrationSuccessorVersion,orderId,partialCorrectionRetryVersion,partialCorrectionVersion,preparedId,recipe,sceneContextSuccessorVersion,sceneSeparationVersion,shotContinuityVersion,workerProtocol',
-        'email,engineRoutingVersion,manifestHash,model,narrationSuccessorVersion,orderId,partialCorrectionRetryVersion,partialCorrectionVersion,preparedId,recipe,sceneContextSuccessorVersion,sceneSeparationVersion,shotContinuityVersion,visualReferenceVersion,workerProtocol'].includes(Object.keys(body).filter(field => !originalFields.includes(field)).sort().join(','))
+        'email,engineRoutingVersion,manifestHash,model,narrationSuccessorVersion,orderId,partialCorrectionRetryVersion,partialCorrectionVersion,preparedId,recipe,sceneContextSuccessorVersion,sceneSeparationVersion,shotContinuityVersion,visualReferenceVersion,workerProtocol',
+        'email,engineRoutingVersion,manifestHash,model,narrationSuccessorVersion,orderId,partialCorrectionRetryVersion,partialCorrectionVersion,performanceContinuityVersion,preparedId,recipe,sceneContextSuccessorVersion,sceneSeparationVersion,shotContinuityVersion,visualReferenceVersion,workerProtocol'].includes(Object.keys(body).filter(field => !originalFields.includes(field)).sort().join(','))
         || ('engineRoutingVersion' in body && body.engineRoutingVersion !== 1)
         || ('sceneSeparationVersion' in body && body.sceneSeparationVersion !== 1)
         || ('shotContinuityVersion' in body && body.shotContinuityVersion !== 1)
+        || ('performanceContinuityVersion' in body && body.performanceContinuityVersion !== 1)
         || ('visualReferenceVersion' in body && body.visualReferenceVersion !== 1)
         || ('partialCorrectionVersion' in body && body.partialCorrectionVersion !== 1)
         || ('partialCorrectionRetryVersion' in body && body.partialCorrectionRetryVersion !== 1)

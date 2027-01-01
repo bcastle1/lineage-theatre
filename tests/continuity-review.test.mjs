@@ -4,7 +4,7 @@ import sharp from 'sharp';
 import { digest } from '../api/_lib/auth.mjs';
 import { buildFilmManifest, fictionalOperatorProject } from '../api/_lib/film-production.mjs';
 import { planSeedanceShots } from '../api/_lib/kling-film-plan.mjs';
-import { continuitySources } from '../api/_lib/film-continuity-review.mjs';
+import { continuitySources, earlierFrameContext } from '../api/_lib/film-continuity-review.mjs';
 import { VISUAL_REVIEW_MODEL, createFilmVisualReviewService, imageData, verifyFilmVisualReceipts,
   visualReceiptPath, visualSceneContext } from '../api/_lib/film-visual-review.mjs';
 import { createFilmVisualReviewer, createRemoteVisualReview } from '../scripts/review-film-visuals.mjs';
@@ -15,17 +15,19 @@ const email = 'example@example.invalid', id = '11111111-1111-4111-8111-111111111
 const hash = value => digest(JSON.stringify(value));
 const invalid = {code:'VISUAL_REVIEW_INVALID'};
 
-function fixture({ legacy=false, references=false, overrides={} }={}) {
+function fixture({ legacy=false, performance=false, references=performance, overrides={} }={}) {
   const project = fictionalOperatorProject(), scene = project.scenes[0];
+  const walker = performance ? 'Ada' : 'Alice';
   project.duration = 24;
   project.scenes = [
     {...scene,title:'00:00-00:12 | Garden',narration:'',visual:'Ada passes the seed packet to Alice. Alice answers. Alice turns toward the gate.',dialogue:'ALICE: Thank you, Ada.'},
     {...scene,title:'00:12-00:18 | River',narration:'',dialogue:'',characterIds:['ada'],visual:'At the river, Ada walks along the bank.'},
-    {...scene,title:'00:18-00:24 | Bridge',narration:'',dialogue:'',characterIds:['alice'],visual:'At the river, Alice crosses a bridge.'},
+    {...scene,title:'00:18-00:24 | Bridge',narration:'',dialogue:'',characterIds:[walker.toLowerCase()],visual:'At the river, '+walker+' crosses a bridge.'},
   ];
   const manifest = planSeedanceShots(buildFilmManifest(project).manifest, {
     engineRoutingVersion:1,sceneSeparationVersion:1,...(legacy ? {} : {shotContinuityVersion:1}),
     ...(references ? {visualReferenceVersion:1} : {}),
+    ...(performance ? {performanceContinuityVersion:1} : {}),
   });
   const manifestHash = hash(manifest);
   const job = {id,ownerHash:digest(email),mode:'customer',status:'awaiting-assembly',manifest,manifestHash,
@@ -46,6 +48,7 @@ function fixture({ legacy=false, references=false, overrides={} }={}) {
       const decision = {appearance:'consistent',wardrobe:'consistent',sceneAction:'consistent',imageIntegrity:'consistent',cast:'consistent',findings:[],
         ...(legacy ? {} : {actionOrder:'consistent',castContinuity:'consistent'}),
         ...(references ? {settingContinuity:'consistent'} : {}),
+        ...(performance ? {faceContinuity:'consistent',actionPickup:'consistent'} : {}),
         ...(manifest.shots[i].dialogue ? {performance:{picture:'visible-speaker',speakers:[{id:'alice',firstSample:1,lastSample:6}]}} : {}),
         ...overrides[i]};
       return new Response(JSON.stringify({status:'completed',model:VISUAL_REVIEW_MODEL,output:[
@@ -104,6 +107,8 @@ test('new reviews compare the named performer and the physical setting independe
   assert.deepEqual(await run(),review);
   assert.equal(prompts.length,5);
   assert.ok(prompts.every(prompt=>prompt.text.format.schema.required.includes('settingContinuity')));
+  assert.ok(prompts.every(prompt=>!prompt.text.format.schema.required.includes('faceContinuity')
+    && !prompt.text.format.schema.required.includes('actionPickup')));
   assert.ok(requests.every(request=>(request.continuityFrames?.length || 0)<=2));
   const [first,dialogue,,river,bridge]=requests;
   assert.deepEqual(bridge.continuityFrames.map(frame=>frame.shotId),[first.shotId,river.shotId]);
@@ -127,6 +132,102 @@ test('new reviews compare the named performer and the physical setting independe
   delete stored.continuityDecision.settingContinuity;
   await assert.rejects(verify(review),invalid);
   await assert.rejects(run(),invalid);
+});
+
+test('face and pickup checks use the last verified dialogue and action samples across a continuing set',async()=>{
+  const {job,requests,prompts,records,run,verify}=fixture({performance:true});
+  const review=await run();
+  await verify(review);
+  assert.deepEqual(await run(),review);
+  assert.equal(prompts.length,5);
+  for (const prompt of prompts) {
+    for (const key of ['faceContinuity','actionPickup']) assert.ok(prompt.text.format.schema.required.includes(key));
+    assert.match(prompt.instructions,/Matching costumes/);
+    assert.match(prompt.instructions,/reset to the opening shot/);
+    assert.match(prompt.instructions,/Never identify anyone/);
+  }
+  const [first,dialogue,turn,river,bridge]=requests;
+  assert.ok(requests.every(request=>(request.continuityFrames?.length || 0)<=2));
+  assert.equal(turn.frames.at(-1).dataUrl,dialogue.frames[7].dataUrl);
+  assert.deepEqual(turn.continuityFrames.map(frame=>frame.dataUrl),[first.frames[1].dataUrl,dialogue.frames[8].dataUrl]);
+  assert.deepEqual(river.continuityFrames.map(frame=>frame.dataUrl),[first.frames[1].dataUrl,first.frames[2].dataUrl]);
+  assert.equal(bridge.frames.length,3);
+  assert.deepEqual(bridge.continuityFrames.map(frame=>frame.dataUrl),[first.frames[1].dataUrl,river.frames[2].dataUrl]);
+  for (const [i,prior,sample] of [[2,dialogue,8],[4,river,2]]) {
+    assert.equal(job.manifest.shots[i].staging.references.leadIn,prior.shotId);
+    const messages=prompts[i].input[0].content;
+    const [anchor,lead]=messages.filter(c=>c.text?.includes('"earlierCut"')).map(c=>JSON.parse(c.text));
+    assert.equal(anchor.establishingReference,true);
+    assert.equal(anchor.leadIn,false);
+    assert.equal(lead.leadIn,true);
+    assert.equal(lead.establishingReference,false);
+    assert.equal(lead.earlierCut,prior.shotId);
+    assert.equal(lead.atMs,prior.frames[sample].atMs);
+    const stored=records.get(review.shots[i].receiptPath).value;
+    assert.equal(stored.binding.continuity.at(-1).frameHash,records.get(review.shots[i-1].receiptPath).value.binding.frameHashes[sample]);
+    assert.equal(stored.continuityDecision.actionPickup,'consistent');
+    assert.equal(stored.continuityDecision.faceContinuity,'consistent');
+  }
+});
+
+test('a same-scene action uses its existing late boundary exactly once, even if it also established the set',()=>{
+  const {job}=fixture({performance:true}), [first,,,river,bridge]=job.manifest.shots;
+  bridge.sceneIndex=river.sceneIndex;
+  const midpoint=Math.round(river.targetDurationMs*.5), late=Math.round(river.targetDurationMs*.85);
+  assert.deepEqual(continuitySources(job,4).map(({shotId,atMs})=>[shotId,atMs]),
+    [[first.id,Math.round(first.targetDurationMs*.5)],[river.id,midpoint]]);
+  assert.equal(earlierFrameContext(job,bridge,river,midpoint).leadIn,false);
+  const boundary=earlierFrameContext(job,bridge,river,late);
+  assert.equal(boundary.leadIn,true);
+  assert.equal(boundary.establishingReference,false);
+  job.studioInsert={shotId:river.id};
+  assert.throws(()=>continuitySources(job,4),invalid);
+});
+
+test('face drift, opening-shot resets and inadequate evidence block delivery independently',async()=>{
+  for (const [index,key] of [[1,'faceContinuity'],[2,'actionPickup']]) {
+    for (const [value,code] of [
+      [undefined,'VISUAL_REVIEW_UNCERTAIN'],['unverifiable','VISUAL_EVIDENCE_INSUFFICIENT'],['mismatch','VISUAL_CONTINUITY_MISMATCH'],
+    ]) {
+      const f=fixture({performance:true,overrides:{[index]:{[key]:value}}});
+      await assert.rejects(f.run(),{code});
+      if(value) await assert.rejects(f.run(),{code});
+      assert.equal(f.prompts.length,index+1);
+    }
+  }
+});
+
+test('the review and delivery reject substituted lead-in images and incomplete new decisions',async()=>{
+  const {job,requests,prompts,records,run,service,verify}=fixture({performance:true});
+  const review=await run();
+  for(const index of [2,4]) {
+    const prior=requests[index-1];
+    for(const mutate of [
+      frame=>frame.atMs=prior.frames[1].atMs,
+      frame=>frame.dataUrl=prior.frames[1].dataUrl,
+      frame=>frame.bindingHash=review.shots[0].bindingHash,
+    ]) {
+      const req=structuredClone({...requests[index],id,job});
+      mutate(req.continuityFrames.at(-1));
+      await assert.rejects(service(req),invalid);
+    }
+  }
+  const stored=records.get(review.shots[4].receiptPath).value;
+  for (const key of ['faceContinuity','actionPickup']) {
+    delete stored.continuityDecision[key];
+    await assert.rejects(verify(review),invalid);
+    await assert.rejects(run(),invalid);
+    stored.continuityDecision[key]='consistent';
+  }
+  assert.equal(prompts.length,5);
+  const forged=structuredClone(review), proof=forged.shots[4];
+  stored.binding.continuity.at(-1).frameHash=records.get(review.shots[3].receiptPath).value.binding.frameHashes[1];
+  stored.bindingHash=proof.bindingHash=hash(stored.binding);
+  proof.receiptPath=visualReceiptPath(job.ownerHash,id,proof.bindingHash);
+  records.set(proof.receiptPath,{value:stored});
+  await assert.rejects(verify(forged),invalid);
+  job.manifest.shots[4].staging.references.leadIn=job.manifest.shots[0].id;
+  assert.throws(()=>continuitySources(job,4),invalid);
 });
 
 test('missing, inconclusive or mismatched location evidence never clears a new review',async()=>{

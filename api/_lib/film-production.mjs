@@ -254,7 +254,7 @@ export function createFilmProductionService(dependencies = {}) {
         || job.shots.some((shot, index) => shot.id !== fixed.manifest.shots[index].id))
       throw new FilmProductionError("Prepare a new fixed fictional production test from Administration.", 403, "OPERATOR_PLAN_REQUIRED");
   }
-  async function prepare({ email, project, idempotencyKey, preparationConsent, engineRoutingVersion, visualReferenceVersion, mode = "customer" }, planningOptions = {}) {
+  async function prepare({ email, project, idempotencyKey, preparationConsent, engineRoutingVersion, visualReferenceVersion, performanceContinuityVersion, mode = "customer" }, planningOptions = {}) {
     if (mode !== "operator-test" && Object.keys(planningOptions).length) invalid("Customer preparation uses the current production plan.");
     email = owner(email); key(idempotencyKey);
     if (preparationConsent !== true) invalid("Allow your screenplay, cast, and production plan to be saved privately before preparing your film.");
@@ -266,7 +266,8 @@ export function createFilmProductionService(dependencies = {}) {
     // A retry must reproduce the exact treatment on an already frozen plan.
     if (!existing && mode === "customer") requireCinematicProject(project);
     if (!existing && mode === "customer" && ((adapter.engineRoutingVersion === 1 && engineRoutingVersion !== 1)
-      || (adapter.visualReferenceVersion===1 && visualReferenceVersion!==1)))
+      || (adapter.visualReferenceVersion===1 && visualReferenceVersion!==1)
+      || (adapter.performanceContinuityVersion===1 && performanceContinuityVersion!==1)))
       throw new FilmProductionError("Reload the studio and confirm the updated film processing notice before preparing a new plan.", 409, "FILM_PROCESSING_CONSENT_REQUIRED");
     const savedOptions=existing?.value.manifest.productionPlan?.provider==="seedance" && adapter.model==="seedance"
       ? savedSeedancePlanningOptions(existing.value.manifest)
@@ -275,6 +276,7 @@ export function createFilmProductionService(dependencies = {}) {
         sceneSeparationVersion: adapter.sceneSeparationVersion ?? 0,
         shotContinuityVersion: adapter.shotContinuityVersion ?? 0,
         visualReferenceVersion: adapter.visualReferenceVersion ?? 0,
+        performanceContinuityVersion: adapter.performanceContinuityVersion ?? 0,
         trailerVersion: project?.duration < 120 ? 1 : 0,
         trailerScoreVersion: project?.music === true && project.duration <= 120 ? CURRENT_TRAILER_SCORE : 0,
       } : planningOptions;
@@ -290,7 +292,7 @@ export function createFilmProductionService(dependencies = {}) {
       status: "prepared", createdAt: stamp(), updatedAt: stamp(), preparationConsentAt: stamp(),
       shots: manifest.shots.map(s => ({ id: s.id, status: "prepared", requestKey: digest(`${id}:${manifestHash}:${s.id}`) })), revision: 1 };
     try { await write(path, job); }
-    catch (error) { if (conflict(error)) return prepare({ email, project, idempotencyKey, preparationConsent, engineRoutingVersion, visualReferenceVersion, mode }, planningOptions); throw error; }
+    catch (error) { if (conflict(error)) return prepare({ email, project, idempotencyKey, preparationConsent, engineRoutingVersion, visualReferenceVersion, performanceContinuityVersion, mode }, planningOptions); throw error; }
     return customerJob(job);
   }
   async function quoteForPayment(project, actor, { idempotencyKey, preparedId, manifestHash } = {}) {
@@ -489,7 +491,7 @@ export function createFilmProductionService(dependencies = {}) {
         if (legacyRun || retiredBinding || (original && !await continuation.stillOwned())) return false;
         const current = !original && Date.parse(grant.expiresAt) > now() ? grant
           : await authorize(authorizationInput);
-        if (job.manifest.productionPlan?.visualReferenceVersion===1 && request.shot.staging.references.sources.length) {
+        if (job.manifest.productionPlan?.visualReferenceVersion===1 && (request.shot.staging.references.sources.length || request.shot.staging.references.leadIn)) {
           const latest=(await get(email,id)).value;
           if (latest.lease?.token!==token || latest.manifestHash!==job.manifestHash
             || (stillOwned && !await stillOwned()) || !(latest.lease.expiresAt>now())) return false;
@@ -637,7 +639,8 @@ export function createFilmProductionService(dependencies = {}) {
     // A substituted cut cannot become another shot's reference, and an
     // authorized guide or frame must not be stripped from a rejected request.
     if (!marker && job.manifest.productionPlan?.visualReferenceVersion===1 &&
-      (plan?.staging.references.sources.length || job.manifest.shots.some(row=>row.staging.references.sources.some(s=>s.shotId===shot?.id)))) return 'ineligible';
+      (plan?.staging.references.sources.length || plan?.staging.references.leadIn || job.manifest.shots.some(row=>
+        row.staging.references.leadIn===shot?.id || row.staging.references.sources.some(s=>s.shotId===shot?.id)))) return 'ineligible';
     if (!plan || !shot.providerJobId || shot.requestKey !== digest(`${id}:${manifestHash}:${shot.id}`)
       || typeof adapter.classifyPolicyShot !== 'function' || typeof adapter.runApprovedCutaway !== 'function') return 'ineligible';
     const input = { email, productionId: id, manifestHash, manifest: job.manifest, shot: plan,

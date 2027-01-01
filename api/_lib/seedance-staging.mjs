@@ -219,6 +219,8 @@ export function validateStagedCoverage(manifest) {
   const separation=manifest?.productionPlan?.sceneSeparationVersion;
   const continuity=manifest?.productionPlan?.shotContinuityVersion;
   const references=manifest?.productionPlan?.visualReferenceVersion;
+  const performance=manifest?.productionPlan?.performanceContinuityVersion;
+  if (performance!==undefined && (performance!==1 || references!==1)) bad();
   if (references!==undefined && (references!==1 || continuity!==1)) bad();
   if (continuity!==undefined && (continuity!==1 || separation!==1)) bad();
   if (separation !== undefined && (separation !== 1 || version !== 2 || manifest.productionPlan.engineRoutingVersion !== 1)) bad();

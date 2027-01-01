@@ -11,6 +11,7 @@ import {digest} from '../api/_lib/auth.mjs';
 
 const old={engineRoutingVersion:1,sceneSeparationVersion:1,shotContinuityVersion:1};
 const versions={...old,visualReferenceVersion:1};
+const performance={...versions,performanceContinuityVersion:1};
 const frame='data:image/jpeg;base64,ZmFrZQ==';
 const approvedPhoto='data:image/jpeg;base64,YWxpY2U=';
 const plan=source=>planSeedanceShots(source,versions);
@@ -36,6 +37,81 @@ function project(scenes=rows,duration=10) {
   return p;
 }
 function base(scenes,duration) {return buildFilmManifest(project(scenes,duration)).manifest;}
+
+const faces={setting:'Timber platform beside a dark red carriage.',cast:[
+  {actor:1,look:'Braided coil and ivory collar.',face:'Oval cheeks and arched brows.'},
+  {actor:2,look:'Silver hair and dark waistcoat.',face:'Broad jaw and a short gray mustache.'},
+]};
+
+test('new cuts keep the original faces and pick up movement only from the preceding performance',()=>{
+  const source=base(),m=planSeedanceShots(source,performance);
+  assert.deepEqual(m.shots.map(s=>s.staging.references.leadIn),[undefined,undefined,'shot-002',undefined]);
+  assert.deepEqual(m.shots.slice(1).map(s=>s.staging.references.sources.map(r=>r.shotId)),Array(3).fill(['shot-001']));
+  for (const i of [1,2,3]) {
+    const body=req(m,i,i===2?[frame]:[],{},[faces]);
+    assert.match(body.prompt,/Fixed face for Actor 1 Clara. Oval cheeks/);
+    assert.match(body.prompt,/Fixed face for Actor 2 Pa. Broad jaw/);
+    assert.equal(body.image_urls?.length,i===2?1:undefined);
+    assert.doesNotMatch(body.prompt,/is an earlier frame/);
+    if(i===2) assert.match(body.prompt,/@Image1 shows the end of the immediately preceding shot/);
+  }
+  assert.throws(()=>req(m,2,[],{},[faces]));
+  assert.throws(()=>req(m,2,[frame,frame],{},[faces]));
+  assert.throws(()=>req(m,2,[frame],{},[guide]));
+  assert.throws(()=>req(m,3,[frame],{},[faces]));
+  assert.deepEqual(planSeedanceShots(source,savedSeedancePlanningOptions(m)),m);
+  assert.equal(workerSupportsRouting(m,versions),false);
+  assert.equal(workerSupportsRouting(m,performance),true);
+  assert.throws(()=>planSeedanceShots(source,{...old,performanceContinuityVersion:1}));
+  for (const change of [r=>r.leadIn='shot-001',r=>delete r.leadIn,r=>delete r.guideVersion]) {
+    const copy=structuredClone(m);
+    change(copy.shots[2].staging.references);
+    assert.throws(()=>falPlan(copy,'seedance'));
+  }
+  const job={manifest:m,shots:m.shots.map(s=>({id:s.id,status:'completed',output:{}}))};
+  const row=job.shots[2];
+  job.shots[1].status='processing';
+  assert.equal(referencesReady(job,row),false);
+  job.shots[1].status='completed';
+  assert.equal(referencesReady(job,row),true);
+  job.prerenderCutaway={shotId:'shot-002'};
+  assert.equal(referencesReady(job,row),false);
+});
+
+test('a first close view can fill in an obscured face once without replacing an established face or costume',()=>{
+  const m=planSeedanceShots(base([
+    ['Wide view down the plank platform. Clara waits with Pa.'],
+    ['Tight angled two-shot. Clara speaks.','Clara: Wait a moment.'],
+    ['Pa smiles.'],['Clara looks up.'],['Pa nods.'],
+  ],5),performance);
+  const wide=structuredClone(faces),close=structuredClone(faces);
+  wide.cast[0].face='';
+  close.cast[1].face='Long narrow jaw.';
+  close.cast[0].look='Different collar.';
+  for (const i of [2,3,4]) {
+    assert.deepEqual(m.shots[i].staging.references.sources.map(r=>r.shotId),['shot-001','shot-002']);
+    assert.equal(m.shots[i].staging.references.leadIn,m.shots[i-1].id);
+    const body=req(m,i,[frame],{},[wide,close]);
+    assert.match(body.prompt,/Clara. Oval cheeks/);
+    assert.match(body.prompt,/Pa. Broad jaw/);
+    assert.doesNotMatch(body.prompt,/Long narrow|Different collar/);
+  }
+});
+
+test('no previous composition crosses a new location, altered cast, time shift or insert',()=>{
+  const m=planSeedanceShots(base([
+    ['At the station platform, Clara waits.'],
+    ['Inside the kitchen, Clara speaks.','Clara: Sit down.'],
+    ['Clara pours tea.','',['ada']],
+    ['Hours later, Clara looks up.','',['ada']],
+    ['A rope draws the crate aboard the ferry.'],
+    ['Clara waves.'],
+  ],5),performance);
+  for (const s of falPlan(m,'seedance').shots) {
+    assert.equal(s.staging.references.leadIn,undefined);
+    assert.notEqual(s.endpoint,FAL_MODELS.kling45);
+  }
+});
 
 test('dialogue and action use the same opening frame without relaying a chain of increasingly different faces',()=>{
   const source=base();
@@ -136,6 +212,17 @@ test('selected photos keep their original order before generated frames and isol
   assert.match(result.prompt,/Pa \(@Image1\)/);
   assert.match(result.prompt,/@Image2 is an earlier frame/);
   assert.throws(()=>req(m,2,[frame],{}));
+  const newer=planSeedanceShots(source,performance);
+  assert.equal(newer.shots[2].staging.references.leadIn,undefined);
+  assert.deepEqual(req(newer,2,[],{alice:approvedPhoto},[faces]).image_urls,[approvedPhoto]);
+  const continuous=base();
+  continuous.sources=source.sources;
+  continuous.screenplay.characters[1]=source.screenplay.characters[1];
+  const pickup=planSeedanceShots(continuous,performance);
+  const a=req(pickup,2,[frame],{alice:approvedPhoto},[faces]);
+  assert.deepEqual(a.image_urls,[frame,approvedPhoto]);
+  assert.match(a.prompt,/Pa \(@Image2\)/);
+  assert.match(a.prompt,/@Image1 shows the end/);
 });
 
 test('saved shots cannot be pointed to a replacement, unrelated role, future frame or forged place',()=>{

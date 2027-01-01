@@ -20,7 +20,7 @@ test("one action saves the plan and gets a fixed price without a screenplay-revi
   const result=await prepareFilmPrice({...options,persist:value=>{events.push("persist");assert.equal(value.id,prepared.id);},
     request:async(path,body)=>{
       events.push(body.action);assert.equal(path,"/api/studio");assert.equal(Object.hasOwn(body,"reviewed"),false);
-      if(body.action==="prepare")assert.deepEqual(body,{action:"prepare",project:JSON.parse(input),preparationConsent:true,engineRoutingVersion:1,visualReferenceVersion:1,idempotencyKey:options.preparationKey});
+      if(body.action==="prepare")assert.deepEqual(body,{action:"prepare",project:JSON.parse(input),preparationConsent:true,engineRoutingVersion:1,visualReferenceVersion:1,performanceContinuityVersion:1,idempotencyKey:options.preparationKey});
       return body.action==="prepare"?prepared:price;
     }});
   assert.deepEqual(events,["prepare","persist","price"]);assert.equal(result.price.amountCents,378);

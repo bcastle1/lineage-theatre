@@ -1,10 +1,10 @@
 import {normalizeProductionPreparation,productionInputHash,type PreparedProduction,type FilmPaymentReference} from "./model";
 import {normalizeLibraryEntry} from "./film-library";
 
-export const productionPlanConsent = "Save this screenplay, cast, and production plan privately in Lineage Theatre with administrator access. New plans use Seedance 2.6 for speech and Kling 4.5 Preview for action through fal. To keep people and places consistent, Kling may use frames from earlier shots in this film and OpenAI may describe those frames for both engines. I agree that my scripted scenes, selected appearance photos and generated frames may be processed outside the US to produce this film.";
+export const productionPlanConsent = "Save this screenplay, cast, and production plan privately in Lineage Theatre with administrator access. New plans use Seedance 2.6 for speech and Kling 4.5 Preview for action through fal. To continue an action, Kling may use the end of the preceding shot. OpenAI may describe visible facial features, clothing and settings in frames from earlier shots of this film for both engines. I agree that my scripted scenes, selected appearance photos and generated frames may be processed outside the US to produce this film.";
 
 export function consentedPlanRequest(input: string, idempotencyKey: string) {
-  return { action: "prepare", project: JSON.parse(input), preparationConsent: true, engineRoutingVersion: 1, visualReferenceVersion: 1, idempotencyKey };
+  return { action: "prepare", project: JSON.parse(input), preparationConsent: true, engineRoutingVersion: 1, visualReferenceVersion: 1, performanceContinuityVersion: 1, idempotencyKey };
 }
 
 export type FilmPrice = {

@@ -113,8 +113,9 @@ test('an earlier separation worker cannot authorize a new shot continuity film',
   assert.equal(grants, 1);
 });
 
-test('an earlier worker cannot authorize a film with reference frames', async () => {
+for (const performance of [false,true]) test('an earlier worker cannot authorize a film with '+(performance?'performance continuity':'reference frames'), async () => {
   const film = { productionPlan: { ...manifest.productionPlan, pacingVersion: 1, stagingVersion: 1,
+    ...(performance ? {performanceContinuityVersion:1} : {}),
     cutGroundingVersion: 2, engineRoutingVersion: 1, sceneSeparationVersion: 1, shotContinuityVersion: 1, visualReferenceVersion:1 } };
   const manifestHash = digest(JSON.stringify(film));
   const body = { ...input, manifestHash, model: adapter.model, recipe: adapter.modelVersion, workerProtocol: 2,
@@ -130,6 +131,12 @@ test('an earlier worker cannot authorize a film with reference frames', async ()
   for (const visualReferenceVersion of [0, 2, '1'])
     assert.equal((await invoke(f, { body: { ...body, visualReferenceVersion } })).statusCode, 400);
   const eligible = { ...body, visualReferenceVersion: 1 };
+  if (performance) {
+    assert.equal((await invoke(f, {body:eligible})).body.code,'WORKER_ENGINE_ROUTING_REQUIRED');
+    for (const performanceContinuityVersion of [0,2,'1',true])
+      assert.equal((await invoke(f,{body:{...eligible,performanceContinuityVersion}})).statusCode,400);
+    eligible.performanceContinuityVersion=1;
+  }
   const incompatible = { ...eligible };
   delete incompatible.shotContinuityVersion;
   assert.equal((await invoke(f, { body: incompatible })).statusCode, 400);

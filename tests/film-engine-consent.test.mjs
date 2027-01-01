@@ -11,7 +11,7 @@ const routes = job => falPlan(job.manifest, 'seedance').shots.map(shot => shot.e
 function fixture() {
   const records = new Map(), project = fictionalOperatorProject();
   project.scenes[1].narration = '';
-  const request = { email, project, preparationConsent: true, visualReferenceVersion:1, idempotencyKey: 'fictional-preparation-001' };
+  const request = { email, project, preparationConsent: true, visualReferenceVersion:1, performanceContinuityVersion:1, idempotencyKey: 'fictional-preparation-001' };
   const service = adapter => createFilmProductionService({ adapter, now: () => Date.parse('2026-12-01T00:00:00Z'),
     readRecordImpl: async path => structuredClone(records.get(path) ?? null),
     writeRecordImpl: async (path, value) => {
@@ -19,6 +19,7 @@ function fixture() {
       records.set(path, { value: structuredClone(value), etag: 'initial' });
     } });
   return { request, records, current: service(falProductionAdapter), legacy: service(createFalProductionAdapter()),
+    visual: service(createFalProductionAdapter({engineRoutingVersion:1,sceneSeparationVersion:1,shotContinuityVersion:1,visualReferenceVersion:1})),
     separated: service(createFalProductionAdapter({engineRoutingVersion:1,sceneSeparationVersion:1})),
     previous: service(createFalProductionAdapter({engineRoutingVersion:1})) };
 }
@@ -34,10 +35,13 @@ test('a new customer plan needs both preparation consent and the current process
   assert.equal(records.size, 0);
   for (const visualReferenceVersion of [undefined,0,2,'1',true])
     await assert.rejects(current.prepare({...request,engineRoutingVersion:1,visualReferenceVersion}),{code:'FILM_PROCESSING_CONSENT_REQUIRED'});
+  for (const performanceContinuityVersion of [undefined,0,2,'1',true])
+    await assert.rejects(current.prepare({...request,engineRoutingVersion:1,performanceContinuityVersion}),{code:'FILM_PROCESSING_CONSENT_REQUIRED'});
   const approved = { ...request, engineRoutingVersion: 1 };
   const saved = await current.prepare(approved);
   const job = await current.getPrepared({ email, id: saved.id });
   assert.equal(job.preparationConsentAt, saved.createdAt);
+  assert.equal(job.manifest.productionPlan.performanceContinuityVersion, 1);
   assert.equal(job.manifest.productionPlan.engineRoutingVersion, 1);
   assert.equal(job.manifest.productionPlan.sceneSeparationVersion, 1);
   assert.equal(job.manifest.productionPlan.shotContinuityVersion, 1);
@@ -65,6 +69,7 @@ test('retrying an earlier preparation preserves its original routes even after a
   delete next.manifest.productionPlan.sceneSeparationVersion;
   delete next.manifest.productionPlan.shotContinuityVersion;
   delete next.manifest.productionPlan.visualReferenceVersion;
+  delete next.manifest.productionPlan.performanceContinuityVersion;
   for (const shot of next.manifest.shots) { delete shot.staging.edit; delete shot.staging.references; }
   assert.deepEqual(next.manifest, original.manifest);
   assert.equal(records.size, 2);
@@ -108,4 +113,16 @@ test('a separated edit prepared before shot continuity keeps its original hash, 
   assert.deepEqual(routes(next),routes(original).map(r=>r===FAL_MODELS.kling45Text?FAL_MODELS.kling45:r));
   assert.notEqual(fresh.manifestHash, saved.manifestHash);
   assert.equal(records.size, 2);
+});
+
+test('a saved visual-reference order retains its original request bytes and original processing notice', async () => {
+  const { request, current, visual }=fixture();
+  const prior={...request,engineRoutingVersion:1};
+  delete prior.performanceContinuityVersion;
+  const saved=await visual.prepare(prior);
+  const original=await visual.getPrepared({email,id:saved.id});
+  assert.equal(original.manifest.productionPlan.performanceContinuityVersion,undefined);
+  assert.deepEqual(await current.prepare(prior),saved);
+  assert.deepEqual(await current.prepare({...prior,performanceContinuityVersion:1}),saved);
+  assert.deepEqual(await current.getPrepared({email,id:saved.id}),original);
 });
