@@ -9,6 +9,7 @@ import { policyMemoryPath, seedancePolicyBinding } from '../api/_lib/fal-policy-
 import { createPacFilmService } from '../api/_lib/pac-film.mjs';
 import { createPacProviders, priceFilm } from '../api/_lib/pac-film-providers.mjs';
 import { testSeedanceQualification } from './fixtures/seedance-qualification.mjs';
+import { runPacFilmOnce } from '../scripts/pac-film-worker.mjs';
 
 const account = 'offline-pac';
 const provider = 'fal';
@@ -306,6 +307,22 @@ async function completeFilm(h, job) {
 }
 
 const afterDay = 25 * 60 * 60 * 1000;
+
+test('idle worker checks billing after restart even when a film has left recent history', async () => {
+  const h = await sharedFixture(), job = await h.queue();
+  await completeFilm(h, job);
+  const prefix = 'pac-films/' + digest(h.env.PAC_FILM_ACCOUNT_EMAIL) + '/';
+  const index = h.records.get(prefix + 'index.json').value;
+  index.recent.fal = [];
+  const released = await h.read(FAL_FUNDING_PATH);
+  assert.deepEqual(new Set(released.value.entries), new Set(customers));
+  const restarted = createPacFilmService({ env: h.env, read: h.read, write: h.write,
+    providers: { ...h.providers, falCharges: async () => [1, 0] } });
+  assert.deepEqual(await runPacFilmOnce({ service: restarted }), { status: 'idle' });
+  assert.match((await h.run('status', { id: job.id })).message, /Film total \$0\.000000001 USD/);
+  assert.equal(h.posts.length, 2);
+  assert.deepEqual(await h.read(FAL_FUNDING_PATH), released);
+});
 
 async function billingView(h, job) {
   const status = await h.run('status', { id: job.id });

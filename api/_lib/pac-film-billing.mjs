@@ -34,7 +34,16 @@ export async function falSceneCharges(receipts, { env, fetchImpl = fetch } = {})
   const ids = selected.filter(Boolean).map(r => r.requestId);
   if (!ids.length) return unknown;
   try {
-    const url = `https://api.fal.ai/v1/models/billing-events?limit=${maxScenes}&request_id=${ids.join(',')}`;
+    let url = `https://api.fal.ai/v1/models/billing-events?limit=${maxScenes}&request_id=${ids.join(',')}`;
+    // fal defaults to the last 24 hours. Anchor delayed checks to dispatch
+    // with a clock-skew allowance and stay inside the 90-day query limit.
+    const starts = selected.filter(Boolean).map(r => Date.parse(r.createdAt)).filter(Number.isFinite);
+    if (starts.length) {
+      const start = Math.min(...starts) - 300_000;
+      const end = start + 89 * 86_400_000;
+      url += '&start=' + encodeURIComponent(new Date(start).toISOString());
+      if (end < Date.now()) url += '&end=' + encodeURIComponent(new Date(end).toISOString());
+    }
     const events = await billingEvents(await fetchImpl(url, {
       method: 'GET', headers: { Authorization: `Key ${key}`, Accept: 'application/json' },
       redirect: 'error', cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(8_000),

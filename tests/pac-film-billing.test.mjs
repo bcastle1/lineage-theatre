@@ -11,6 +11,18 @@ const event = (i, nanos) => ({ request_id: receipt(i).requestId, endpoint_id: re
   cost_estimate_nano_usd: nanos, cost_total: nanos / 1e9 });
 const page = (events, extra) => Response.json({ billing_events: events, next_cursor: null, has_more: false, ...extra });
 
+test('delayed lookup includes the earliest dispatch even after the default 24-hour window', async () => {
+  const input = [2, 1].map(i => ({ ...receipt(i), createdAt: '2025-01-0' + i + 'T00:05:00Z' }));
+  let params;
+  const result = await falSceneCharges(input, { env, fetchImpl: async url => {
+    params = new URL(url).searchParams;
+    return page([event(1, 1), event(2, 2)]);
+  } });
+  assert.equal(params.get('start'), '2025-01-01T00:00:00.000Z');
+  assert.equal(params.get('end'), '2025-03-31T00:00:00.000Z');
+  assert.deepEqual(result, [2, 1]);
+});
+
 test('one restricted billing GET matches terminal requests in scene order and preserves free and sub-cent events', async () => {
   const calls = [];
   const result = await falSceneCharges([receipt(0), null, receipt(1), receipt(2), receipt(3)], {
