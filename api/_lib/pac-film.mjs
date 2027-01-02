@@ -7,6 +7,7 @@ import { passwordSetupRequired } from './auth-security.mjs';
 import { readProductionPhoto } from './production-photo-reference.mjs';
 import { seedanceSpokenWords } from './seedance-pacing.mjs';
 import { createPacProviders, models, priceFilm } from './pac-film-providers.mjs';
+import { failureMessage, failureReport, sceneGuard, shotIdentity } from './pac-film-failure.mjs';
 
 const id = s => typeof s === 'string' && /^[0-9a-f]{64}$/.test(s);
 const uuid = s => typeof s === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(s);
@@ -60,6 +61,7 @@ export function createPacFilmService({ env = process.env, read = readRecord, wri
   providers = createPacProviders({ env, read, write, fetchImpl, now }) } = {}) {
   const email = env.PAC_FILM_ACCOUNT_EMAIL, owner = digest(email || '');
   const prefix = 'pac-films/' + owner + '/', indexPath = prefix + 'index.json', pulsePath = prefix + 'worker.json';
+  const guard = sceneGuard({ owner, read, write });
   const jobPath = key => prefix + 'jobs/' + key + '.json';
   const quotePath = key => prefix + 'quotes/' + key + '.json';
   const mediaPath = (key, sha) => prefix + 'media/' + key + '/' + sha + '.mp4';
@@ -135,12 +137,23 @@ export function createPacFilmService({ env = process.env, read = readRecord, wri
       photos[photoId] = (await reference(photoId, expected?.[photoId])).binding;
     return photos;
   }
+  async function checkScenes(plan, provider, photos) {
+    const blocked = await guard.inspect(plan, provider, photos);
+    if (!blocked) return;
+    const n = blocked.sceneNumber;
+    if (blocked.reason === 'duplicate')
+      fail('SCENE_' + n + '_PREVIOUSLY_REJECTED_REVISE_BEFORE_REQUOTING',
+        'Scene ' + n + ' was previously rejected. Review and revise its content before requesting a new quote.', 409);
+    fail('SCENE_' + n + '_PRIOR_SUBMISSION_UNCONFIRMED',
+      'Check the previous submission for scene ' + n + ' before requesting another render.', 409);
+  }
   async function quote(plan, provider) {
     const state = await live(provider);
     if (!state) fail('UNAVAILABLE', 'The selected provider is unavailable.', 503);
     const info = summary(plan, provider, state);
     funded(state, info.estimatedCostCents);
     const photos = await bind(plan);
+    await checkScenes(plan, provider, photos);
     const grant = { version: 1, owner, provider, planHash: hash(plan), photos, info,
       fingerprint: state.fingerprint, nonce: randomUUID(), expiresAt: new Date(now() + quoteMs).toISOString() };
     const quoteId = hash(grant);
@@ -171,8 +184,7 @@ export function createPacFilmService({ env = process.env, read = readRecord, wri
       result.mediaSha256 = media.sha256;
       result.sizeBytes = media.sizeBytes;
     }
-    if (status === 'failed') result.message = job.uncertain
-      ? 'Provider outcome needs reconciliation. Do not resubmit.' : 'A shot failed. No replacement was requested.';
+    if (status === 'failed') result.message = failureMessage(job);
     return result;
   }
   async function load(key, provider) {
@@ -193,6 +205,7 @@ export function createPacFilmService({ env = process.env, read = readRecord, wri
       match(state.fingerprint === grant.fingerprint && maxCostCents <= cap()
         && hash(summary(plan, provider, state)) === hash(grant.info));
       await bind(plan, grant.photos);
+      await checkScenes(plan, provider, grant.photos);
       if (!(Date.parse(grant.expiresAt) > now())) fail('QUOTE_EXPIRED', 'Review a new quote before starting.', 409);
       const next = { id: key, owner, provider, ...plan, quoteId, maxCostCents, info: grant.info,
         consent: true, status: 'queued', createdAt: date(), progress: 0, attempts: 0 };
@@ -254,11 +267,23 @@ export function createPacFilmService({ env = process.env, read = readRecord, wri
       const next = await update(jobPath(key), job => {
         if (!active(job) || job.leaseUntil > now()) return;
         match(job.owner === owner && job.id === key && job.provider === stored.provider);
-        if (job.attempts >= 3) return { ...job, status: 'failed', uncertain: true };
+        if (job.attempts >= 3) return { ...job, status: 'failed', uncertain: true,
+          claim: null, leaseUntil: null, finishedAt: date(), failure: { reason: 'interrupted' } };
         return { ...job, status: 'rendering', claim: randomUUID(), leaseUntil: now() + leaseMs,
           attempts: job.attempts + 1 };
       });
-      if (next && active(next)) return next;
+      if (next && active(next)) {
+        // A plan may have been queued before an earlier film was rejected.
+        // Stop before paying even for the first shot of a now-blocked plan.
+        const plan = planFor(next);
+        const grant = await grantFor(plan, next.provider, next.quoteId, next.maxCostCents);
+        const blocked = await guard.inspect(plan, next.provider, grant.photos, next);
+        if (blocked) {
+          await failed(next, false, { ...blocked, phase: 'preflight' });
+          continue;
+        }
+        return next;
+      }
       if (next) await index(next);
     }
     return null;
@@ -278,7 +303,7 @@ export function createPacFilmService({ env = process.env, read = readRecord, wri
     const grant = await grantFor(plan, provider, quoteId, maxCostCents);
     match(current.consent === true && jobKey(plan) === current.id && hash(grant.info) === hash(current.info)
       && Date.parse(current.createdAt) < Date.parse(grant.expiresAt));
-    const identity = hash(['pac-film-shot-v1', current.id, quoteId, i]);
+    const identity = shotIdentity(current, i);
     async function authorize() {
       const state = await providers.snapshot(provider, { forSubmission: true });
       const remaining = priceFilm(provider, plan.scenes.slice(i), state.rates).estimatedCostCents;
@@ -286,6 +311,9 @@ export function createPacFilmService({ env = process.env, read = readRecord, wri
       match(maxCostCents <= cap() && grant.fingerprint === state.fingerprint
         && hash(summary(plan, provider, state)) === hash(grant.info));
       await currentAccount();
+      // The provider has durably claimed this request but has not sent it.
+      // Only one identity may submit these inputs while the outcome is open.
+      if (await guard.acquire(provider, plan.scenes[i], grant.photos, identity)) return false;
       if (provider === 'fal' && state.sharedFunding) {
         match(await providers.sharedFunding.reservePac(reservation(current), i === 0, remaining) === true);
       }
@@ -358,8 +386,11 @@ export function createPacFilmService({ env = process.env, read = readRecord, wri
       ? { falReleaseProof: hash([reservation(current), media]) } : {};
     await finish(job, { status: 'completed', progress: 100, media, ...proof });
   }
-  async function failed(job, uncertain) {
-    await finish(job, { status: 'failed', uncertain: uncertain === true });
+  async function failed(job, uncertain, detail = {}) {
+    const current = await load(job.id, job.provider);
+    owns(current, job);
+    const failure = await failureReport(current, detail, uncertain, { read, falCharges: providers.falCharges });
+    await finish(job, { status: 'failed', uncertain: uncertain === true, failure });
   }
   return { execute, video, heartbeat, claim, progress, advance, complete, failed };
 }

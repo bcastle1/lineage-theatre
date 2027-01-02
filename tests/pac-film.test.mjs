@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { digest, userPath } from '../api/_lib/auth.mjs';
 import { createPacFilmService } from '../api/_lib/pac-film.mjs';
+import { runwayRequestPath } from '../api/_lib/runway-kling.mjs';
 
 const provider = 'runway-kling-4';
 const actor = { email: 'studio@example.org', role: 'admin', status: 'active' };
@@ -27,6 +28,9 @@ async function setup() {
       if (!posts.has(identity)) {
         if (scene.photoId) await getPhoto(scene.photoId);
         if (!await authorize()) throw new Error('Denied');
+        // The real worker can only resume a submission with a durable receipt.
+        await write(runwayRequestPath(identity), { identity, inputHash: digest(scene.visual),
+          endpoint: 'kling_4', state: 'processing', requestId: randomUUID() });
         posts.add(identity);
       }
       return { state: 'processing' };

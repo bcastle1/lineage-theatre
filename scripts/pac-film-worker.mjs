@@ -71,6 +71,14 @@ export async function runPacFilmOnce({ env = process.env, service, fetchImpl = f
   const lease = new AbortController();
   const { signal } = lease;
   let directory, timer, pending, percent = 1, rejected = false;
+  // Record only worker-owned diagnostics. Provider error text and media URLs stay private.
+  let phase = 'preparation', sceneNumber, reason;
+  function checkDeadline(deadline) {
+    if (now() >= deadline) {
+      reason = 'timeout';
+      throw new Error('Scene timed out.');
+    }
+  }
   // This also runs while FFmpeg is decoding or the private upload is in progress.
   async function renew() {
     signal.throwIfAborted();
@@ -103,41 +111,51 @@ export async function runPacFilmOnce({ env = process.env, service, fetchImpl = f
     const clips = [];
     const budget = { remaining: 500 * MiB };
     for (const [i, scene] of job.scenes.entries()) {
+      sceneNumber = i + 1;
+      phase = 'preparation';
       if (budget.remaining < 16) throw new Error('No remaining clip space.');
       await renew();
+      phase = 'generation';
       const deadline = now() + maxSceneMs;
       for (;;) {
         signal.throwIfAborted();
-        if (now() >= deadline) throw new Error('Scene timed out.');
+        checkDeadline(deadline);
         const result = await service.advance(job, i);
         signal.throwIfAborted();
-        if (now() >= deadline) throw new Error('Scene timed out.');
-        if (result.state === 'failed') {
+        checkDeadline(deadline);
+        if (result?.state === 'failed') {
           rejected = true;
           throw new Error('Generation failed.');
         }
-        if (result.state === 'completed') {
+        if (result?.state === 'completed') {
+          phase = 'download';
           const url = job.provider === 'fal' ? falMediaUrl(result.url) : runwayMediaUrl(result.url, env);
           const path = join(directory, i + '.mp4');
           await download(url, path, budget, fetchImpl, signal, wait);
           clips.push({ path, duration: scene.duration });
           break;
         }
-        if (!['queued', 'processing'].includes(result.state)) throw new Error('Unconfirmed generation.');
+        if (!['queued', 'processing'].includes(result?.state)) {
+          reason = 'unconfirmed';
+          throw new Error('Unconfirmed generation.');
+        }
         await wait(Math.min(12_000, Math.max(0, deadline - now())), undefined, { signal });
       }
       percent = Math.floor(90 * clips.length / job.scenes.length);
     }
+    sceneNumber = undefined;
+    phase = 'assembly';
     await renew();
     const output = join(directory, 'film.mp4');
     const report = await assemble({ clips, output, signal });
     percent = 95;
+    phase = 'delivery';
     await renew();
     await service.complete(job, output, report);
     return { status: 'completed' };
   } catch {
     await stop();
-    try { await service.failed(job, !rejected); } catch { rejected = false; }
+    try { await service.failed(job, !rejected, { sceneNumber, phase, reason }); } catch { rejected = false; }
     if (rejected) return { status: 'failed' };
     throw new Error('Private film needs reconciliation. No replacement generation was requested.');
   } finally {
