@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { buffer } from 'node:stream/consumers';
 import test from 'node:test';
-import { digest } from '../api/_lib/auth.mjs';
+import { digest, userPath } from '../api/_lib/auth.mjs';
 import { falRequestPath, FAL_MODELS, ROUTED_ENDPOINTS } from '../api/_lib/fal-client.mjs';
+import { FAL_FUNDING_PATH } from '../api/_lib/fal-funding.mjs';
 import { policyMemoryPath, seedancePolicyBinding } from '../api/_lib/fal-policy-cutaway.mjs';
+import { createPacFilmService } from '../api/_lib/pac-film.mjs';
 import { createPacProviders, priceFilm } from '../api/_lib/pac-film-providers.mjs';
 import { testSeedanceQualification } from './fixtures/seedance-qualification.mjs';
 
@@ -26,7 +30,8 @@ function fixture({ username = account, actionPrice = 0.246, policyError, mismatc
     PAC_FILM_FAL_BILLING_ACCOUNT: account, PAC_FILM_FAL_BILLING_KEY: 'offline-billing-only',
     PAC_FILM_FAL_KEY: 'offline-generation-only', PAC_FILM_FAL_QUALIFICATION: JSON.stringify(proof) };
   const records = new Map(), calls = [], posts = [];
-  let revision = 0, polls = 0, resultUrl;
+  const wallet = { username, balance: 40.129 }, postLedgers = [];
+  let revision = 0, polls = 0, resultUrl, currentId;
   const read = async path => structuredClone(records.get(path) || null);
   async function write(path, value, etag) {
     assert.equal(etag, records.get(path)?.etag);
@@ -37,7 +42,7 @@ function fixture({ username = account, actionPrice = 0.246, policyError, mismatc
     assert.equal(init.redirect, 'error');
     const billing = url === 'https://api.fal.ai/v1/account/billing?expand=credits';
     assert.equal(init.headers.Authorization, 'Key ' + (billing ? env.PAC_FILM_FAL_BILLING_KEY : env.PAC_FILM_FAL_KEY));
-    if (billing) return Response.json({ username, credits: { currency: 'USD', current_balance: 40.129 } });
+    if (billing) return Response.json({ username: wallet.username, credits: { currency: 'USD', current_balance: wallet.balance } });
     if (url.startsWith('https://api.fal.ai/v1/models/pricing?')) {
       const ids = new URL(url).searchParams.getAll('endpoint_id');
       assert.deepEqual(ids.sort(), [...ROUTED_ENDPOINTS].sort());
@@ -46,21 +51,26 @@ function fixture({ username = account, actionPrice = 0.246, policyError, mismatc
           : { unit: '1000 tokens', unit_price: 0.0234 }) })) });
     }
     if (init.method === 'POST') {
+      postLedgers.push(structuredClone(records.get(FAL_FUNDING_PATH)?.value));
       posts.push({ url, input: JSON.parse(init.body) });
       if (lostPost) throw new Error('Lost acknowledgement');
-      resultUrl = url + '/requests/' + requestId;
-      return Response.json({ request_id: requestId, response_url: resultUrl, status_url: resultUrl + '/status' });
+      polls = 0;
+      currentId = posts.length === 1 ? requestId : requestId + '-' + posts.length;
+      resultUrl = url + '/requests/' + currentId;
+      return Response.json({ request_id: currentId, response_url: resultUrl, status_url: resultUrl + '/status' });
     }
     assert.equal(init.method, 'GET');
-    if (url === resultUrl + '/status') return Response.json({ request_id: mismatched ? 'another-request' : requestId,
+    if (url === resultUrl + '/status') return Response.json({ request_id: mismatched ? 'another-request' : currentId,
       status: ++polls === 1 ? 'IN_PROGRESS' : 'COMPLETED' });
     assert.equal(url, resultUrl);
     if (policyError) return Response.json({ detail: [{ type: 'content_policy_violation', loc: ['body'],
       msg: 'PRIVATE_ECHO' }] }, { status: 422 });
     return Response.json({ video: { url: video } });
   }
-  const create = () => createPacProviders({ env, read, write, fetchImpl });
-  return { env, proof, calls, posts, records, create, ...create() };
+  const listBlobs = async ({ prefix }) => ({ hasMore: false,
+    blobs: [...records.keys()].filter(path => path.startsWith(prefix)).map(pathname => ({ pathname })) });
+  const create = () => createPacProviders({ env, read, write, fetchImpl, listBlobs });
+  return { env, proof, calls, posts, records, create, wallet, postLedgers, read, write, ...create() };
 }
 
 test('fal checks PAC billing and all four live prices, then rounds the hybrid quote once', async () => {
@@ -168,4 +178,144 @@ test('fal denies withdrawn approval, lost POST replies and mismatched status wit
   await assert.rejects(mismatch.advance(request), { code: 'FAL_RECEIPT_CONFLICT' });
   await assert.rejects(mismatch.create().advance(request), { code: 'FAL_RECEIPT_CONFLICT' });
   assert.equal(mismatch.posts.length, 1);
+});
+
+const plan = { filmId: '00000000-0000-4000-8000-000000000002', requestId: '00000000-0000-4000-8000-000000000003',
+  title: 'The station', scenes: [motion, speech] };
+const customers = [3000, 200].map((maximumCostCents, i) => ({
+  orderId: digest('order-' + i), ownerHash: digest('customer-' + i), preparedId: photoId,
+  manifestHash: digest('manifest-' + i), quoteId: digest('quote-' + i), maximumCostCents,
+  createdAt: '2027-01-01T00:00:00Z',
+}));
+
+async function sharedFixture(options) {
+  const h = fixture(options);
+  const { env, read, write } = h;
+  Object.assign(env, { FAL_BILLING_ACCOUNT: account, PAC_FILM_FAL_FUNDING: 'shared-ledger-v1',
+    PAC_FILM_ENABLED: 'true', PAC_FILM_MAX_COST_CENTS: '5532' });
+  const actor = { email: env.PAC_FILM_ACCOUNT_EMAIL, status: 'active', approvedBy: 'owner@example.invalid',
+    approvedAt: '2027-01-01T00:00:00Z' };
+  await write(userPath(actor.email), actor);
+  await write(FAL_FUNDING_PATH, { version: 1, account, revision: 1, entries: customers });
+  const ledger = () => h.records.get(FAL_FUNDING_PATH).value;
+  const providers = h.create(), blobs = new Map();
+  const service = createPacFilmService({ env, read, write, providers,
+    async putBlob(path, stream) { blobs.set(path, await buffer(stream)); },
+    async getBlob(pathname) {
+      const bytes = blobs.get(pathname);
+      return { blob: { pathname, contentType: 'video/mp4', size: bytes.length }, stream: new Response(bytes).body };
+    } });
+  const run = (action, input = {}) => service.execute(actor, { action, provider, input });
+  async function queue() {
+    const ready = await service.heartbeat();
+    assert.deepEqual(ready, [provider]);
+    const quote = await run('quote', plan);
+    assert.equal(quote.estimatedCostCents, 749);
+    const approved = { ...plan, quoteId: quote.quoteId, consent: true, maxCostCents: 800 };
+    assert.equal((await run('start', approved)).status, 'queued');
+    assert.equal(h.posts.length, 0);
+    assert.deepEqual(ledger().entries, customers);
+    return service.claim(ready);
+  }
+  return { ...h, providers, service, ledger, run, queue };
+}
+
+test('shared fal heartbeat and quotes exclude every customer hold without modifying the ledger', async () => {
+  const h = await sharedFixture();
+  const original = await h.read(FAL_FUNDING_PATH);
+  const state = await h.providers.snapshot(provider);
+  assert.equal(state.sharedFunding, true);
+  assert.equal(state.budgetCents, 812);
+  await h.service.heartbeat();
+  assert.equal((await h.run('capabilities')).available, true);
+  const { quoteId } = await h.run('quote', plan);
+  await assert.rejects(h.run('start', { ...plan, quoteId, consent: true, maxCostCents: 813 }),
+    { code: 'PAC_FILM_UNAVAILABLE' });
+  h.wallet.balance = 39.48;
+  await h.service.heartbeat();
+  await assert.rejects(h.run('quote', plan), { code: 'PAC_FILM_UNAVAILABLE' });
+  h.wallet.balance = 32;
+  await h.service.heartbeat();
+  assert.equal((await h.run('capabilities')).available, false);
+  assert.deepEqual(await h.read(FAL_FUNDING_PATH), original);
+  assert.equal(h.posts.length, 0);
+});
+
+test('shared fal refuses a mismatched account, unknown funding mode or missing customer ledger', async () => {
+  for (const change of [
+    h => { h.env.FAL_BILLING_ACCOUNT = 'different-account'; },
+    h => { h.env.PAC_FILM_FAL_FUNDING = 'unknown'; },
+    h => { h.records.delete(FAL_FUNDING_PATH); },
+    h => { h.ledger().account = 'different-account'; },
+    h => { h.wallet.username = 'different-account'; },
+  ]) {
+    const h = await sharedFixture();
+    change(h);
+    await assert.rejects(h.create().snapshot(provider));
+    assert.equal(h.posts.length, 0);
+  }
+});
+
+test('shared fal reserves the ceiling once before POST and releases only after verified completion', async () => {
+  const h = await sharedFixture(), job = await h.queue();
+  const orderId = digest('pac-film-funding-v1:' + job.quoteId);
+  // The quote still fits, but the approved ceiling is now one cent short.
+  h.wallet.balance = 39.999;
+  await assert.rejects(h.service.advance(job, 0), { code: 'FAL_AUTHORIZATION_REQUIRED' });
+  assert.equal(h.posts.length, 0);
+  assert.deepEqual(h.ledger().entries, customers);
+  h.wallet.balance = 40;
+  assert.equal((await h.service.advance(job, 0)).state, 'processing');
+  assert.equal((await h.service.advance(job, 0)).state, 'completed');
+  const held = h.postLedgers[0];
+  assert.equal(held.revision, 2);
+  assert.equal(held.entries.length, 3);
+  const entry = held.entries.find(e => e.orderId === orderId);
+  assert.equal(entry.quoteId, job.quoteId);
+  assert.equal(entry.maximumCostCents, 800);
+  for (const customer of customers) assert.deepEqual(held.entries.find(e => e.orderId === customer.orderId), customer);
+  // The first debit reduces available funds. Only the $6.50 spoken shot remains.
+  h.wallet.balance = 38.49;
+  await assert.rejects(h.service.advance(job, 1), { code: 'FAL_AUTHORIZATION_REQUIRED' });
+  assert.equal(h.posts.length, 1);
+  h.wallet.balance = 38.50;
+  assert.equal((await h.service.advance(job, 1)).state, 'processing');
+  assert.equal((await h.service.advance(job, 1)).state, 'completed');
+  assert.deepEqual(h.postLedgers, [held, held]);
+  // Use local fixture bytes for the storage checksum. No encoder or network is needed.
+  const file = new URL('./fixtures/seedance-qualification.mjs', import.meta.url), bytes = await readFile(file);
+  const report = { width: 1920, height: 1080, hasAudio: true, durationSeconds: 9,
+    sizeBytes: bytes.length, sha256: digest(bytes) };
+  await assert.rejects(h.service.complete(job, file, { ...report, sha256: digest('wrong') }), { code: 'PAC_FILM_CONFLICT' });
+  assert.deepEqual(h.ledger(), held);
+  await h.service.complete(job, file, report);
+  assert.equal((await h.run('status', { id: job.id })).mediaSha256, report.sha256);
+  assert.deepEqual(h.ledger().entries, held.entries.filter(e => e.orderId !== orderId));
+});
+
+test('shared fal rechecks the billing identity and open production orders after quoting', async () => {
+  const h = await sharedFixture(), job = await h.queue();
+  h.wallet.username = 'different-account';
+  await assert.rejects(h.service.advance(job, 0), { code: 'FAL_AUTHORIZATION_REQUIRED' });
+  h.wallet.username = account;
+  const id = digest('open-order');
+  const path = 'payments/orders/' + id + '.json';
+  await h.write(path, { id, customerEmail: 'customer@example.invalid', preparedId: photoId,
+    manifestHash: digest('open-preparation'), quoteId: digest('open-quote'), providerCostCents: 13,
+    merchantBinding: { environment: 'production' }, status: 'awaiting-payment', currency: 'USD' });
+  const order = await h.read(path);
+  await assert.rejects(h.service.advance(job, 0), { code: 'FAL_AUTHORIZATION_REQUIRED' });
+  assert.equal(h.posts.length, 0);
+  assert.deepEqual(await h.read(path), order);
+  assert.deepEqual(h.ledger().entries, customers);
+});
+
+test('shared fal preserves the full hold on an uncertain submission without replay', async () => {
+  const h = await sharedFixture({ lostPost: true }), job = await h.queue();
+  assert.equal((await h.service.advance(job, 0)).state, 'uncertain');
+  assert.equal((await h.service.advance(job, 0)).state, 'uncertain');
+  await h.service.failed(job, true);
+  assert.equal(h.posts.length, 1);
+  assert.deepEqual(h.ledger(), h.postLedgers[0]);
+  assert.equal(h.ledger().entries.find(e => e.quoteId === job.quoteId).maximumCostCents, 800);
 });

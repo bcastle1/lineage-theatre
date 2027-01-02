@@ -64,6 +64,9 @@ export function createPacFilmService({ env = process.env, read = readRecord, wri
   const quotePath = key => prefix + 'quotes/' + key + '.json';
   const mediaPath = (key, sha) => prefix + 'media/' + key + '/' + sha + '.mp4';
   const jobKey = plan => hash(['pac-film-v1', owner, plan.requestId]);
+  const reservation = job => ({ customerEmail: email, preparedId: job.requestId,
+    manifestHash: hash(['pac-film-fal-v1', job.owner, job.id, job.quoteId, planFor(job)]),
+    quoteId: job.quoteId, maximumCostCents: job.maxCostCents });
   const cap = () => Number(env.PAC_FILM_MAX_COST_CENTS);
   const date = () => new Date(now()).toISOString();
 
@@ -186,7 +189,7 @@ export function createPacFilmService({ env = process.env, read = readRecord, wri
     let job = (await read(jobPath(key)))?.value;
     if (!job) {
       const state = await live(provider);
-      funded(state, grant.info.estimatedCostCents);
+      funded(state, state?.sharedFunding ? maxCostCents : grant.info.estimatedCostCents);
       match(state.fingerprint === grant.fingerprint && maxCostCents <= cap()
         && hash(summary(plan, provider, state)) === hash(grant.info));
       await bind(plan, grant.photos);
@@ -276,11 +279,15 @@ export function createPacFilmService({ env = process.env, read = readRecord, wri
       && Date.parse(current.createdAt) < Date.parse(grant.expiresAt));
     const identity = hash(['pac-film-shot-v1', current.id, quoteId, i]);
     async function authorize() {
-      const state = await providers.snapshot(provider);
-      funded(state, priceFilm(provider, plan.scenes.slice(i), state.rates).estimatedCostCents);
+      const state = await providers.snapshot(provider, { forSubmission: true });
+      const remaining = priceFilm(provider, plan.scenes.slice(i), state.rates).estimatedCostCents;
+      funded(state, remaining);
       match(maxCostCents <= cap() && grant.fingerprint === state.fingerprint
         && hash(summary(plan, provider, state)) === hash(grant.info));
       await currentAccount();
+      if (provider === 'fal' && state.sharedFunding) {
+        match(await providers.sharedFunding.reservePac(reservation(current), i === 0, remaining) === true);
+      }
       const latest = await load(job.id, provider);
       owns(latest, job);
       return hash(planFor(latest)) === grant.planHash && latest.consent === true && latest.maxCostCents === maxCostCents;
@@ -328,6 +335,12 @@ export function createPacFilmService({ env = process.env, read = readRecord, wri
       match(bytes === sizeBytes && checksum.digest('hex') === sha256);
     } finally { await saved?.stream?.cancel?.().catch(() => {}); }
     await finish(job, { status: 'completed', progress: 100, media });
+    // Only a fully read-back MP4 and a durable completed job can retire this hold.
+    // A conflict must never turn a completed film into another paid attempt.
+    if (current.provider === 'fal' && providers.sharedFunding) {
+      try { await providers.sharedFunding.releasePac(reservation(current)); }
+      catch { console.warn('Completed private fal film needs funding reconciliation.'); }
+    }
   }
   async function failed(job, uncertain) {
     await finish(job, { status: 'failed', uncertain: uncertain === true });
