@@ -199,7 +199,7 @@ async function sharedFixture(options) {
   await write(FAL_FUNDING_PATH, { version: 1, account, revision: 1, entries: customers });
   const ledger = () => h.records.get(FAL_FUNDING_PATH).value;
   const providers = h.create(), blobs = new Map();
-  const service = createPacFilmService({ env, read, write, providers,
+  const service = createPacFilmService({ env, read, write, providers, now: options?.now,
     async putBlob(path, stream) { blobs.set(path, await buffer(stream)); },
     async getBlob(pathname) {
       const bytes = blobs.get(pathname);
@@ -217,7 +217,7 @@ async function sharedFixture(options) {
     assert.deepEqual(ledger().entries, customers);
     return service.claim(ready);
   }
-  return { ...h, providers, service, ledger, run, queue };
+  return { ...h, providers, service, blobs, ledger, run, queue };
 }
 
 test('shared fal heartbeat and quotes exclude every customer hold without modifying the ledger', async () => {
@@ -293,8 +293,7 @@ test('shared fal reserves the ceiling once before POST and releases only after v
   assert.deepEqual(h.ledger().entries, held.entries.filter(e => e.orderId !== orderId));
 });
 
-async function completedDuringReleaseOutage() {
-  const h = await sharedFixture(), job = await h.queue();
+async function completeFilm(h, job) {
   for (let i = 0; i < plan.scenes.length; i++) {
     assert.equal((await h.service.advance(job, i)).state, 'processing');
     assert.equal((await h.service.advance(job, i)).state, 'completed');
@@ -302,8 +301,98 @@ async function completedDuringReleaseOutage() {
   const file = new URL('./fixtures/seedance-qualification.mjs', import.meta.url), bytes = await readFile(file);
   const report = { width: 1920, height: 1080, hasAudio: true, durationSeconds: 9,
     sizeBytes: bytes.length, sha256: digest(bytes) };
-  h.providers.sharedFunding.releasePac = async () => { throw Error('Ledger unavailable'); };
   await h.service.complete(job, file, report);
+  return report;
+}
+
+const afterDay = 25 * 60 * 60 * 1000;
+
+async function billingView(h, job) {
+  const status = await h.run('status', { id: job.id });
+  const history = await h.run('history');
+  assert.equal(history.jobs.length, 1);
+  assert.deepEqual(status, { action: 'status', source: history.source, ...history.jobs[0] });
+  assert.doesNotMatch(JSON.stringify(status), /falBilling|offline-|PRIVATE_ECHO|Wait for me!/);
+  return status;
+}
+
+test('completed fal billing reconciles delayed items and a later adjustment without touching media or funding', async () => {
+  let now = Date.now();
+  const h = await sharedFixture({ now: () => now }), job = await h.queue();
+  const lookups = [], ids = [requestId, requestId + '-2'];
+  const answers = [[0, null], [0, 1_234_567_891], [984_000_000, 1_234_567_891]];
+  h.providers.falCharges = async receipts => {
+    lookups.push(receipts.map(r => r.requestId));
+    return answers.shift();
+  };
+  const report = await completeFilm(h, job);
+  const released = await h.read(FAL_FUNDING_PATH), calls = h.calls.length;
+  assert.deepEqual(new Set(released.value.entries), new Set(customers));
+  const media = [...h.blobs].map(([path, bytes]) => [path, Buffer.from(bytes)]);
+  const first = await billingView(h, job);
+  assert.equal(first.status, 'completed');
+  assert.equal(first.mediaSha256, report.sha256);
+  assert.match(first.message, /1 pending\n2 pending\nFilm total pending\./);
+  assert.deepEqual(lookups, []);
+
+  await h.service.reconcileBilling();
+  const partial = await billingView(h, job);
+  assert.match(partial.message, /1 \$0\.00\n2 pending\nConfirmed subtotal \$0\.00 USD\.\nFilm total pending\./);
+  await h.service.reconcileBilling();
+  assert.deepEqual(lookups, [ids]);
+  now += afterDay;
+  await h.service.reconcileBilling();
+  assert.match((await billingView(h, job)).message, /1 \$0\.00\n2 \$1\.234567891\nFilm total \$1\.234567891 USD\./);
+  await h.service.reconcileBilling();
+  assert.deepEqual(lookups, [ids, ids]);
+  now += afterDay;
+  await h.service.reconcileBilling();
+  const adjusted = await billingView(h, job);
+  assert.match(adjusted.message, /1 \$0\.984\n2 \$1\.234567891\nFilm total \$2\.218567891 USD\./);
+  assert.deepEqual(adjusted, { ...first, message: adjusted.message });
+  now += afterDay;
+  await h.service.reconcileBilling();
+  assert.deepEqual(lookups, [ids, ids, ids]);
+  assert.equal(h.calls.length, calls);
+  assert.equal(h.posts.length, 2);
+  assert.deepEqual([...h.blobs], media);
+  assert.deepEqual(await h.read(FAL_FUNDING_PATH), released);
+});
+
+test('a failed fal scene retries billing after an outage and keeps its rejection guidance without a new POST', async () => {
+  let now = Date.now();
+  const h = await sharedFixture({ policyError: true, now: () => now }), job = await h.queue();
+  const lookups = [];
+  h.providers.falCharges = async receipts => {
+    lookups.push(receipts.map(r => r.requestId));
+    if (lookups.length === 1) throw Error('Billing unavailable');
+    return [12_345];
+  };
+  assert.equal((await h.service.advance(job, 0)).state, 'processing');
+  assert.equal((await h.service.advance(job, 0)).state, 'failed');
+  await h.service.failed(job, false, { sceneNumber: 1, phase: 'generation' });
+  const held = await h.read(FAL_FUNDING_PATH), calls = h.calls.length;
+  const first = await billingView(h, job);
+  assert.equal(first.status, 'failed');
+  assert.match(first.message, /Scene 1 of 2\..*rejected.*Do not retry unchanged\./);
+  assert.match(first.message, /1 pending\nScene 2 was not submitted\.\nFilm total pending\./);
+  assert.deepEqual(lookups, [[requestId]]);
+  now += afterDay;
+  await h.service.reconcileBilling();
+  const updated = await billingView(h, job);
+  assert.equal(updated.message, first.message.replace('1 pending', '1 $0.000012345')
+    .replace('Film total pending', 'Film total $0.000012345 USD'));
+  assert.deepEqual(lookups, [[requestId], [requestId]]);
+  assert.equal(h.calls.length, calls);
+  assert.equal(h.posts.length, 1);
+  assert.equal(h.blobs.size, 0);
+  assert.deepEqual(await h.read(FAL_FUNDING_PATH), held);
+});
+
+async function completedDuringReleaseOutage() {
+  const h = await sharedFixture(), job = await h.queue();
+  h.providers.sharedFunding.releasePac = async () => { throw Error('Ledger unavailable'); };
+  await completeFilm(h, job);
   const prefix = 'pac-films/' + digest(h.env.PAC_FILM_ACCOUNT_EMAIL) + '/';
   const pending = () => h.records.get(prefix + 'index.json').value.pending;
   const stored = h.records.get(prefix + 'jobs/' + job.id + '.json').value;

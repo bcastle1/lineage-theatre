@@ -24,10 +24,10 @@ async function billingEvents(response) {
   } finally { await reader.cancel().catch(() => {}); }
 }
 
-// Worker-only, single best-effort lookup. A delayed or unavailable event leaves
-// the scene charge unknown. It must never trigger a retry of the film.
+// Only the worker's dedicated event reader can perform this lookup. Never
+// fall back to the generation or balance credential.
 export async function falSceneCharges(receipts, { env, fetchImpl = fetch } = {}) {
-  const unknown = Array(receipts.length).fill(null), key = env?.PAC_FILM_FAL_BILLING_KEY;
+  const unknown = Array(receipts.length).fill(null), key = env?.PAC_FILM_FAL_EVENTS_KEY;
   if (receipts.length > maxScenes || typeof key !== 'string' || !/^[!-~]+$/.test(key)) return unknown;
   const selected = receipts.map((r, i) => eligible(r) && receipts.every((other, j) => i === j
     || (other?.requestId !== r.requestId && other?.identity !== r.identity)) ? r : null);

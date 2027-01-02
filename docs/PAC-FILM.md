@@ -11,11 +11,13 @@ PAC supplies the default before calling Lineage Theater. The API requires an exp
 
 The Runway rate is a versioned estimate. Review [Runway pricing](https://docs.dev.runwayml.com/guides/pricing/) before enabling, and update the rate, fingerprint and tests together when prices change. fal token charges can vary. Approval caps apply to the reviewed generation estimates. Neither service controls provider prices, tax, credit purchases or unrelated use of a wallet. The worker never buys credits.
 
-## Failed scenes
+## Scene charges and failures
 
 Ask the PAC assistant for film status or history with the selected provider. For new failed films the message names the scene, the failure stage, the provider-reported charge for that scene and the film charges so far. Preparation, assembly and storage errors can affect a whole film. Input and output moderation are reported separately when the provider identifies the stage. The message omits the private prompt, photo, provider identifier, raw response and media URLs.
 
-Runway amounts come from terminal task receipts in credits. For fal.ai the worker makes one read-only [billing events](https://fal.ai/docs/platform-apis/v1/models/billing-events) lookup for matching task IDs and reports confirmed USD amounts. Missing, delayed or ambiguous evidence remains unknown in the failure report. A confirmed subtotal excludes unknown scenes. The quote and approval ceiling are estimates and limits. Neither proves a charge. Reconcile incomplete amounts in the provider account before authorizing further work.
+Runway amounts come from terminal task receipts in credits. For new completed and failed PAC films on fal.ai, ask for **fal.ai film status or history**. Each numbered line is the post-discount USD charge for that scene, including fractions of a cent. The worker matches the private request ID and model against [fal billing events](https://fal.ai/docs/platform-apis/v1/models/billing-events). The film total includes all submitted scenes. Missing or ambiguous charges stay pending and the confirmed subtotal excludes them. A reported zero or a verified local stop before submission can count as zero. A quote, approval ceiling or released hold cannot establish what was charged.
+
+Status and history read saved amounts. Each idle worker pass can check one due film, with delays increasing from one minute to six hours while charges are pending. After the first complete set the worker checks again after a day for adjustments. The billing schedule survives restarts and history rollover. These checks cannot retry generation, change payments or hold up delivery. Review any unresolved amount in the provider account before authorizing further work.
 
 Lineage checks the private account, provider, normalized generation prompt and image content before saving a quote, accepting a start and processing a queued plan. A conditional claim links each scene to its provider receipt before dispatch. An active or uncertain submission blocks a second dispatch. After a moderation rejection, changing the title, request ID, duration, whitespace or photo library ID cannot re-submit the same content. Review and revise the affected scene, request a fresh quote and obtain new approval. No provider switch or automatic generation retry occurs.
 
@@ -32,6 +34,7 @@ Keep both feature flags off until the matching PAC Worker, Lineage application a
 | PAC Worker | Matching `LINEAGE_PAC_FILM_KEY`, then `PAC_LINEAGE_FILM_ENABLED=true`. Keep existing signed-in founder authority and encrypted action storage. |
 | Render worker for Runway | `RUNWAYML_API_SECRET` for the intended funded API project. Verify the output hostname against [Runway delivery documentation](https://docs.dev.runwayml.com/assets/outputs/) before pinning any additional hosts in `RUNWAY_ADDITIONAL_MEDIA_HOSTS`. |
 | Render worker for fal | `PAC_FILM_FAL_KEY` scoped to routed generation and pricing, read-only `PAC_FILM_FAL_BILLING_KEY`, `PAC_FILM_FAL_BILLING_ACCOUNT`, and `PAC_FILM_FAL_QUALIFICATION` following [the routed video checks](ROUTED-VIDEO.md). Supply the customer billing name in `FAL_BILLING_ACCOUNT` for comparison. Both keys and the four samples must belong to the same qualified account. |
+| Private fal itemization | `PAC_FILM_FAL_EVENTS_KEY` on the worker only, from the same qualified account. Grant only `billing:usage:read`, `auth:keys:read` and `account:users:read`. Verify against existing qualification request IDs. Keep the generation and balance credentials separate. Missing access leaves amounts pending. |
 
 ### Choosing the fal.ai account
 

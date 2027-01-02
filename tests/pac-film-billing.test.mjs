@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { ROUTED_ENDPOINTS } from '../api/_lib/fal-client.mjs';
 import { falSceneCharges } from '../api/_lib/pac-film-billing.mjs';
 
-const env = { PAC_FILM_FAL_BILLING_KEY: 'offline-billing', PAC_FILM_FAL_KEY: 'offline-generation' };
+const env = { PAC_FILM_FAL_EVENTS_KEY: 'offline-events', PAC_FILM_FAL_BILLING_KEY: 'offline-balance',
+  PAC_FILM_FAL_KEY: 'offline-generation' };
 const receipt = i => ({ identity: i.toString(16).padStart(64, '0'), requestId: 'request-' + i,
   endpoint: ROUTED_ENDPOINTS[i % 4], state: i % 2 ? 'failed' : 'completed' });
 const event = (i, nanos) => ({ request_id: receipt(i).requestId, endpoint_id: receipt(i).endpoint,
@@ -23,7 +24,7 @@ test('one restricted billing GET matches terminal requests in scene order and pr
   const [c] = calls;
   assert.equal(c.url.origin + c.url.pathname, 'https://api.fal.ai/v1/models/billing-events');
   assert.deepEqual(Object.fromEntries(c.url.searchParams), { limit: '30', request_id: 'request-0,request-1,request-2,request-3' });
-  assert.equal(c.headers.Authorization, 'Key offline-billing');
+  assert.equal(c.headers.Authorization, 'Key offline-events');
   assert.equal(c.method, 'GET');
   assert.equal(c.redirect, 'error');
   assert.equal(c.cache, 'no-store');
@@ -42,7 +43,7 @@ test('unsupported, blocked, malformed and ambiguous receipts cannot send an acco
     [a, { ...receipt(2), requestId: a.requestId }], Array.from({ length: 31 }, (_, i) => receipt(i))])
     assert.deepEqual(await falSceneCharges(records, { env, fetchImpl }), Array(records.length).fill(null));
   for (const key of [undefined, '', 'a\nb'])
-    assert.deepEqual(await falSceneCharges([a], { env: { ...env, PAC_FILM_FAL_BILLING_KEY: key }, fetchImpl }), [null]);
+    assert.deepEqual(await falSceneCharges([a], { env: { ...env, PAC_FILM_FAL_EVENTS_KEY: key }, fetchImpl }), [null]);
   assert.equal(calls, 0);
 });
 

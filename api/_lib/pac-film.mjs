@@ -7,7 +7,8 @@ import { passwordSetupRequired } from './auth-security.mjs';
 import { readProductionPhoto } from './production-photo-reference.mjs';
 import { seedanceSpokenWords } from './seedance-pacing.mjs';
 import { createPacProviders, models, priceFilm } from './pac-film-providers.mjs';
-import { failureMessage, failureReport, sceneGuard, shotIdentity } from './pac-film-failure.mjs';
+import { failureMessage, failureReport, falBillingReceipts, sceneGuard, shotIdentity } from './pac-film-failure.mjs';
+import { falItemizedMessage } from './pac-film-itemization.mjs';
 
 const id = s => typeof s === 'string' && /^[0-9a-f]{64}$/.test(s);
 const uuid = s => typeof s === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(s);
@@ -88,16 +89,24 @@ export function createPacFilmService({ env = process.env, read = readRecord, wri
       catch (error) { if (i === 4) throw error; }
     }
   }
-  async function index(job) {
+  async function index(job, keepPending = false) {
     await update(indexPath, (value = { pending: [], recent: {} }) => {
       const { pending, recent } = value;
       const ids = recent[job.provider] || [];
       if (active(job)) {
         if (pending.includes(job.id)) return;
-        return { pending: [...pending, job.id], recent: { ...recent,
+        return { ...value, pending: [...pending, job.id], recent: { ...recent,
           [job.provider]: [job.id, ...ids.filter(k => k !== job.id)].slice(0, 11) } };
       }
-      if (pending.includes(job.id)) return { pending: pending.filter(k => k !== job.id), recent };
+      if (!pending.includes(job.id)) return;
+      // Register billing in the same conditional write that removes a render.
+      // Keep its schedule independent of the short history and release retries.
+      const billing = value.billing || [];
+      const enqueue = job.provider === 'fal' && job.falBilling?.charges.length
+        && !job.falBilling.final && !billing.some(b => b.id === job.id);
+      if (keepPending && !enqueue) return;
+      return { ...value, pending: keepPending ? pending : pending.filter(k => k !== job.id),
+        ...(enqueue && { billing: [...billing, { id: job.id, due: 0, tries: 0 }] }) };
     });
   }
   async function heartbeat() {
@@ -184,7 +193,8 @@ export function createPacFilmService({ env = process.env, read = readRecord, wri
       result.mediaSha256 = media.sha256;
       result.sizeBytes = media.sizeBytes;
     }
-    if (status === 'failed') result.message = failureMessage(job);
+    const message = falItemizedMessage(job) ?? (status === 'failed' ? failureMessage(job) : undefined);
+    if (message) result.message = message;
     return result;
   }
   async function load(key, provider) {
@@ -268,6 +278,7 @@ export function createPacFilmService({ env = process.env, read = readRecord, wri
         if (!active(job) || job.leaseUntil > now()) return;
         match(job.owner === owner && job.id === key && job.provider === stored.provider);
         if (job.attempts >= 3) return { ...job, status: 'failed', uncertain: true,
+          ...(job.provider === 'fal' && { falBilling: { version: 1, charges: job.scenes.map(() => null) } }),
           claim: null, leaseUntil: null, finishedAt: date(), failure: { reason: 'interrupted' } };
         return { ...job, status: 'rendering', claim: randomUUID(), leaseUntil: now() + leaseMs,
           attempts: job.attempts + 1 };
@@ -338,6 +349,7 @@ export function createPacFilmService({ env = process.env, read = readRecord, wri
         match(await providers.sharedFunding?.releasePac(held) === true);
       } catch {
         console.warn('Completed private fal film release pending. The worker will retry.');
+        await index(job, true);
         return;
       }
     }
@@ -384,13 +396,57 @@ export function createPacFilmService({ env = process.env, read = readRecord, wri
     // Persist the binding only after the entire immutable upload passed readback.
     const proof = current.provider === 'fal' && providers.sharedFunding
       ? { falReleaseProof: hash([reservation(current), media]) } : {};
-    await finish(job, { status: 'completed', progress: 100, media, ...proof });
+    const billing = job.provider === 'fal' ? { falBilling: { version: 1, charges: current.scenes.map(() => null) } } : {};
+    await finish(job, { status: 'completed', progress: 100, media, ...proof, ...billing });
   }
   async function failed(job, uncertain, detail = {}) {
     const current = await load(job.id, job.provider);
     owns(current, job);
-    const failure = await failureReport(current, detail, uncertain, { read, falCharges: providers.falCharges });
-    await finish(job, { status: 'failed', uncertain: uncertain === true, failure });
+    const { falBilling, ...failure } = await failureReport(current, detail, uncertain, { read, falCharges: providers.falCharges });
+    await finish(job, { status: 'failed', uncertain: uncertain === true, failure, ...(falBilling && { falBilling }) });
   }
-  return { execute, video, heartbeat, claim, progress, advance, complete, failed };
+  async function reconcileBilling() {
+    if (!providers.falCharges) return;
+    const item = (await read(indexPath))?.value.billing?.find(b => b.due <= now());
+    if (!item) return;
+    const job = await load(item.id, 'fal'), prior = job.falBilling;
+    match(['completed', 'failed'].includes(job.status) && job.id === jobKey(job) && job.consent === true
+      && prior?.version === 1 && Array.isArray(prior.charges) && prior.charges.length <= job.scenes.length);
+    // Re-read only immutable scene identities. A provider outage cannot erase
+    // prior evidence. A later exact match may correct a previous amount.
+    let due, final = prior.final;
+    try {
+      if (!final) {
+        const receipts = await falBillingReceipts(job, read);
+        const amounts = await providers.falCharges(receipts);
+        match(Array.isArray(amounts) && amounts.length === receipts.length);
+        for (const [i, r] of receipts.entries()) {
+          // These local stops happen before fal accepts any task.
+          if (r && !r.requestId && (r.state === 'awaiting-authorization'
+            || (r.state === 'failed' && r.blockedBy && r.failureType === 'content_policy_violation'))) amounts[i] = 0;
+        }
+        const valid = n => Number.isSafeInteger(n) && n >= 0;
+        const charges = prior.charges.map((n, i) =>
+          valid(amounts[i]) ? amounts[i] : n);
+        const complete = charges.every(valid);
+        const confirmedAt = complete ? prior.confirmedAt ?? now() : null;
+        // Check confirmed films again after a day for pricing adjustments.
+        final = complete && now() >= confirmedAt + 86_400_000 && charges.every((_, i) => valid(amounts[i]));
+        if (complete && !final && confirmedAt + 86_400_000 > now()) due = confirmedAt + 86_400_000;
+        const next = { version: 1, charges, confirmedAt, final };
+        if (hash(next) !== hash(prior)) await update(jobPath(job.id), current => {
+          match(hash(current) === hash(job));
+          return { ...current, falBilling: next };
+        });
+      }
+    } catch { final = false; }
+    const wait = [1, 5, 30, 120, 360][Math.min(item.tries, 4)] * 60_000;
+    await update(indexPath, value => {
+      if (!value.billing?.some(b => b.id === item.id && b.tries === item.tries)) return;
+      const billing = value.billing.filter(b => b.id !== item.id);
+      if (!final) billing.push({ id: item.id, tries: item.tries + 1, due: due ?? now() + wait });
+      return { ...value, billing };
+    });
+  }
+  return { execute, video, heartbeat, claim, progress, advance, complete, failed, reconcileBilling };
 }
