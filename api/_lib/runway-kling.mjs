@@ -7,6 +7,8 @@ const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const IMAGE = /^data:image\/(?:jpeg|png|webp);base64,([A-Za-z0-9+/]+={0,2})$/;
 const taskStates = new Set(['queued', 'processing', 'failed', 'completed']);
 const claimStates = new Set(['submitting', 'awaiting-authorization', 'uncertain']);
+const terminal = state => state === 'completed' || state === 'failed';
+const validCharge = credits => Number.isFinite(credits) && credits >= 0 && credits <= 100_000;
 const failure = code => Object.assign(new Error('The Runway film request needs attention.'), { code });
 const objectWith = (value, keys) => value && typeof value === 'object' && !Array.isArray(value)
   && Object.keys(value).every(key => keys.includes(key));
@@ -92,6 +94,9 @@ async function boundedJson(response) {
 function checkRecord(record, identity, inputHash) {
   const job = record?.value;
   if (!record?.etag || job?.version !== 1 || job.identity !== identity || job.endpoint !== MODEL
+    || (job.chargedCredits !== undefined && (!terminal(job.state) || !validCharge(job.chargedCredits)))
+    || (job.rejectionStage !== undefined && (job.state !== 'failed' || job.failureType !== 'content_policy_violation'
+      || !['input', 'output', 'unspecified'].includes(job.rejectionStage)))
     || !HASH.test(job.inputHash || '') || (taskStates.has(job.state)
       ? typeof job.requestId !== 'string' || !UUID.test(job.requestId)
       : !claimStates.has(job.state) || job.requestId !== undefined)) throw failure('RUNWAY_RECEIPT_INVALID');
@@ -196,25 +201,37 @@ export function createRunwayClient({ env = process.env, fetchImpl = fetch, read 
     } else if (task.status === 'FAILED' || task.status === 'CANCELLED') {
       next.state = 'failed';
       next.failureCode = task.status === 'CANCELLED' ? 'RUNWAY_CANCELLED' : 'RUNWAY_RENDER_FAILED';
-      if (/^(INPUT_PREPROCESSING\.)?SAFETY\./.test(task.failureCode || '')) {
+      const code = typeof task.failureCode === 'string' ? task.failureCode : '';
+      if (/^(INPUT_PREPROCESSING\.)?SAFETY\./.test(code)) {
         next.failureCode = 'RUNWAY_CONTENT_POLICY_VIOLATION';
         next.failureType = 'content_policy_violation';
+        next.rejectionStage = /^(INPUT_PREPROCESSING\.SAFETY\.|SAFETY\.INPUT\.)/.test(code) ? 'input'
+          : code.startsWith('SAFETY.OUTPUT.') ? 'output' : 'unspecified';
       }
     } else if (['PENDING', 'THROTTLED'].includes(task.status)) next.state = 'queued';
     else if (task.status === 'RUNNING') next.state = 'processing';
     else throw failure('RUNWAY_RESPONSE_INVALID');
 
-    // Request a fresh signed URL on recovery. It is never part of the stored receipt.
-    if (job.state === 'completed' && !media) throw failure('RUNWAY_RECEIPT_CONFLICT');
-    if (job.state !== next.state) {
-      try { await write(path, next, record.etag); }
-      catch {
-        const saved = checkRecord(await read(path), identity, job.inputHash);
-        if (saved.requestId !== job.requestId) throw failure('RUNWAY_RECEIPT_CONFLICT');
-        if (!media || saved.state !== 'completed') return saved;
-      }
+    // Only a terminal task reports a charge. Keep fractional and zero credits
+    // distinct from an absent cost, including when refreshing a signed URL.
+    if (terminal(next.state) && validCharge(task.cost?.credits)) next.chargedCredits = task.cost.credits;
+    const result = receipt => media ? { ...receipt, result: { video: { url: media } } } : receipt;
+    let current = record;
+    for (let attempt = 0; ; attempt++) {
+      const saved = checkRecord(current, identity, job.inputHash);
+      if (saved.requestId !== job.requestId) throw failure('RUNWAY_RECEIPT_CONFLICT');
+      if (terminal(saved.state)) {
+        if (saved.state !== next.state || saved.failureCode !== next.failureCode
+          || saved.rejectionStage !== next.rejectionStage
+          || (saved.chargedCredits !== undefined && next.chargedCredits !== undefined
+            && saved.chargedCredits !== next.chargedCredits)) throw failure('RUNWAY_RECEIPT_CONFLICT');
+        if (saved.chargedCredits !== undefined || next.chargedCredits === undefined) return result(saved);
+      } else if (saved.state === next.state || (attempt && !terminal(next.state))) return saved;
+      // Reconcile even if the last permitted write lost its acknowledgement.
+      if (attempt === 3) throw failure('RUNWAY_RECEIPT_UNCONFIRMED');
+      try { await write(path, next, current.etag); return result(next); }
+      catch { current = await read(path); }
     }
-    return media ? { ...next, result: { video: { url: media } } } : next;
   }
   return { submit, poll, balance };
 }

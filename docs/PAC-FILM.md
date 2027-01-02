@@ -11,6 +11,16 @@ PAC supplies the default before calling Lineage Theater. The API requires an exp
 
 The Runway rate is a versioned estimate. Review [Runway pricing](https://docs.dev.runwayml.com/guides/pricing/) before enabling, and update the rate, fingerprint and tests together when prices change. fal token charges can vary. Approval caps apply to the reviewed generation estimates. Neither service controls provider prices, tax, credit purchases or unrelated use of a wallet. The worker never buys credits.
 
+## Failed scenes
+
+Ask the PAC assistant for film status or history with the selected provider. For new failed films the message names the scene, the failure stage, the provider-reported charge for that scene and the film charges so far. Preparation, assembly and storage errors can affect a whole film. Input and output moderation are reported separately when the provider identifies the stage. The message omits the private prompt, photo, provider identifier, raw response and media URLs.
+
+Runway amounts come from terminal task receipts in credits. For fal.ai the worker makes one read-only [billing events](https://fal.ai/docs/platform-apis/v1/models/billing-events) lookup for matching task IDs and reports confirmed USD amounts. Missing, delayed or ambiguous evidence remains unknown in the failure report. A confirmed subtotal excludes unknown scenes. The quote and approval ceiling are estimates and limits. Neither proves a charge. Reconcile incomplete amounts in the provider account before authorizing further work.
+
+Lineage checks the private account, provider, normalized generation prompt and image content before saving a quote, accepting a start and processing a queued plan. A conditional claim links each scene to its provider receipt before dispatch. An active or uncertain submission blocks a second dispatch. After a moderation rejection, changing the title, request ID, duration, whitespace or photo library ID cannot re-submit the same content. Review and revise the affected scene, request a fresh quote and obtain new approval. No provider switch or automatic generation retry occurs.
+
+Only work submitted through this PAC worker is tracked here. Earlier external API Playground tests remain in Runway history. No past jobs are imported or billed again.
+
 ## Activation after release approval
 
 Keep both feature flags off until the matching PAC Worker, Lineage application and private render worker are installed. Store secrets in the approved vault and inject only into the indicated runtimes. Never put generation keys in PAC or public browser configuration.

@@ -3,6 +3,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { createFalClient, falMediaUrl, falRequestPath, ROUTED_ENDPOINTS } from './fal-client.mjs';
 import { createFalFunding, readFalCreditCents } from './fal-funding.mjs';
 import { createFalPricing, hybridCostCents } from './fal-pricing.mjs';
+import { falSceneCharges } from './pac-film-billing.mjs';
 import { actionEndpoint, videoEndpoint, workerRoutingCapability } from './film-engine-routing.mjs';
 import { buildRunwayInput, createRunwayClient, runwayCredits, runwayMediaHosts,
   runwayMediaUrl, runwayRequestPath } from './runway-kling.mjs';
@@ -22,12 +23,14 @@ export function priceFilm(provider, scenes, rates) {
   return { estimatedCostCents: hybridCostCents(shots, rates) };
 }
 
-function sceneInput(provider, scene, photo, identity) {
-  const { visual, dialogue, narration, duration } = scene;
-  const prompt = [visual, photo && 'Match the appearance in @Image1 throughout the shot.',
+export function scenePrompt({ visual, dialogue, narration, photoId }) {
+  return [visual, photoId && 'Match the appearance in @Image1 throughout the shot.',
     dialogue && 'Synchronized spoken dialogue: ' + dialogue, narration && 'Offscreen narration: ' + narration,
     'Cinematic live action. Natural ambient sound. No music, additional speech, captions or on-screen text.']
     .filter(Boolean).join('\n');
+}
+function sceneInput(provider, scene, photo, identity) {
+  const { duration } = scene, prompt = scenePrompt(scene);
   if (provider === 'runway-kling-4')
     return { input: buildRunwayInput({ promptText: prompt, duration, images: photo ? [photo] : [] }) };
   if (provider !== 'fal') throw invalid();
@@ -102,5 +105,6 @@ export function createPacProviders({ env, read, write, fetchImpl: request = fetc
     return { state: 'completed', url: isFal ? falMediaUrl(url) : runwayMediaUrl(url, env) };
   }
 
-  return { snapshot, advance, sharedFunding };
+  return { snapshot, advance, sharedFunding,
+    falCharges: receipts => falSceneCharges(receipts, { env, fetchImpl: request }) };
 }

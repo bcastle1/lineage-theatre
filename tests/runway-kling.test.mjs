@@ -152,20 +152,98 @@ test('lost receipt write confirmation and storage outages never repeat a paid PO
   }
 });
 
-test('terminal failures are recorded without provider explanations or hidden retries', async () => {
-  for (const [status, failureCode, expected] of [['FAILED', 'INPUT_PREPROCESSING.SAFETY.THIRD_PARTY', 'RUNWAY_CONTENT_POLICY_VIOLATION'],
-    ['FAILED', 'SAFETY.OUTPUT.THIRD_PARTY', 'RUNWAY_CONTENT_POLICY_VIOLATION'],
+test('terminal failures record only the safe rejection stage and actual charge without hidden retries', async () => {
+  for (const [status, failureCode, expected, stage] of [
+    ['FAILED', 'INPUT_PREPROCESSING.SAFETY.THIRD_PARTY', 'RUNWAY_CONTENT_POLICY_VIOLATION', 'input'],
+    ['FAILED', 'SAFETY.INPUT.TEXT', 'RUNWAY_CONTENT_POLICY_VIOLATION', 'input'],
+    ['FAILED', 'SAFETY.OUTPUT.THIRD_PARTY', 'RUNWAY_CONTENT_POLICY_VIOLATION', 'output'],
+    ['FAILED', 'SAFETY.PRIVATE_ECHO', 'RUNWAY_CONTENT_POLICY_VIOLATION', 'unspecified'],
     ['FAILED', 'PRIVATE_ECHO', 'RUNWAY_RENDER_FAILED'], ['CANCELLED', '', 'RUNWAY_CANCELLED']]) {
     const h = fixture();
     await h.client().submit(req, allowed);
-    h.deps.result = { status, failureCode, failure: 'PRIVATE_ECHO', output: [url] };
+    const credits = stage === 'input' ? 94.5 : 0;
+    h.deps.result = { status, failureCode, failure: 'PRIVATE_ECHO', output: [url],
+      cost: { credits, metadata: 'PRIVATE_ECHO' }, estimatedCost: { credits: 235 } };
     const failure = await h.client().poll(identity);
     assert.equal(failure.state, 'failed');
     assert.equal(failure.failureCode, expected);
+    assert.equal(failure.rejectionStage, stage);
+    assert.equal(failure.failureType, stage ? 'content_policy_violation' : undefined);
+    assert.equal(failure.chargedCredits, credits);
+    assert.deepEqual(h.records.get(path).value, failure);
     assert.deepEqual(await h.client().submit(req, allowed), failure);
     assert.deepEqual(await h.client().poll(identity), failure);
     assert.equal(h.calls.length, 2);
-    assert.doesNotMatch(JSON.stringify([...h.records]), /PRIVATE_/);
+    assert.doesNotMatch(JSON.stringify([...h.records]), /PRIVATE_|THIRD_PARTY|estimatedCost/);
+  }
+});
+
+test('estimates, in-progress costs and malformed final charges never stand in for actual credits', async () => {
+  for (const credits of [undefined, null, false, -1, '0', {}, [0], 100_001, 1e20]) {
+    const h = fixture();
+    await h.client().submit(req, allowed);
+    h.deps.result = { status: 'RUNNING', cost: { credits: 33 } };
+    assert.equal(Object.hasOwn(await h.client().poll(identity), 'chargedCredits'), false);
+    h.deps.result = { status: 'FAILED', cost: { credits }, estimatedCost: { credits: 235 } };
+    assert.equal(Object.hasOwn(await h.client().poll(identity), 'chargedCredits'), false);
+    assert.equal(Object.hasOwn(h.records.get(path).value, 'chargedCredits'), false);
+  }
+});
+
+test('a refreshed success can fill a missing charge and cannot lose or change a confirmed cost', async () => {
+  const h = fixture();
+  await h.client().submit(req, allowed);
+  h.deps.result = { status: 'SUCCEEDED', output: [url] };
+  assert.equal((await h.client().poll(identity)).chargedCredits, undefined);
+  h.deps.result.cost = { credits: 117.5 };
+  assert.equal((await h.client().poll(identity)).chargedCredits, 117.5);
+  const saved = structuredClone(h.records.get(path));
+  delete h.deps.result.cost;
+  h.deps.result.output = [url + '_FRESH'];
+  const repeat = await h.client().poll(identity);
+  assert.equal(repeat.result.video.url, url + '_FRESH');
+  assert.equal(repeat.chargedCredits, 117.5);
+  h.deps.result.cost = { credits: 0 };
+  await assert.rejects(h.client().poll(identity), { code: 'RUNWAY_RECEIPT_CONFLICT' });
+  assert.deepEqual(h.records.get(path), saved);
+  assert.doesNotMatch(JSON.stringify(saved), /PRIVATE_/);
+});
+
+test('concurrent failure polls reconcile one charge and rejection after lost storage acknowledgement', async () => {
+  const h = fixture(), write = h.deps.write;
+  await h.client().submit(req, allowed);
+  let commits = 0;
+  h.deps.write = async (...args) => {
+    await write(...args);
+    commits++;
+    throw new Error('lost acknowledgement');
+  };
+  h.deps.result = { status: 'FAILED', failureCode: 'SAFETY.OUTPUT.THIRD_PARTY', cost: { credits: 0 } };
+  const polls = await Promise.all([h.client().poll(identity), h.client().poll(identity)]);
+  for (const receipt of polls) {
+    assert.equal(receipt.rejectionStage, 'output');
+    assert.equal(receipt.chargedCredits, 0);
+    assert.deepEqual(receipt, h.records.get(path).value);
+  }
+  assert.equal(commits, 1);
+  assert.equal(h.calls.filter(call => call.method === 'POST').length, 1);
+});
+
+test('terminal receipt recovery checks the final write and never guesses an unpersisted charge', async () => {
+  for (const commitLast of [false, true]) {
+    const h = fixture(), write = h.deps.write;
+    await h.client().submit(req, allowed);
+    let attempts = 0;
+    h.deps.write = async (...args) => {
+      if (++attempts === 3 && commitLast) await write(...args);
+      throw new Error('lost acknowledgement');
+    };
+    h.deps.result = { status: 'FAILED', failureCode: 'SAFETY.INPUT.TEXT', cost: { credits: 12.5 } };
+    if (commitLast) assert.equal((await h.client().poll(identity)).chargedCredits, 12.5);
+    else await assert.rejects(h.client().poll(identity), { code: 'RUNWAY_RECEIPT_UNCONFIRMED' });
+    assert.equal(h.records.get(path).value.chargedCredits, commitLast ? 12.5 : undefined);
+    assert.equal(attempts, 3);
+    assert.equal(h.calls.filter(call => call.method === 'POST').length, 1);
   }
 });
 

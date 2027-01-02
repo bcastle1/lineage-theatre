@@ -15,7 +15,7 @@ async function fixture(t, provider = runway) {
   const root = await mkdtemp(join(tmpdir(), 'test-pac-worker-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const job = { id: 'example', provider, scenes: [{ duration: 10 }], claim: 'example-lease' };
-  const calls = { heartbeats: 0, claims: 0, advances: [], downloads: [], progresses: [], failed: [], completed: 0 };
+  const calls = { heartbeats: 0, claims: 0, advances: [], downloads: [], progresses: [], failed: [], diagnostics: [], completed: 0 };
   const service = {
     heartbeat: async () => { calls.heartbeats++; return [provider]; },
     claim: async ready => { calls.claims++; assert.deepEqual(ready, [provider]); return job; },
@@ -25,7 +25,11 @@ async function fixture(t, provider = runway) {
       calls.advances.push(i);
       return { state: 'completed', url: links[provider] };
     },
-    failed: async (item, ambiguous) => { assert.equal(item, job); calls.failed.push(ambiguous); },
+    failed: async (item, ambiguous, details) => {
+      assert.equal(item, job);
+      calls.failed.push(ambiguous);
+      calls.diagnostics.push(details);
+    },
     complete: async (item, output, report) => {
       assert.equal(item, job);
       assert.deepEqual(report, { hasAudio: true });
@@ -85,7 +89,7 @@ for (const provider of [runway, 'fal']) {
 }
 
 test('provider failure, unknown state, timeout or lost reply never start a replacement or advance the next scene', async t => {
-  for (const state of ['failed', 'uncertain', 'unrecognized', 'timeout', 'lost']) {
+  for (const state of ['failed', 'uncertain', 'unrecognized', 'empty', 'timeout', 'late', 'lost']) {
     const { settings, calls, service, empty, job } = await fixture(t);
     job.scenes.push({ duration: 4 });
     let time = 0;
@@ -94,13 +98,51 @@ test('provider failure, unknown state, timeout or lost reply never start a repla
     service.advance = async (item, index) => {
       calls.advances.push(index);
       if (state === 'lost') throw new Error('simulated private provider detail');
+      if (state === 'empty') return;
+      if (state === 'late') { time += 90 * 60_000; return { state: 'completed', url: links[runway] }; }
       return { state: state === 'timeout' ? 'processing' : state };
     };
     if (state === 'failed') assert.deepEqual(await runPacFilmOnce(settings), { status: 'failed' });
     else await assert.rejects(runPacFilmOnce(settings), /^Error: Private film needs reconciliation\./);
     assert.deepEqual(calls.advances, [0]);
     assert.deepEqual(calls.failed, [state !== 'failed']);
+    const reason = { timeout: 'timeout', late: 'timeout', uncertain: 'unconfirmed', unrecognized: 'unconfirmed', empty: 'unconfirmed' }[state];
+    assert.deepEqual(calls.diagnostics, [{ sceneNumber: 1, phase: 'generation', reason }]);
     assert.equal(calls.downloads.length + calls.completed, 0);
+    await empty();
+  }
+});
+
+test('a rejected second scene stops the film and reports only its one-based position and phase', async t => {
+  for (const provider of [runway, 'fal']) {
+    const { settings, calls, service, job, empty } = await fixture(t, provider);
+    job.scenes.push({ duration: 5 }, { duration: 4 });
+    const advance = service.advance;
+    service.advance = async (item, i) => {
+      const result = await advance(item, i);
+      return i === 1 ? { state: 'failed', failure: 'private provider detail', url: links[provider] } : result;
+    };
+    assert.deepEqual(await runPacFilmOnce(settings), { status: 'failed' });
+    assert.deepEqual(calls.advances, [0, 1]);
+    assert.deepEqual(calls.diagnostics, [{ sceneNumber: 2, phase: 'generation', reason: undefined }]);
+    assert.deepEqual(calls.failed, [false]);
+    assert.equal(calls.downloads.length, 1);
+    assert.equal(calls.completed, 0);
+    await empty();
+  }
+});
+
+test('film-wide failures distinguish preparation, assembly and delivery without blaming the last shot', async t => {
+  for (const phase of ['preparation', 'assembly', 'delivery']) {
+    const { settings, calls, service, job, empty } = await fixture(t);
+    const fail = async () => { throw new Error('private file details'); };
+    if (phase === 'preparation') job.scenes[0].duration = 0;
+    if (phase === 'assembly') settings.assemble = fail;
+    if (phase === 'delivery') service.complete = fail;
+    await assert.rejects(runPacFilmOnce(settings), /needs reconciliation/);
+    assert.deepEqual(calls.advances, phase === 'preparation' ? [] : [0]);
+    assert.deepEqual(calls.failed, [true]);
+    assert.deepEqual(calls.diagnostics, [{ sceneNumber: undefined, phase, reason: undefined }]);
     await empty();
   }
 });
@@ -121,6 +163,7 @@ test('invalid or expired CDN responses and redirects are never retried', async t
     };
     await assert.rejects(runPacFilmOnce(settings), /needs reconciliation/);
     assert.deepEqual(calls.failed, [true]);
+    assert.deepEqual(calls.diagnostics, [{ sceneNumber: 1, phase: 'download', reason: undefined }]);
     assert.equal(downloads, scenario === 'wrong-host' ? 0 : 1);
     assert.equal(calls.completed + waits, 0);
     await empty();
