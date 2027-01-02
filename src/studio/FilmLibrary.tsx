@@ -45,7 +45,8 @@ export function LibraryFilmStatus({ entry, productionAvailable, generationAttemp
   const paymentPending = libraryPaymentPending(entry);
   const paid = (!preRendered || !entry.production.paymentLocked) && entry.payments.some(payment => payment.status === "captured" && !payment.sandbox && !payment.requiresReview
     && payment.refundedCents === 0 && payment.receiptAvailable);
-  const covered = Boolean(entry.coverage), productionCovered = paid || covered;
+  const retired = entry.production.status === "retired";
+  const covered = Boolean(entry.coverage), productionCovered = !retired && (paid || covered);
   const checkoutId = `library-checkout-${entry.id}`;
   function showCardCheckout() {
     const checkout = document.getElementById(checkoutId);
@@ -64,7 +65,11 @@ export function LibraryFilmStatus({ entry, productionAvailable, generationAttemp
       <p className="field-note"><a href={libraryFilmLink(entry.coverage.originalPreparedId)}>View original paid film</a> · Original payment reference: {entry.coverage.orderId.slice(0, 12)}</p>
       <OriginalPaymentReceipt coverage={entry.coverage} />
     </div>}
-    {libraryCanWatch(entry) ? <p>Your video is complete and ready to watch or download below.</p> : <>
+    {retired ? <>
+      <p>Production is closed. Your saved plan and payment history remain available.</p>
+      {entry.payments.filter(payment => payment.receiptAvailable && !payment.sandbox).map(payment =>
+        <OriginalPaymentReceipt key={payment.id} coverage={{ orderId: payment.id, amountCents: payment.amountCents, currency: payment.currency }} />)}
+    </> : libraryCanWatch(entry) ? <p>Your video is complete and ready to watch or download below.</p> : <>
       {entry.production.needsAttention && !preRendered && <p>Production needs attention. Your saved version and payment records remain available.</p>}
       {entry.production.status === "prepared" && entry.kind === "plan" && <p>{covered ? "Your corrected version is saved; follow its production progress below."
         : paid ? "Payment is confirmed. Your paid version is saved; follow its progress below." : "Your production plan is saved. Your video has not been created yet."}</p>}
@@ -78,7 +83,7 @@ export function LibraryFilmStatus({ entry, productionAvailable, generationAttemp
       : <div id={checkoutId} tabIndex={-1}>
           <SavedFilmPurchase key={entry.manifestHash} entry={entry} disabled={disabled} />
         </div>)}
-    {entry.kind === "plan" && <FilmProductionProgress filmKey={entry.id} paid={productionCovered} studioFunded={preRendered} paymentPending={paymentPending} ready={libraryCanWatch(entry) || entry.production.purchaseReady === true || paymentPending} available={productionAvailable} status={entry.production.status}
+    {entry.kind === "plan" && !retired && <FilmProductionProgress filmKey={entry.id} paid={productionCovered} studioFunded={preRendered} paymentPending={paymentPending} ready={libraryCanWatch(entry) || entry.production.purchaseReady === true || paymentPending} available={productionAvailable} status={entry.production.status}
       completedShots={entry.production.completedShots} shotCount={entry.production.shotCount} progress={entry.production.progress} needsAttention={entry.production.needsAttention}
       workerReady={entry.production.workerReady} message={entry.production.message} />}
   </div>;
@@ -598,7 +603,7 @@ export default function FilmLibrary({ children, projects, disabled, productionAv
     {notices(`detail:${detailKey}`)}
     {playing === `detail:${libraryKey(detail.entry)}` && libraryCanWatch(detail.entry) && <video controls playsInline preload="metadata" src={detail.entry.mediaUrl} aria-label={`${detail.entry.title || "Family film"} player`}
       onError={() => { setErrorAt(`detail:${detailKey}`); setError("This film could not be played. Refresh its status or try the download."); reveal("error"); }} />}
-    <p className="field-note">Payment and production status are checked when you return here and while this page is open. A watch link appears only when your video is ready.</p>
+    {detail.entry.production.status !== "retired" && <p className="field-note">Payment and production status are checked when you return here and while this page is open. A watch link appears only when your video is ready.</p>}
     <p className="field-note">This saved version is separate from any edits in your browser draft.</p>
     {detail.scenes?.map((scene, index) => <article className="film-library-scene" key={index}><h3 aria-level={attached ? 5 : undefined}>{index + 1}. {scene.title || "Scene"}</h3>
       {scene.narration && <p><strong>Narration:</strong> {scene.narration}</p>}{scene.visual && <p><strong>Visual:</strong> {scene.visual}</p>}{scene.dialogue && <p><strong>Dialogue:</strong> {scene.dialogue}</p>}</article>)}
@@ -641,7 +646,7 @@ export default function FilmLibrary({ children, projects, disabled, productionAv
                 <button type="button" className="button primary small" disabled={blocked} onClick={() => { if (errorPlace === key || errorPlace === `detail:${key}`) setError(""); setPlaying(isPlaying ? "" : key); }}>{isPlaying ? "Close player" : "Watch film"}</button>
                 <a className="text-button" href={entry.downloadUrl} download><Download size={15} aria-hidden="true" />Download film</a>
               </>}
-              {local && !entry.coverage && <button type="button" className="text-button" disabled={blocked} onClick={() => onOpenDraft(local.id)}>Open browser draft</button>}
+              {local && !entry.coverage && entry.production.status !== "retired" && <button type="button" className="text-button" disabled={blocked} onClick={() => onOpenDraft(local.id)}>Open browser draft</button>}
               {/* The film's line sits under its actions and above Archive / Move to trash: bringing it into view
                   can put only the line itself, never that row, under a pointer resting on the actions. */}
               {notices(key)}

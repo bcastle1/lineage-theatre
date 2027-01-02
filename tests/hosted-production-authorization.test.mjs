@@ -127,6 +127,22 @@ async function fixture(options = {}) {
   };
 }
 
+test("retired test plans cannot fund production or corrections and keep the captured order intact", async () => {
+  const h = await fixture();
+  h.mutatePlan(job => { job.ownerTestRetirement = { version: 1 }; });
+  await denied(h.authorize());
+  await denied(h.hosted.verifyPaidSale(h.request));
+  assert.equal(h.requests.length, 0);
+  assert.equal(h.quoteCalls.length, 0);
+  assert.deepEqual(h.records.get(h.orderPath).value, h.initialOrder);
+  assert.equal((await h.hosted.order(h.actor, h.request.orderId)).receiptAvailable, true);
+
+  const racing = await fixture();
+  racing.setProductionEffect(() => racing.mutatePlan(job => { job.ownerTestRetirement = { version: 1 }; }));
+  await denied(racing.authorize());
+  assert.deepEqual(racing.records.get(racing.orderPath).value, racing.initialOrder);
+});
+
 test("hosted paid planning orders dispatch through exact live allocation and a capped actual quote after retail expiry", async () => {
   const h = await fixture(); h.advance(3600_000);
   const grant = await h.authorize();

@@ -1,7 +1,9 @@
 import { normalizeFilmReceipt } from "./checkout-contract";
 import type { LibraryCoverage } from "./film-library";
 
-export function verifiedOriginalPaymentReceipt(value: unknown, coverage: LibraryCoverage) {
+export type ReceiptReference = Pick<LibraryCoverage, "orderId" | "amountCents" | "currency">;
+
+export function verifiedOriginalPaymentReceipt(value: unknown, coverage: ReceiptReference) {
   const receipt = normalizeFilmReceipt(value);
   if (!receipt || receipt.receiptId !== coverage.orderId || receipt.amountCents !== coverage.amountCents
     || receipt.currency !== coverage.currency || receipt.sandbox) {

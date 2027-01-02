@@ -1,11 +1,10 @@
 import { useRef, useState } from "react";
 import { Download } from "lucide-react";
 import { api } from "./model";
-import type { LibraryCoverage } from "./film-library";
-import { verifiedOriginalPaymentReceipt } from "./original-payment-receipt";
+import { verifiedOriginalPaymentReceipt, type ReceiptReference } from "./original-payment-receipt";
 import { createFilmReceiptHtml } from "./payment-receipt";
 
-export default function OriginalPaymentReceipt({ coverage }: { coverage: LibraryCoverage }) {
+export default function OriginalPaymentReceipt({ coverage }: { coverage: ReceiptReference }) {
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const lock = useRef(false);
   async function download() {

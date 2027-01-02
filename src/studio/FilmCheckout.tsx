@@ -110,6 +110,7 @@ export default function FilmCheckout({ film, productionAvailable, generationAtte
   const production = productionStatus?.id === paymentReference?.preparedId && productionStatus?.manifestHash === paymentReference?.manifestHash ? productionStatus : null;
   const paymentPreRender = preRender && preRender.id === paymentReference?.preparedId && preRender.manifestHash === paymentReference.manifestHash ? preRender : null;
   const paymentProduction = production ?? paymentPreRender;
+  const retired = production?.status === "retired";
   const hostedOrder = order?.checkoutMethod === "quickbooks-hosted-invoice";
   const paidPlanReviewed = paidPlanMatches(paidPlan, paymentReference, order, film.id);
   const canStartProduction = canStartFilmProduction(order, productionAvailable, paidPlanReviewed);
@@ -187,7 +188,7 @@ export default function FilmCheckout({ film, productionAvailable, generationAtte
     return () => { sync.stop(); window.removeEventListener("focus", refresh); document.removeEventListener("visibilitychange", refresh); };
   }, [reviewContext, order?.status, order?.amountCents]);
   useEffect(() => {
-    if (!paymentReference || !order?.receiptAvailable || readyToWatch) return;
+    if (!paymentReference || !order?.receiptAvailable || readyToWatch || retired) return;
     const reference = paymentReference;
     let active = true, reading = false, timer: ReturnType<typeof setTimeout> | undefined;
     let intervalMs = 15_000;
@@ -200,7 +201,7 @@ export default function FilmCheckout({ film, productionAvailable, generationAtte
         const value = await api<ProductionStatus>(`/api/studio?action=productionStatus&id=${encodeURIComponent(reference.preparedId)}&orderId=${encodeURIComponent(reference.orderId)}`);
         if (!active) return;
         if (value.id !== reference.preparedId || value.manifestHash !== reference.manifestHash
-          || !["prepared", "queued", "submitting", "processing", "uncertain", "failed", "completed"].includes(value.status)) return;
+          || !["prepared", "queued", "submitting", "processing", "uncertain", "failed", "completed", "retired"].includes(value.status)) return;
         intervalMs = value.needsAttention || ["uncertain", "failed"].includes(value.status) ? 3_000 : 15_000;
         setProduction(value);
       } catch { /* Preserve the last confirmed status; its estimate will expire. */ }
@@ -210,7 +211,7 @@ export default function FilmCheckout({ film, productionAvailable, generationAtte
     const returned = () => void refresh();
     window.addEventListener("focus", returned); document.addEventListener("visibilitychange", returned);
     return () => { active = false; if (timer) clearTimeout(timer); window.removeEventListener("focus", returned); document.removeEventListener("visibilitychange", returned); };
-  }, [paymentReference?.orderId, paymentReference?.preparedId, paymentReference?.manifestHash, order?.receiptAvailable, readyToWatch]);
+  }, [paymentReference?.orderId, paymentReference?.preparedId, paymentReference?.manifestHash, order?.receiptAvailable, readyToWatch, retired]);
   useEffect(() => {
     setDelivery(null);
     if (!paymentReference || order?.status !== "captured" || production?.status !== "completed") return;
@@ -447,13 +448,13 @@ export default function FilmCheckout({ film, productionAvailable, generationAtte
     });
   }
   async function productionRequest(start: boolean) {
-    if (!paymentReference || (start && !canStartProduction)) return;
+    if (!paymentReference || retired || (start && !canStartProduction)) return;
     const expectedContext = reviewContext;
     await work(start ? "Starting your film…" : "Checking film production…", async () => {
       const result = await api<ProductionStatus>(start ? "/api/studio" : `/api/studio?action=productionStatus&id=${encodeURIComponent(paymentReference.preparedId)}&orderId=${encodeURIComponent(paymentReference.orderId)}`,
         start ? paidFilmStartRequest({ plan: paidPlan, reference: paymentReference, order, filmId: film.id, productionAvailable }) : undefined);
       if (result.id !== paymentReference.preparedId || result.manifestHash !== paymentReference.manifestHash
-        || !["prepared", "queued", "submitting", "processing", "uncertain", "failed", "completed"].includes(result.status)) {
+        || !["prepared", "queued", "submitting", "processing", "uncertain", "failed", "completed", "retired"].includes(result.status)) {
         throw new Error("Film production status could not be verified. Check status before starting another request.");
       }
       if (mounted.current && latestReviewContext.current === expectedContext) setProduction(result);
@@ -536,15 +537,15 @@ export default function FilmCheckout({ film, productionAvailable, generationAtte
     </div>}
     {!preRender && quotePanel}
     {paymentReference && <div className="film-order-status" role="status">
-      <ol className="film-fulfillment-steps" aria-label="Payment and film progress">
+      {retired ? <p>This test order was retired. Production is closed and your payment history remains available.</p> : <ol className="film-fulfillment-steps" aria-label="Payment and film progress">
         <li data-complete={progress.paid}><span>1. Payment</span><h4>{progress.payment}</h4></li>
         <li data-complete={progress.ready}><span>2. Film creation</span><h4>{progress.production}</h4></li>
         <li data-complete={progress.ready}><span>3. Watch & download</span><h4>{progress.watch}</h4></li>
-      </ol>
-      <FilmProductionProgress filmKey={paymentReference.preparedId} paid={progress.paid} studioFunded={Boolean(paymentPreRender)}
+      </ol>}
+      {!retired && <FilmProductionProgress filmKey={paymentReference.preparedId} paid={progress.paid} studioFunded={Boolean(paymentPreRender)}
         ready={progress.ready || paymentPreRender?.purchaseReady === true} available={productionAvailable} status={paymentProduction?.status}
         completedShots={paymentProduction?.completedShots} shotCount={paymentProduction?.shotCount} progress={paymentProduction?.progress}
-        needsAttention={paymentProduction?.needsAttention} workerReady={paymentProduction?.workerReady} message={paymentProduction?.message} />
+        needsAttention={paymentProduction?.needsAttention} workerReady={paymentProduction?.workerReady} message={paymentProduction?.message} />}
       {order && <p className="film-order-amount">{money(order.amountCents)} {order.status === "captured" ? `paid · ${order.filmTitle}` : "total"}{order.refundedCents > 0 ? ` · ${money(order.refundedCents)} refunded` : ""}</p>}
       {order?.status !== "captured" && <p>{order ? paymentStatusMessage(order) : "A payment request has been recorded. Check its result before taking any further action."}</p>}
       {order?.status === "awaiting-payment" && <p className="field-note">We check your payment automatically when you return from QuickBooks. You can also check its status below.</p>}
@@ -552,10 +553,10 @@ export default function FilmCheckout({ film, productionAvailable, generationAtte
         <a className={`button ${progress.ready ? "primary" : "secondary"} small`} href={filmStatusLink}>{progress.ready ? <Play size={16} /> : <ExternalLink size={16} />}{progress.ready ? "Watch film" : "View film status"}</a>
         {progress.ready && delivery?.downloadUrl && <a className="button secondary small" href={delivery.downloadUrl} download><Download size={16} />Download film</a>}
       </div>
-      <p className="field-note">Your film stays in your Film library. When the finished video is ready, you can watch and download it there.</p>
+      {!retired && <p className="field-note">Your film stays in your Film library. When the finished video is ready, you can watch and download it there.</p>}
       {order?.status === "captured" && order.requiresReview && <p className="feedback warning">{paymentStatusMessage(order)}</p>}
       {order?.status === "captured" && order.refundedCents > 0 && <p className="feedback warning">A refund is recorded for this order. Production cannot start; contact the administrator to review this payment.</p>}
-      {order?.status === "captured" && <div className="film-paid-production">
+      {order?.status === "captured" && !retired && <div className="film-paid-production">
         <h4>Film production</h4>
         <p>{progress.ready ? "Your finished film is ready to watch and download." : "Your paid version is saved. Follow its progress above or open it in your film library."}</p>
         {production?.needsAttention && <p className="feedback warning">Production needs administrator attention. Your order and saved plan remain recorded.</p>}

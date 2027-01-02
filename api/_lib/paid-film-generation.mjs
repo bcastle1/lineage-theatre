@@ -3,7 +3,7 @@ import { isIP } from "node:net";
 import { list } from "@vercel/blob";
 import { digest, readRecord, writeRecord, userPath } from "./auth.mjs";
 import { isOwner, accessStatusForUser } from "./access.mjs";
-import { filmProduction } from "./film-production.mjs";
+import { filmProduction, requireOpenProduction } from "./film-production.mjs";
 import { hostedCheckout } from "./hosted-checkout.mjs";
 import { createMagicLightClient } from "./magiclight-client.mjs";
 
@@ -115,14 +115,14 @@ export function createPaidFilmGenerationService({ read = readRecord, write = wri
     }
     return previous;
   }
-  function view(value) {
+  function view(value, retired = false) {
     if (!value) return null;
     const stalled = value.status === "submitting" && now() - Date.parse(value.submittedAt) >= 300_000;
     const unresolved = !value.taskId && (value.status === "uncertain" || stalled);
     return { id: value.id, preparedId: value.id, manifestHash: value.manifestHash, filmId: value.filmId, orderId: value.orderId,
       status: stalled ? "uncertain" : value.status, submittedAt: value.submittedAt, ...(value.checkedAt ? { checkedAt: value.checkedAt } : {}),
       ...(value.diagnostic ? { diagnostic: privateFailure(value.diagnostic) } : {}),
-      ...(unresolved ? { recovery: canReplace(value)
+      ...(unresolved && !retired ? { recovery: canReplace(value)
         ? { kind: "replacement-available", canRetry: true, expectedChangeId: value.changeId }
         : { kind: "provider-review-required", canRetry: false } } : {}),
       elapsedSeconds: Math.max(0, Math.floor((now() - Date.parse(value.submittedAt)) / 1000)), estimateAvailable: false };
@@ -168,7 +168,7 @@ export function createPaidFilmGenerationService({ read = readRecord, write = wri
     exact(input, ["preparedId"]); await owner(actor);
     const job = await plan(actor, input.preparedId), previous = await saved(actor, input.preparedId);
     if (previous && (previous.value.manifestHash !== job.manifestHash || previous.value.filmId !== job.filmId)) throw conflict();
-    await owner(actor); return view(previous?.value);
+    await owner(actor); return view(previous?.value, job.ownerTestRetirement);
   }
   async function submit(actor, input, replacing = false) {
     exact(input, replacing ? ["preparedId", "orderId", "consent", "expectedChangeId", "acknowledgePossibleDuplicate"] : ["preparedId", "orderId", "consent"]);
@@ -176,6 +176,7 @@ export function createPaidFilmGenerationService({ read = readRecord, write = wri
     if (replacing && (input.acknowledgePossibleDuplicate !== true || !UUID.test(input.expectedChangeId || ""))) throw invalid();
     await owner(actor);
     const job = await plan(actor, input.preparedId);
+    requireOpenProduction(job);
     let previous = await saved(actor, input.preparedId);
     if (replacing && (!canReplace(previous?.value) || previous.value.changeId !== input.expectedChangeId)) throw conflict();
     if (previous) {
@@ -190,10 +191,11 @@ export function createPaidFilmGenerationService({ read = readRecord, write = wri
     try { checked = await checkPayment(actor, { orderId: input.orderId }); } catch { throw unpaid(); }
     await paid(actor, job, input.orderId, checked); await owner(actor);
     const currentJob = await plan(actor, job.id);
+    requireOpenProduction(currentJob);
     if (currentJob.manifestHash !== job.manifestHash || currentJob.status !== "prepared") throw conflict();
     let replacement = {};
     if (replacing) {
-      await bound(actor, previous);
+      requireOpenProduction(await bound(actor, previous));
       const priorAttemptPath = `production/generation-attempt-history/${digest(actor.email)}/${job.id}/${previous.value.changeId}.json`;
       const priorAttemptHash = digest(JSON.stringify(previous.value));
       // Preserve the exact original before replacing its current pointer. This
@@ -213,8 +215,8 @@ export function createPaidFilmGenerationService({ read = readRecord, write = wri
       if (winner && winner.value.orderId === input.orderId && winner.value.manifestHash === job.manifestHash) { await owner(actor); return view(winner.value); }
       throw error;
     }
-    await bound(actor, previous);
     await paid(actor, job, input.orderId, checked); await owner(actor);
+    requireOpenProduction(await bound(actor, previous));
     if (configuration().fingerprint !== config.fingerprint) throw conflict();
     let result;
     try {
@@ -236,8 +238,10 @@ export function createPaidFilmGenerationService({ read = readRecord, write = wri
     exact(input, ["preparedId"]); await owner(actor);
     let previous = await saved(actor, input.preparedId);
     if (!previous) { await plan(actor, input.preparedId); await owner(actor); return null; }
-    await bound(actor, previous);
-    if (!previous.value.taskId || ["verifying", "failed"].includes(previous.value.status)) { await owner(actor); return view(previous.value); }
+    const job = await bound(actor, previous);
+    if (job.ownerTestRetirement || !previous.value.taskId || ["verifying", "failed"].includes(previous.value.status)) {
+      await owner(actor); return view(previous.value, job.ownerTestRetirement);
+    }
     const config = configuration();
     if (config.fingerprint !== previous.value.keyFingerprint) throw conflict();
     let update = { checkedAt: new Date(now()).toISOString(), diagnostic: undefined };

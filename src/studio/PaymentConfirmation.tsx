@@ -98,7 +98,7 @@ export default function PaymentConfirmation({ orderId, visible, productionAvaila
         : pending ? <p>We’re checking this invoice with QuickBooks. If you’ve submitted payment, you can stay on this page. {production?.artifactReady
           ? "Your finished film opens automatically once payment is confirmed." : "Once payment is confirmed, you can follow your film here."}</p>
           : order ? <p>{paymentStatusMessage(order)}</p> : <p>We verify your saved order before confirming a purchase. Opening this page does not charge you.</p>}
-      {order && <FilmProductionProgress filmKey={order.preparedId} paid={paid} paymentPending={pending}
+      {order && production?.status !== "retired" && <FilmProductionProgress filmKey={order.preparedId} paid={paid} paymentPending={pending}
         studioFunded={production?.deliveryFlow === "render-before-payment-v1"} ready={ready || (!paid && production?.artifactReady === true)} available={productionAvailable} status={production?.status}
         completedShots={production?.completedShots} shotCount={production?.shotCount} progress={production?.progress}
         needsAttention={production?.needsAttention} workerReady={production?.workerReady} message={production?.message} />}
@@ -111,7 +111,7 @@ export default function PaymentConfirmation({ orderId, visible, productionAvaila
         <a className="text-button payment-confirmation-help" href={`mailto:admin@brocotech.ai?subject=${encodeURIComponent(`Lineage Theatre payment ${orderId}`)}`}>Get help</a>
       </div>
       {ready && film?.mediaUrl && <video controls preload="metadata" src={film.mediaUrl} aria-label="Your finished paid film" />}
-      {paid && <p className="field-note">Your payment and saved film stay in your account. Watch and download become available here and in your film library when the finished video is verified.</p>}
+      {paid && production?.status !== "retired" && <p className="field-note">Your payment and saved film stay in your account. Watch and download become available here and in your film library when the finished video is verified.</p>}
     </>}
     {!orderId && <a className="button secondary" href="#library">Open film library</a>}
   </section>;

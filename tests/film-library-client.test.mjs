@@ -88,6 +88,22 @@ test("paid and queued films stay distinct from watchable media", () => {
   assert.equal(helpers.paymentLabel({ ...paid.payments[0], status: "awaiting-payment", receiptAvailable: false }), "Payment pending");
   assert.equal(helpers.paymentLabel({ ...paid.payments[0], requiresReview: true }), "Payment needs review");
 });
+test("retired tests keep the paid amount and receipt without progress, resumption or a playback promise", async () => {
+  const { LibraryFilmStatus } = await libraryComponents();
+  const saved = entry({ libraryState: "trash", production: { ...entry().production, status: "retired" } });
+  const value = helpers.normalizeLibraryEntry(saved);
+  assert.equal(helpers.libraryGenerationOrder(value), null);
+  assert.equal(helpers.libraryRefreshDelay([value]), 60_000);
+  assert.equal(helpers.libraryCanWatch(value), false);
+  const html = renderToStaticMarkup(React.createElement(LibraryFilmStatus, { entry: value, productionAvailable: true, generationAttemptAllowed: true }));
+  assert.match(html, /Test order retired/);
+  assert.match(html, /Paid.*3\.30/);
+  assert.match(html, /Download original payment receipt/);
+  assert.doesNotMatch(html, /see progress|start|resume|production needs|attempt|watch|retry|progressbar/i);
+  assert.throws(() => helpers.normalizeLibraryEntry({ ...saved, kind: "upload" }));
+  assert.throws(() => helpers.normalizeLibraryEntry({ ...saved, production: { ...saved.production, needsAttention: true } }));
+});
+
 test("watch and download require exact same-origin paths bound to the ready version", () => {
   const ready = entry({ production: { status: "completed", completedShots: 12, shotCount: 12, mediaReady: true, needsAttention: false } });
   ready.mediaUrl = helpers.libraryMediaUrl(ready); ready.downloadUrl = helpers.libraryMediaUrl(ready, true);

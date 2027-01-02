@@ -28,7 +28,7 @@ const text = (value: unknown, max = 500): value is string => typeof value === "s
 const count = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0;
 const date = (value: unknown): value is string => typeof value === "string" && Number.isFinite(Date.parse(value));
 const states: LibraryView[] = ["active", "archived", "trash"];
-const productionStates = ["prepared", "queued", "submitting", "processing", "uncertain", "failed", "completed", "uploaded"];
+const productionStates = ["prepared", "queued", "submitting", "processing", "uncertain", "failed", "completed", "uploaded", "retired"];
 const paymentStates = ["submitting", "awaiting-payment", "captured", "declined", "uncertain", "refund-pending", "partially-refunded", "refunded"];
 const invalid = () => new Error("Your saved film information could not be verified. Refresh the library before continuing.");
 export const libraryKey = (entry: Pick<LibraryEntry, "kind" | "id">) => `${entry.kind}:${entry.id}`;
@@ -48,7 +48,7 @@ export function libraryCanWatch(entry: LibraryEntry): boolean {
     && entry.mediaUrl === libraryMediaUrl(entry) && entry.downloadUrl === libraryMediaUrl(entry, true);
 }
 export function libraryGenerationOrder(entry: LibraryEntry): LibraryPayment | null {
-  if (entry.kind !== "plan" || !entry.manifestHash || libraryCanWatch(entry)) return null;
+  if (entry.kind !== "plan" || !entry.manifestHash || entry.production.status === "retired" || libraryCanWatch(entry)) return null;
   const paid = entry.payments.filter(payment => payment.status === "captured" && !payment.sandbox && !payment.requiresReview
     && payment.refundedCents === 0 && payment.receiptAvailable);
   return paid.length === 1 ? paid[0] : null;
@@ -65,6 +65,8 @@ export function normalizeLibraryEntry(value: unknown): LibraryEntry {
     || !Number.isFinite(value.durationSeconds) || Number(value.durationSeconds) < 0 || Number(value.durationSeconds) > 14400
     || !date(value.createdAt) || !date(value.updatedAt) || !states.includes(value.libraryState as LibraryView) || !count(value.revision)
     || !object(value.production) || !productionStates.includes(String(value.production.status))
+    || value.production.status === "retired" && (value.kind !== "plan" || value.production.mediaReady || value.production.needsAttention
+      || value.production.completedShots !== 0 || value.production.deliveryFlow !== undefined || value.coverage !== undefined)
     || !count(value.production.completedShots) || !count(value.production.shotCount)
     || value.production.completedShots > value.production.shotCount
     || typeof value.production.mediaReady !== "boolean" || typeof value.production.needsAttention !== "boolean"
@@ -237,6 +239,7 @@ export function paymentLabel(payment: LibraryPayment): string {
   return labels[payment.status] || "Payment status unavailable";
 }
 export function productionLabel(entry: LibraryEntry): string {
+  if (entry.production.status === "retired") return "Test order retired";
   if (libraryCanWatch(entry)) return "Ready to watch";
   if (libraryPaymentPending(entry)) return "Film finished";
   const stage = libraryProgressStage(entry);

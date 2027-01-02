@@ -34,7 +34,7 @@ export function createAutomaticProduction({ read = readRecord, write = writeReco
     const actor = (await read(userPath(order.customerEmail)))?.value;
     if (!actor || actor.email !== order.customerEmail || actor.mustChangePassword || accessStatusForUser(actor) !== "approved") return null;
     const job = (await read(`production/jobs/${digest(actor.email)}/${order.preparedId}.json`))?.value;
-    if (!job || job.id !== order.preparedId || job.mode !== "customer" || job.status === "failed" || job.ownerHash !== digest(actor.email)
+    if (!job || job.ownerTestRetirement || job.id !== order.preparedId || job.mode !== "customer" || job.status === "failed" || job.ownerHash !== digest(actor.email)
       || job.filmId !== order.filmId || job.manifestHash !== order.manifestHash
       || !job.manifest || digest(JSON.stringify(job.manifest)) !== order.manifestHash) return null;
     return { order, actor };

@@ -29,6 +29,18 @@ function fixture(eager = false) {
     failQueue: value => { fail = value; } };
 }
 
+test("owner retirement stops both automatic scheduling and a pending handoff", async () => {
+  for (const pending of [false, true]) {
+    const f = fixture(), path = `production/jobs/${digest(email)}/${preparedId}.json`;
+    if (pending) await f.service.schedule({ id });
+    f.seed(path, { ...(await f.read(path)).value, ownerTestRetirement: { version: 1 } });
+    assert.deepEqual(await f.service.schedule({ id }), { state: "skipped" });
+    await f.service.run();
+    assert.equal(f.calls.length, 0);
+    if (!pending) assert.equal(await f.read(automaticProductionPath(id)), null);
+  }
+});
+
 test("confirmed consenting customer payment is durable and queues without a browser", async () => {
   const f = fixture(); assert.deepEqual(await f.service.schedule({ id }), { state: "pending" });
   assert.equal(f.calls.length, 0);

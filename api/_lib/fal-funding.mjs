@@ -1,6 +1,7 @@
 import { list } from '@vercel/blob';
 import { randomUUID } from 'node:crypto';
 import { digest, readRecord, writeRecord } from './auth.mjs';
+import { OWNER_EMAIL } from './access.mjs';
 
 export const FAL_FUNDING_PATH = 'production/fal/funding-reservations-v1.json';
 export const cutawayFundingId = originalFundingId => digest(`prerender-cutaway-funding:${originalFundingId}`);
@@ -14,6 +15,7 @@ const identityFields = ['orderId', 'ownerHash', 'preparedId', 'manifestHash', 'q
 const sameIdentity = (a, b) => identityFields.every(field => a[field] === b[field]);
 const same = (a, b) => sameIdentity(a, b) && a.maximumCostCents === b.maximumCostCents;
 const releasePath = entry => `production/fal/funding-releases/${entry.orderId}/${entry.quoteId}.json`;
+const retirementKind = 'retired-owner-test-order';
 
 async function boundedJson(response) {
   requireValue(response.body);
@@ -133,6 +135,36 @@ export function createFalFunding({ env = process.env, read = readRecord, write =
       const receipt = (await read(releasePath(entry)))?.value;
       return releaseMatches(receipt, entry) && receipt.releaseId === fence.releaseId && receipt.releasedAt === fence.releasedAt;
     } catch { return false; }
+  }
+  // Only the private, owner-approved close of an unstarted test can suppress
+  // import of its paid order. The payment stays captured and cannot be reused.
+  async function retiredTest(entry, jobRecord) {
+    const job = jobRecord.value, marker = job.ownerTestRetirement;
+    if (entry.ownerHash !== digest(OWNER_EMAIL) || job.ownerHash !== entry.ownerHash
+      || job.id !== entry.preparedId || job.manifestHash !== entry.manifestHash
+      || !job.manifest || digest(JSON.stringify(job.manifest)) !== entry.manifestHash
+      || job.status !== 'prepared' || job.media || job.lease || job.provider || job.authorization
+      || !job.shots?.length || !job.shots.every(shot => shot.status === 'prepared')
+      || marker.version !== 1 || !HASH.test(marker.receiptHash || '')) return null;
+    const orderPath = `payments/orders/${entry.orderId}.json`, receiptPath = releasePath(entry);
+    const [sale, release] = await Promise.all([read(orderPath), read(receiptPath)]);
+    const order = sale?.value, receipt = release?.value;
+    if (!jobRecord.etag || !sale?.etag || !release?.etag || !order || !receipt
+      || order.customerEmail !== OWNER_EMAIL || order.status !== 'captured' || order.refundedCents !== 0
+      || order.merchantBinding?.environment !== 'production' || order.productionConsent || order.deliveryFlow
+      || order.checkoutMethod !== 'quickbooks-hosted-invoice' || order.provider !== 'quickbooks'
+      || !order.invoiceId || !order.capturedAt || order.filmId !== job.filmId || !same(orderEntry(order), entry)
+      || order.id !== digest(OWNER_EMAIL + ':production:' + entry.manifestHash)
+      || receipt.version !== 1 || receipt.kind !== retirementKind || !same(receipt, entry)
+      || receipt.account !== env.FAL_BILLING_ACCOUNT || !HASH.test(receipt.scopeHash || '')
+      || receipt.saleHash !== digest(JSON.stringify([order.invoiceId, order.capturedAt, order.amountCents]))
+      || !Number.isFinite(Date.parse(receipt.retiredAt)) || Date.parse(receipt.retiredAt) > now()
+      || receipt.retiredAt !== marker.retiredAt || digest(JSON.stringify(receipt)) !== marker.receiptHash) return null;
+    return async () => {
+      const paths = [orderPath, receiptPath, `production/jobs/${entry.ownerHash}/${entry.preparedId}.json`];
+      const checked = await Promise.all(paths.map(path => read(path)));
+      requireValue(checked[0]?.etag === sale.etag && checked[1]?.etag === release.etag && checked[2]?.etag === jobRecord.etag);
+    };
   }
   async function completedCorrection(entry) {
     try {
@@ -264,12 +296,19 @@ export function createFalFunding({ env = process.env, read = readRecord, write =
         return { ...entry, createdAt: held?.createdAt || new Date(now()).toISOString() };
       });
       for (const entry of orders.filter(Boolean)) holds.set(entry.orderId, entry);
-      // Only exact completed private films or their verified completed partial
-      // corrections satisfy a commitment. Other commitments remain held.
+      // Keep an existing owner test hold until its explicit ledger close.
+      // Afterwards, a matching retirement prevents the paid order reappearing.
       const completed = await batches([...holds.values()], async entry => {
         // Leave all existing reservations in place. Only exclude fulfilled legacy imports.
         if (pac && ledger.entries.some(prior => prior.orderId === entry.orderId)) return null;
-        const job = (await read(`production/jobs/${entry.ownerHash}/${entry.preparedId}.json`))?.value;
+        const jobRecord = await read(`production/jobs/${entry.ownerHash}/${entry.preparedId}.json`);
+        const job = jobRecord?.value;
+        if (job?.ownerTestRetirement) {
+          requireValue(entry.orderId !== wanted.orderId);
+          if (ledger?.entries.some(prior => prior.orderId === entry.orderId)) return null;
+          const recheck = await retiredTest(entry, jobRecord);
+          return recheck ? { orderId: entry.orderId, recheck } : null;
+        }
         if (job?.status === 'completed' && job.id === entry.preparedId && job.ownerHash === entry.ownerHash
           && job.manifestHash === entry.manifestHash && digest(JSON.stringify(job.manifest)) === entry.manifestHash
           && HASH.test(job.media?.sha256 || '') && job.media.contentType === 'video/mp4'
@@ -286,7 +325,7 @@ export function createFalFunding({ env = process.env, read = readRecord, write =
         && !(await read(releasePath(original))));
       requireValue(!completed.some(value => value?.orderId === wanted.orderId));
       const release = await read(releasePath(wanted));
-      requireValue(pac ? !release : !releaseMatches(release?.value, wanted));
+      requireValue(pac ? !release : !releaseMatches(release?.value, wanted) && release?.value?.kind !== retirementKind);
       const current = holds.get(wanted.orderId);
       requireValue(!current || same(current, wanted));
       holds.set(wanted.orderId, { ...wanted, createdAt: existing?.createdAt || new Date(now()).toISOString() });

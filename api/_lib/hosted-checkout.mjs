@@ -591,7 +591,7 @@ export function createHostedCheckoutService({read=readRecord,write=writeRecord,n
     const plan=await read(planPath),job=plan?.value;
     // A paused assembly resumes the same completed clips. It still needs the
     // existing live payment and saved-budget checks; it never prepares new shots.
-    if(typeof plan?.etag!=="string"||!job||job.id!==preparedId||job.ownerHash!==digest(email)||job.manifestHash!==manifestHash
+    if(typeof plan?.etag!=="string"||!job||job.ownerTestRetirement||job.id!==preparedId||job.ownerHash!==digest(email)||job.manifestHash!==manifestHash
       ||!job.manifest||digest(JSON.stringify(job.manifest))!==manifestHash||job.filmId!==value.filmId||job.manifest.filmId!==value.filmId
       ||!Array.isArray(job.manifest.shots)||!job.manifest.shots.length||!Array.isArray(job.shots)||job.shots.length!==job.manifest.shots.length
       ||job.shots.some((shot,index)=>shot.id!==job.manifest.shots[index].id)||!(saleOnly?["prepared","processing","uncertain","awaiting-assembly","completed","failed"]:["prepared","processing","uncertain","awaiting-assembly"]).includes(job.status)
@@ -611,7 +611,7 @@ export function createHostedCheckoutService({read=readRecord,write=writeRecord,n
       stage="records-recheck";
       const order=await read(path),quote=await read(paidQuotePath),prepared=await read(planPath),settings=await readSettings();
       if(order?.etag!==authorizedRecord.etag||!captured(order?.value)||quote?.etag!==paidQuote.etag
-        ||prepared?.etag!==plan.etag||settings?.etag!==settingsRecord.etag)throw productionUnavailable("RECORDS_CHANGED");
+        ||prepared?.etag!==plan.etag||prepared.value?.ownerTestRetirement||settings?.etag!==settingsRecord.etag)throw productionUnavailable("RECORDS_CHANGED");
       stage="actor-recheck";
       await access(actor);const account=await read(userPath(email));
       if(account?.etag!==actorRecord.etag)throw productionUnavailable("ACTOR_CHANGED");
