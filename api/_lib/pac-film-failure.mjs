@@ -18,6 +18,10 @@ async function receipt(read, provider, identity) {
   return r;
 }
 
+export function falBillingReceipts(job, read) {
+  return Promise.all(job.falBilling.charges.map((_, i) => receipt(read, 'fal', shotIdentity(job, i))));
+}
+
 // The pointer is written BEFORE dispatch. Its exact provider receipt remains
 // authoritative even if the worker dies immediately after a safety rejection.
 export function sceneGuard({ owner, read, write }) {
@@ -110,34 +114,42 @@ const credits = (r, i, all) => typeof r?.requestId === 'string'
 export async function failureReport(job, detail, uncertain, { read, falCharges }) {
   const { sceneNumber, phase } = detail;
   const scene = Number.isInteger(sceneNumber) && sceneNumber >= 1 && sceneNumber <= job.scenes.length ? sceneNumber : null;
-  const expected = phase === 'preflight' ? 0 : scene ?? job.scenes.length;
+  const preparing = job.provider === 'fal' && phase === 'preparation';
+  const expected = phase === 'preflight' ? 0 : preparing ? (scene ?? 1) - 1 : scene ?? job.scenes.length;
   // Worker recovery refreshes clips from the beginning. A later scene can
   // already have a bill even if the first download now fails.
-  const scan = expected && job.attempts > 1 ? job.scenes.length : expected;
+  const scan = (expected || preparing) && job.attempts > 1 ? job.scenes.length : expected;
   let unreadable = false;
   const receipts = await Promise.all(Array.from({ length: scan }, async (_, i) => {
     try { return await receipt(read, job.provider, shotIdentity(job, i)); }
     catch { unreadable = true; return null; }
   }));
-  while (receipts.length > expected && !receipts.at(-1)) receipts.pop();
+  while (receipts.length > expected && !receipts.at(-1) && !unreadable) receipts.pop();
   const reason = category(receipts[scene - 1], detail, uncertain);
   const runway = job.provider === 'runway-kling-4';
-  const amounts = runway ? receipts.map(credits)
-    : await falCharges?.(receipts).catch(() => null) ?? receipts.map(() => null);
+  let amounts = runway ? receipts.map(credits) : receipts.map(() => null);
+  if (!runway && receipts.length) {
+    try {
+      const events = await falCharges?.(receipts);
+      if (Array.isArray(events) && events.length === receipts.length)
+        amounts = receipts.map((_, i) => Number.isSafeInteger(events[i]) && events[i] >= 0 ? events[i] : null);
+    } catch { /* Save the failure even when billing is offline. */ }
+  }
   if (scene && reason === 'duplicate' && expected) amounts[scene - 1] = 0;
   const known = amounts.filter(valid);
   const subtotal = known.reduce((sum, n) => sum + n, 0);
   return { scene, reason, unit: runway ? 'credits' : 'nanoUSD',
+    ...(!runway && { falBilling: { version: 1, charges: amounts } }),
     sceneCharge: phase === 'preflight' ? 0 : amounts[scene - 1] ?? null,
     totalCharge: !unreadable && known.length === receipts.length ? subtotal : null,
     knownCharge: known.length ? subtotal : null };
 }
 
-export function failureMessage(job) {
+export function failureMessage(job, { includeCharges = true } = {}) {
   const f = job.failure;
-  if (!f || !Object.hasOwn(messages, f.reason)) return (job.uncertain
+  if (typeof f?.reason !== 'string' || !Object.hasOwn(messages, f.reason)) return (job.uncertain
     ? 'Provider outcome needs reconciliation. Do not resubmit.' : 'A shot failed. No replacement was requested.')
-    + ' Actual charges unknown.';
+    + (includeCharges ? ' Actual charges unknown.' : '');
   const runway = job.provider === 'runway-kling-4';
   function amount(value) {
     if (!valid(value) || f.unit !== (runway ? 'credits' : 'nanoUSD')) return 'unknown';
@@ -152,6 +164,7 @@ export function failureMessage(job) {
   const review = ['input','output','policy','duplicate'].includes(f.reason)
     ? ' Review and revise the scene before requesting a fresh quote. Do not retry unchanged.'
     : ' Check the provider record before any new approval. No automatic retry.';
-  return where + messages[f.reason] + charge + ' Film charges so far ' + amount(f.totalCharge) + '.' + partial
+  const billing = includeCharges ? charge + ' Film charges so far ' + amount(f.totalCharge) + '.' + partial : '';
+  return where + messages[f.reason] + billing
     + (job.uncertain ? ' Needs reconciliation. Do not resubmit.' : review);
 }

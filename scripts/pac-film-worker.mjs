@@ -66,7 +66,11 @@ export async function runPacFilmOnce({ env = process.env, service, fetchImpl = f
   service ??= createPacFilmService({ env, fetchImpl });
   const ready = await service.heartbeat();
   const job = ready.length ? await service.claim(ready) : null;
-  if (!job) return { status: 'idle' };
+  if (!job) {
+    try { await service.reconcileBilling?.(); }
+    catch { console.warn('Private film billing check deferred.'); }
+    return { status: 'idle' };
+  }
 
   const lease = new AbortController();
   const { signal } = lease;

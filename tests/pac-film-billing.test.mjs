@@ -3,12 +3,25 @@ import assert from 'node:assert/strict';
 import { ROUTED_ENDPOINTS } from '../api/_lib/fal-client.mjs';
 import { falSceneCharges } from '../api/_lib/pac-film-billing.mjs';
 
-const env = { PAC_FILM_FAL_BILLING_KEY: 'offline-billing', PAC_FILM_FAL_KEY: 'offline-generation' };
+const env = { PAC_FILM_FAL_EVENTS_KEY: 'offline-events', PAC_FILM_FAL_BILLING_KEY: 'offline-balance',
+  PAC_FILM_FAL_KEY: 'offline-generation' };
 const receipt = i => ({ identity: i.toString(16).padStart(64, '0'), requestId: 'request-' + i,
   endpoint: ROUTED_ENDPOINTS[i % 4], state: i % 2 ? 'failed' : 'completed' });
 const event = (i, nanos) => ({ request_id: receipt(i).requestId, endpoint_id: receipt(i).endpoint,
   cost_estimate_nano_usd: nanos, cost_total: nanos / 1e9 });
 const page = (events, extra) => Response.json({ billing_events: events, next_cursor: null, has_more: false, ...extra });
+
+test('delayed lookup includes the earliest dispatch even after the default 24-hour window', async () => {
+  const input = [2, 1].map(i => ({ ...receipt(i), createdAt: '2025-01-0' + i + 'T00:05:00Z' }));
+  let params;
+  const result = await falSceneCharges(input, { env, fetchImpl: async url => {
+    params = new URL(url).searchParams;
+    return page([event(1, 1), event(2, 2)]);
+  } });
+  assert.equal(params.get('start'), '2025-01-01T00:00:00.000Z');
+  assert.equal(params.get('end'), '2025-03-31T00:00:00.000Z');
+  assert.deepEqual(result, [2, 1]);
+});
 
 test('one restricted billing GET matches terminal requests in scene order and preserves free and sub-cent events', async () => {
   const calls = [];
@@ -23,7 +36,7 @@ test('one restricted billing GET matches terminal requests in scene order and pr
   const [c] = calls;
   assert.equal(c.url.origin + c.url.pathname, 'https://api.fal.ai/v1/models/billing-events');
   assert.deepEqual(Object.fromEntries(c.url.searchParams), { limit: '30', request_id: 'request-0,request-1,request-2,request-3' });
-  assert.equal(c.headers.Authorization, 'Key offline-billing');
+  assert.equal(c.headers.Authorization, 'Key offline-events');
   assert.equal(c.method, 'GET');
   assert.equal(c.redirect, 'error');
   assert.equal(c.cache, 'no-store');
@@ -35,14 +48,15 @@ test('unsupported, blocked, malformed and ambiguous receipts cannot send an acco
   let calls = 0;
   const fetchImpl = async () => { calls++; return page([]); };
   const a = receipt(1);
-  const bad = [null, ...['uncertain', 'processing', 'queued', 'submitting'].map(state => ({ ...a, state })),
+  const bad = [null, ...['uncertain', 'processing', 'queued'].map(state => ({ ...a, state, requestId: null })),
+    ...['submitting', 'awaiting-authorization', 'other'].map(state => ({ ...a, state })),
     { ...a, blockedBy: {} }, { ...a, requestId: undefined }, { ...a, requestId: 'request-1,request-2' },
     { ...a, identity: 'invalid' }, { ...a, endpoint: 'invalid' }];
   for (const records of [[], ...bad.map(r => [r]), [a, a], [a, { ...receipt(2), identity: a.identity }],
     [a, { ...receipt(2), requestId: a.requestId }], Array.from({ length: 31 }, (_, i) => receipt(i))])
     assert.deepEqual(await falSceneCharges(records, { env, fetchImpl }), Array(records.length).fill(null));
   for (const key of [undefined, '', 'a\nb'])
-    assert.deepEqual(await falSceneCharges([a], { env: { ...env, PAC_FILM_FAL_BILLING_KEY: key }, fetchImpl }), [null]);
+    assert.deepEqual(await falSceneCharges([a], { env: { ...env, PAC_FILM_FAL_EVENTS_KEY: key }, fetchImpl }), [null]);
   assert.equal(calls, 0);
 });
 
