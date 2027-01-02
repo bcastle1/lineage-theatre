@@ -9,7 +9,9 @@ Configure these server-only values in the production web checkout runtime:
 - `FAL_BILLING_KEY`: a separate fal key with only `billing:usage:read`.
 - `FAL_BILLING_ACCOUNT`: the exact `username` returned by the billing endpoint for the account that owns the production generation keys.
 
-The account must be verified during installation. A key for a different account is rejected even when it has sufficient credit. This read-only key cannot add credit or authorize generation. Keep `FAL_KLING_KEY` separate. The billing key is not needed for quoting, worker execution, payment reconciliation, existing invoice reads, or the explicitly authorized operator canary.
+The account must be verified during installation. A key for a different account is rejected even when it has sufficient credit. This read-only key cannot add credit or authorize generation. Keep `FAL_KLING_KEY` separate. Customer production does not require the billing key for quoting, worker execution, payment reconciliation, existing invoice reads, or the explicitly authorized operator canary.
+
+The [private PAC worker](PAC-FILM.md#choosing-the-falai-account) uses its own `PAC_FILM_FAL_BILLING_KEY` setting to check credit before quotes and paid shots. In shared mode its reservations count against the same ledger. Leave any uncertain PAC hold in place until the provider outcome is reconciled.
 
 The guard reads `GET https://api.fal.ai/v1/account/billing?expand=credits` using `Authorization: Key …`. It requires the configured username, USD and a finite nonnegative numeric `credits.current_balance`. Available cents are rounded down. Missing configuration, redirects, failed requests, malformed responses and oversized responses fail closed. The request has a 15-second timeout and a 64 KiB response limit.
 
