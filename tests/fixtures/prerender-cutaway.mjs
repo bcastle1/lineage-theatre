@@ -58,6 +58,7 @@ export async function cutawayFixture(project = fictionalOperatorProject(), { eng
   seed(policyPath, { version: 1, ...policy, endpoint, sourceIdentity: originalIdentity, sourceInputHash: sourceHash, sourceRequestId });
   const env = { QUICKBOOKS_ENVIRONMENT: 'production', LINEAGE_PAYMENT_ACCESS: 'approved', FAL_BILLING_ACCOUNT: 'studio', FAL_BILLING_KEY: 'test' };
   const funding = createFalFunding({ read, write, now, env, listBlobs: async () => ({ blobs: [], hasMore: false }),
+    headBlob: async pathname => ({ pathname, size: 1024, contentType: 'video/mp4' }),
     fetchImpl: async () => Response.json({ username: 'studio', credits: { currency: 'USD', current_balance: balance } }) });
   const original = { orderId: grant.fundingId, customerEmail: email, preparedId: id, manifestHash, quoteId: grant.quoteId, maximumCostCents: cost };
   await funding.reserve(original);

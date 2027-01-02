@@ -202,7 +202,8 @@ export function createPacFilmService({ env = process.env, read = readRecord, wri
     }
     match(job.id === key && job.owner === owner && job.provider === provider && job.quoteId === quoteId
       && job.maxCostCents === maxCostCents && hash(planFor(job)) === grant.planHash);
-    await index(job);
+    // A replayed start must not prune a completed job awaiting a worker-only release.
+    if (active(job)) await index(job);
     return view(job);
   }
   async function execute(actor, { action, provider, input }) {
@@ -247,7 +248,7 @@ export function createPacFilmService({ env = process.env, read = readRecord, wri
     const considered = new Set();
     for (const key of pending) {
       const stored = await load(key);
-      if (!active(stored)) { await index(stored); continue; }
+      if (!active(stored)) { await settle(stored); continue; }
       if (!ready.includes(stored.provider) || considered.has(stored.provider)) continue;
       considered.add(stored.provider);
       const next = await update(jobPath(key), job => {
@@ -298,13 +299,31 @@ export function createPacFilmService({ env = process.env, read = readRecord, wri
         return (await reference(sourceId, grant.photos[sourceId])).dataUrl;
       } });
   }
+  async function settle(job) {
+    // The pending index is also the retry queue. A failed release or interrupted
+    // cleanup leaves a completed film here, never eligible for another render.
+    if (job.falReleaseProof) {
+      try {
+        match(job.provider === 'fal' && job.id === jobKey(job) && job.consent === true && job.progress === 100);
+        const held = reservation(job);
+        match(job.falReleaseProof === hash([held, verifiedMedia(job)]));
+        match(await providers.sharedFunding?.releasePac(held) === true);
+      } catch {
+        console.warn('Completed private fal film release pending. The worker will retry.');
+        return;
+      }
+    }
+    await index(job);
+  }
   async function finish(job, details) {
     const saved = await update(jobPath(job.id), current => {
       owns(current, job);
       return { ...current, ...details, claim: null, leaseUntil: null, finishedAt: date() };
     });
-    // A completed job is authoritative even if the next worker must prune the queue.
-    try { await index(saved); } catch {}
+    try {
+      if (saved.falReleaseProof) match(hash(await load(job.id, job.provider)) === hash(saved));
+      await settle(saved);
+    } catch { /* The next worker pass reads the authoritative job again. */ }
   }
   async function complete(job, output, report) {
     const current = await load(job.id, job.provider);
@@ -334,13 +353,10 @@ export function createPacFilmService({ env = process.env, read = readRecord, wri
       }
       match(bytes === sizeBytes && checksum.digest('hex') === sha256);
     } finally { await saved?.stream?.cancel?.().catch(() => {}); }
-    await finish(job, { status: 'completed', progress: 100, media });
-    // Only a fully read-back MP4 and a durable completed job can retire this hold.
-    // A conflict must never turn a completed film into another paid attempt.
-    if (current.provider === 'fal' && providers.sharedFunding) {
-      try { await providers.sharedFunding.releasePac(reservation(current)); }
-      catch { console.warn('Completed private fal film needs funding reconciliation.'); }
-    }
+    // Persist the binding only after the entire immutable upload passed readback.
+    const proof = current.provider === 'fal' && providers.sharedFunding
+      ? { falReleaseProof: hash([reservation(current), media]) } : {};
+    await finish(job, { status: 'completed', progress: 100, media, ...proof });
   }
   async function failed(job, uncertain) {
     await finish(job, { status: 'failed', uncertain: uncertain === true });

@@ -5,6 +5,7 @@ import { digest, userPath } from "../api/_lib/auth.mjs";
 import { OWNER_EMAIL } from "../api/_lib/access.mjs";
 import { productionJobPath, buildFilmManifest, fictionalOperatorProject } from "../api/_lib/film-production.mjs";
 import { paidFilmGenerationPath } from "../api/_lib/paid-film-generation.mjs";
+import { FAL_FUNDING_PATH } from "../api/_lib/fal-funding.mjs";
 import { createPaidFilmGenerationReviewService, paidFilmReviewPath } from "../api/_lib/paid-film-generation-review.mjs";
 import { requireFinishedFilmPayment, validateStoredProductionMedia } from "../api/_lib/production-media.mjs";
 import { parseRange } from "../api/_lib/archive.mjs";
@@ -61,6 +62,7 @@ function fixture(options = {}) {
     return options.changeBlob ? options.changeBlob(result) : result;
   };
   const service = createPaidFilmGenerationReviewService({ read, write, getBlob, now: () => NOW, ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
+    env: options.env, headBlob: options.headBlob,
     checkPayment: async (actor, input) => { paymentChecks.push(input); await options.duringPayment?.(); return clone(publicOrder); } });
   return { service, records, paths, artifact, job, attempt, order, publicOrder, read, blobReads, paymentChecks, writes,
     review: () => service.review(OWNER, { preparedId: ID }), approve: () => service.approve(OWNER, { preparedId: ID, artifactSha256: SHA, consent: true }),
@@ -99,6 +101,21 @@ test("owner approval verifies original private bytes, current payment and exact 
   assert.equal(validateStoredProductionMedia(saved, OWNER.email).sha256, SHA);
   await requireFinishedFilmPayment({ job: saved, email: OWNER.email, actor: OWNER, read: h.read, now: () => NOW });
   assert.equal((await h.review()).status, "approved"); await h.approve(); assert.equal(h.writes.length, 1);
+});
+
+test("a preview retains the reservation until approval, then replay leaves both receipt and release intact", async () => {
+  const env = { FAL_BILLING_ACCOUNT: "fixture" };
+  const h = fixture({ env, headBlob: async pathname => ({ pathname, size: bytes.length, contentType: "video/mp4" }) });
+  const hold = { orderId: h.order.id, preparedId: ID, ownerHash: h.job.ownerHash, manifestHash: h.job.manifestHash,
+    quoteId: digest("quote"), maximumCostCents: 300, createdAt: AT };
+  h.records.set(FAL_FUNDING_PATH, { etag: "hold", value: { version: 1, revision: 1, account: env.FAL_BILLING_ACCOUNT, entries: [hold] } });
+  await h.review();
+  assert.deepEqual(h.records.get(FAL_FUNDING_PATH).value.entries, [hold]);
+  assert.equal((await h.approve()).status, "approved");
+  assert.deepEqual(h.records.get(FAL_FUNDING_PATH).value.entries, []);
+  await h.approve();
+  assert.deepEqual(h.writes, [h.paths.job, FAL_FUNDING_PATH]);
+  assert.deepEqual(h.records.get(h.paths.order).value, h.order);
 });
 
 test("only current owner with complete session may review, preview or approve", async () => {

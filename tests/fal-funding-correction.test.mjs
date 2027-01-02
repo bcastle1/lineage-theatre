@@ -49,6 +49,7 @@ function fixture(options = {}) {
     rechecks++; await options.recheck?.(rechecks);
   } };
   const service = createFalFunding({ read, write, env, now: () => NOW,
+    headBlob: async pathname => ({ pathname, size: 1024, contentType: 'video/mp4' }),
     listBlobs: async () => ({ hasMore: false, blobs: [...records.keys()].filter(path => path.startsWith('payments/orders/'))
       .map(pathname => ({ pathname })) }),
     fetchImpl: async () => new Response(JSON.stringify({ username: env.FAL_BILLING_ACCOUNT,
@@ -60,6 +61,20 @@ function fixture(options = {}) {
     } });
   return { service, records, writes, reads, context, seed, rechecks: () => rechecks };
 }
+
+test('a verified partial correction automatically closes only its own original funding', async () => {
+  const h = fixture(), ledger = h.records.get(FAL_FUNDING_PATH).value;
+  const other = { ...ledger.entries[0], orderId: digest('not covered'), quoteId: digest('other') };
+  ledger.entries.unshift(other);
+  const { job } = h.context;
+  assert.equal((await h.service.releaseCompleted({ ...job, id: SOURCE })).released, 0);
+  assert.equal((await h.service.releaseCompleted(job)).released, 1);
+  assert.deepEqual(h.records.get(FAL_FUNDING_PATH).value.entries, [other]);
+  assert.equal(h.writes.length, 1);
+  const stale = fixture({ invalidContext: true });
+  assert.equal((await stale.service.releaseCompleted()).released, 0);
+  assert.equal(stale.writes.length, 0);
+});
 
 test('completed validated partial correction satisfies only its original hold during ordinary admission', async () => {
   const h = fixture(), sourcePath = `production/jobs/${ownerHash}/${SOURCE}.json`, orderPath = `payments/orders/${original.orderId}.json`;

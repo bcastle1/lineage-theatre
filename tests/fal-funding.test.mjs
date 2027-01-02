@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { digest } from '../api/_lib/auth.mjs';
 import { OWNER_EMAIL } from '../api/_lib/access.mjs';
-import { createFalFunding, FAL_FUNDING_PATH, readFalCreditCents } from '../api/_lib/fal-funding.mjs';
+import { createFalFunding, cutawayFundingId, FAL_FUNDING_PATH, readFalCreditCents, releaseCompletedFilm } from '../api/_lib/fal-funding.mjs';
 
 const env = { FAL_BILLING_KEY: 'synthetic-billing-only-key', FAL_BILLING_ACCOUNT: 'fictional-account' };
 const now = Date.parse('2026-10-20T12:00:00Z');
@@ -32,7 +32,7 @@ function fixture(options = {}) {
   const listBlobs = options.listBlobs || (async () => ({ hasMore: false,
     blobs: [...records.keys()].filter(path => path.startsWith('payments/orders/')).map(pathname => ({ pathname })) }));
   const fetchImpl = async (url, init) => { requests.push({ url, init }); return json(billing(balance)); };
-  const dependencies = { read, write, listBlobs, fetchImpl, env: options.env || env, now: () => now };
+  const dependencies = { read, write, listBlobs, fetchImpl, headBlob: options.headBlob, env: options.env || env, now: options.now || (() => now) };
   const service = createFalFunding(dependencies);
   const order = (value, status = 'awaiting-payment') => {
     seed(`payments/orders/${value.orderId}.json`, { id: value.orderId, customerEmail: value.customerEmail,
@@ -47,9 +47,121 @@ function fixture(options = {}) {
         pathname: `production/media/${ownerHash}/${value.preparedId}/${sha256}.mp4` } });
     return path;
   };
-  return { service, seed, read, records, writes, requests, order, completed,
+  return { service, seed, read, records, writes, requests, order, completed, dependencies,
     peer: () => createFalFunding(dependencies), balance: value => { balance = value; } };
 }
+
+function completedFixture(options = {}) {
+  const main = input('completed', 600), other = input('other', 100);
+  const hold = ({ customerEmail, ...fields }) => ({ ...fields, ownerHash: digest(customerEmail), createdAt: new Date(now).toISOString() });
+  const extra = { ...main, orderId: cutawayFundingId(main.orderId), quoteId: digest('cutaway'), maximumCostCents: 210 };
+  const h = fixture({ headBlob: async pathname => ({ pathname, contentType: 'video/mp4', size: 1024 }), ...options });
+  const ledger = { version: 1, account: env.FAL_BILLING_ACCOUNT, revision: 10, entries: [main, other, extra].map(hold) };
+  h.seed(FAL_FUNDING_PATH, ledger);
+  const path = h.completed(main, 'completed'), job = h.records.get(path).value;
+  Object.assign(job.media, { sizeBytes: 1024, durationSeconds: 30 });
+  return { ...h, job, path, main, ledger };
+}
+
+test('verified completion frees only its own studio and cutaway holds together without a checkout', async () => {
+  const h = completedFixture();
+  h.order(h.main, 'captured');
+  const before = structuredClone(h.records);
+  assert.deepEqual(await releaseCompletedFilm(h.job, h.dependencies), { released: 2 });
+  assert.deepEqual(await h.service.releaseCompleted(h.job), { released: 0 });
+  const saved = (await h.read(FAL_FUNDING_PATH)).value;
+  assert.deepEqual(saved.entries, [h.ledger.entries[1]]);
+  assert.equal(saved.revision, 11);
+  assert.equal(saved.recentCompletions.length, 2);
+  assert.ok(saved.recentCompletions.every(x => x.revision === 11 && x.mediaHash === h.job.media.sha256));
+  assert.equal(h.requests.length, 0);
+  assert.equal(h.writes.length, 1);
+  for (const [path, record] of before) if (path !== FAL_FUNDING_PATH) assert.deepEqual(await h.read(path), record);
+  await h.service.reserve(input('next', 500));
+  assert.deepEqual((await h.read(FAL_FUNDING_PATH)).value.recentCompletions, saved.recentCompletions);
+  assert.ok(!(await h.read(FAL_FUNDING_PATH)).value.entries.some(x => x.preparedId === h.main.preparedId));
+});
+
+test('a release needs the durable, exact completed plan, validated private media and a matching callback', async () => {
+  for (const change of [
+    h => { h.job.status = 'awaiting-assembly'; }, h => { h.job.status = 'uncertain'; },
+    h => { h.job.status = 'failed'; }, h => { h.job.finishingFailure = { state: 'attention' }; },
+    h => { h.job.manifest.shots = []; }, h => { h.job.ownerHash = digest('different owner'); },
+    h => { h.job.media.pathname = 'archive/unrelated.mp4'; }, h => { h.job.id = input('other').preparedId; },
+    h => { h.job.media.contentType = 'video/webm'; }, h => { h.job.media.sizeBytes = 1023; },
+    h => { h.records.delete(h.path); }, h => { h.job = { ...h.job, media: { sha256: digest('stale callback') } }; },
+    h => { h.records.get(FAL_FUNDING_PATH).value.account = 'different-account'; },
+  ]) {
+    const h = completedFixture();
+    change(h);
+    assert.equal((await releaseCompletedFilm(h.job, h.dependencies)).released, 0);
+    assert.equal(h.writes.length, 0);
+  }
+});
+
+test('checkout shares the storage check and cannot reuse a completed hold during a storage outage', async () => {
+  let checks = 0;
+  const h = completedFixture({ headBlob: async () => { checks++; throw Error('offline'); } });
+  await h.service.reserve(input('unrelated', 50));
+  assert.equal(checks, 1);
+  await failure(h.service.reserve(h.main));
+  assert.equal(h.writes.length, 1);
+  assert.equal((await h.read(FAL_FUNDING_PATH)).value.entries.length, 4);
+});
+
+test('private storage outage and a failed ledger write retain funds until a background retry, without submitting work', async () => {
+  let offline = true, locked = true;
+  const h = completedFixture({ headBlob: async pathname => {
+    if (offline) throw Error('offline');
+    return { pathname, size: 1024, contentType: 'video/mp4' };
+  }, beforeWrite: () => { if (locked) throw Error('locked'); } });
+  assert.equal((await h.service.releaseCompleted(h.job)).released, 0);
+  offline = false;
+  assert.equal((await releaseCompletedFilm(h.job, h.dependencies)).pending, true);
+  assert.equal(h.writes.length, 0);
+  locked = false;
+  assert.equal((await h.peer().releaseCompleted()).released, 2);
+  assert.deepEqual((await h.read(FAL_FUNDING_PATH)).value.entries, [h.ledger.entries[1]]);
+  assert.equal(h.requests.length, 0);
+});
+
+test('concurrent callbacks and a lost acknowledgement produce one committed release', async () => {
+  const h = completedFixture({ afterWrite: () => { throw Error('response lost'); } });
+  await Promise.all([h.service.releaseCompleted(h.job), h.peer().releaseCompleted()]);
+  assert.equal(h.writes.length, 1);
+  assert.equal((await h.read(FAL_FUNDING_PATH)).value.recentCompletions.length, 2);
+});
+
+test('a replacement hold with the same order ID and a changed job during verification remain protected', async () => {
+  let change = true;
+  const h = completedFixture({ beforeWrite: () => {
+    if (!change) return;
+    change = false;
+    h.seed(FAL_FUNDING_PATH, { ...h.ledger, revision: 11, entries: [{ ...h.ledger.entries[0], quoteId: digest('replacement') }] });
+  } });
+  assert.equal((await h.service.releaseCompleted(h.job)).released, 0);
+  assert.equal(h.writes.length, 0);
+  const changed = completedFixture({ headBlob: async pathname => {
+    changed.seed(changed.path, { ...changed.job, status: 'failed' });
+    return { pathname, contentType: 'video/mp4', size: 1024 };
+  } });
+  await failure(changed.service.releaseCompleted(changed.job));
+  assert.equal(changed.writes.length, 0);
+});
+
+test('a minute sweep rotates beyond older unfinished films and never releases private PAC jobs', async () => {
+  let minute = 0;
+  const h = completedFixture({ now: () => minute * 60_000 });
+  const pac = { ...h.ledger.entries[0], quoteId: digest('private job') };
+  pac.orderId = digest('pac-film-funding-v1:' + pac.quoteId);
+  const others = Array.from({ length: 8 }, (_, i) => ({ ...h.ledger.entries[1],
+    orderId: digest('other-' + i), preparedId: input('other-' + i).preparedId }));
+  h.seed(FAL_FUNDING_PATH, { ...h.ledger, entries: [pac, ...others, h.ledger.entries[0]] });
+  assert.equal((await h.service.releaseCompleted()).released, 0);
+  minute++;
+  assert.equal((await h.service.releaseCompleted()).released, 1);
+  assert.deepEqual((await h.read(FAL_FUNDING_PATH)).value.entries, [pac, ...others]);
+});
 
 function retiredFixture(h, customerEmail = OWNER_EMAIL) {
   const manifest = { shots: [{ id: 'pilot' }] }, ownerHash = digest(customerEmail);

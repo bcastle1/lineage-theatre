@@ -6,6 +6,7 @@ import { falRequestPath, FAL_MODELS } from '../api/_lib/fal-client.mjs';
 import { preRenderPath } from '../api/_lib/film-prerender.mjs';
 import { validatePrerenderCutaway } from '../api/_lib/prerender-cutaway.mjs';
 import { cutawayFixture as fixture } from './fixtures/prerender-cutaway.mjs';
+import { nativeSpeechReceipt } from './fixtures/paced-speech.mjs';
 
 test('one supplemental reservation on concurrent or resumed claims, original price remains fixed', async () => {
   const h = await fixture();
@@ -64,7 +65,9 @@ test('completed clip provenance survives hold retirement and rejects substituted
   h.seed(falRequestPath(input.operationIdentity),{identity:input.operationIdentity,state:'completed',endpoint:FAL_MODELS.seedanceText,
     inputHash:input.inputHash,requestId:'separate-output',result:{video:{url,file_size:1024}}});
   const sha256=digest('whole film');
-  job.status='completed';job.media={sha256,contentType:'video/mp4',pathname:`production/media/${job.ownerHash}/${job.id}/${sha256}.mp4`};
+  job.status='completed';job.media={sha256,contentType:'video/mp4',sizeBytes:1024,durationSeconds:30,
+    pathname:`production/media/${job.ownerHash}/${job.id}/${sha256}.mp4`};
+  job.audioReview = nativeSpeechReceipt(job.manifest,job.manifestHash,sha256);
   h.seed(h.jobPath,job);
   await h.funding.reserve({...h.original,orderId:digest('next order'),preparedId:'22222222-2222-4222-8222-222222222222',manifestHash:digest('next')});
   assert.equal((await h.read(FAL_FUNDING_PATH)).value.entries.length,1);

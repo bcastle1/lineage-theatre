@@ -29,6 +29,7 @@ async function completedSuccessor() {
 }
 function funding(h, onBalance) {
   return createFalFunding({ read: h.read, write: h.write, env: h.env, now: h.now,
+    headBlob: async pathname => ({ pathname, size: 1024, contentType: 'video/mp4' }),
     listBlobs: async () => ({ hasMore: false, blobs: [...h.records.keys()].filter(path => path.startsWith('payments/orders/'))
       .map(pathname => ({ pathname })) }),
     fetchImpl: async () => {

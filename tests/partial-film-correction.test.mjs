@@ -134,12 +134,18 @@ test('ordinary admission retires the source hold only after the actual validated
     durationSeconds: 24, pathname: `production/media/${digest(h.email)}/${h.targetId}/${mediaHash}.mp4` };
   h.mutate(h.jobPath(h.targetId), job => { job.authorization = auth; job.status = 'completed'; job.shots.forEach(shot => { shot.status = 'completed'; }); job.media = media; });
   const originalBefore = await h.read(h.jobPath(h.source.id)), orderBefore = await h.read(`payments/orders/${h.orderId}.json`);
+  const checked = [];
   const funding = createFalFunding({ read: h.read, write: h.write, now: h.now, env: h.env,
+    headBlob: async pathname => {
+      checked.push(pathname);
+      return { pathname: media.pathname, size: media.sizeBytes, contentType: media.contentType };
+    },
     listBlobs: async () => ({ hasMore: false, blobs: [{ pathname: `payments/orders/${h.orderId}.json` }] }),
     fetchImpl: async () => Response.json({ username: h.env.FAL_BILLING_ACCOUNT, credits: { currency: 'USD', current_balance: 10 } }) });
   const next = { customerEmail: 'fictional-next@example.invalid', orderId: digest('next'), quoteId: digest('next-quote'),
     preparedId: '99999999-9999-4999-8999-999999999999', manifestHash: digest('next-manifest'), maximumCostCents: 500 };
   await funding.reserve(next);
+  assert.deepEqual(checked, [media.pathname]);
   assert.deepEqual((await h.read(FAL_FUNDING_PATH)).value.entries.map(row => row.orderId), [next.orderId]);
   assert.deepEqual(await h.read(h.jobPath(h.source.id)), originalBefore); assert.deepEqual(await h.read(`payments/orders/${h.orderId}.json`), orderBefore);
 });

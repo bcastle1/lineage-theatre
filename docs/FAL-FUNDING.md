@@ -2,6 +2,16 @@
 
 New production invoices require enough existing fal credit for the saved film and every outstanding reserved production budget. Pricing remains available when funding is unavailable. The customer receives a generic, retryable production availability message; balances, billing responses and credentials are never returned.
 
+## Automatic release on completion
+
+Lineage checks the reservation immediately after saving a verified final film, including approved review deliveries. It reads the private job again, matches the owner, preparation and manifest, validates the playback record and confirms the stored MP4 path, size and type. A conditional ledger update releases that film's main and supplemental reservations together. A verified partial correction may close only its linked original reservation. The latest 64 releases are recorded in the private ledger with the order and quote references, amount, timestamp and revision.
+
+If a worker stops after saving a film or a write fails, the authenticated payment reconciliation task retries every minute in rotating groups of up to eight plans. It uses the outstanding holds themselves as its retry list. No new invoice, customer notification, provider submission or browser session is required for release. A completed film awaiting purchase still requires payment for playback. Its original grant, unpaid-film limit, saved files and payment history are unchanged.
+
+PAC uses its own verified upload and pending queue. A completed shared fal job stays pending for release only until the exact reservation is gone. Repeated callbacks or a lost response cannot issue a second render. Runway jobs do not use this ledger.
+
+An unfinished plan, an uncertain submission or a different film with a similar name does not count as completion. A separately uploaded edition on another plan needs an explicit link or a reviewed retirement before its predecessor can release funds. Repeated verification warnings should be investigated against the stored job and private media.
+
 ## Retiring a paid owner test
 
 Retirement closes production on a prepared owner test. The captured order, its original invoice, receipt, and any historical attempt stay intact. Moving an item to Trash alone never retires an order. A retired film cannot be started, retried or used for correction coverage.
