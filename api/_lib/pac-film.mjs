@@ -9,6 +9,7 @@ import { seedanceSpokenWords } from './seedance-pacing.mjs';
 import { createPacProviders, models, priceFilm } from './pac-film-providers.mjs';
 import { failureMessage, failureReport, falBillingReceipts, sceneGuard, shotIdentity } from './pac-film-failure.mjs';
 import { falItemizedMessage } from './pac-film-itemization.mjs';
+import { archivePath, archivedFilms } from './pac-film-archive.mjs';
 
 const id = s => typeof s === 'string' && /^[0-9a-f]{64}$/.test(s);
 const uuid = s => typeof s === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(s);
@@ -229,6 +230,9 @@ export function createPacFilmService({ env = process.env, read = readRecord, wri
     if (active(job)) await index(job);
     return view(job);
   }
+  async function historyReceipts(provider) {
+    return archivedFilms((await read(archivePath(owner)))?.value, owner, provider);
+  }
   async function execute(actor, { action, provider, input }) {
     account(actor);
     check(typeof provider === 'string' && Object.hasOwn(models, provider));
@@ -241,13 +245,22 @@ export function createPacFilmService({ env = process.env, read = readRecord, wri
     }
     if (action === 'history') {
       fields(input, []);
-      const keys = (await read(indexPath))?.value.recent[provider] || [];
+      const [indexRecord, receipts] = await Promise.all([read(indexPath), historyReceipts(provider)]);
+      const keys = indexRecord?.value.recent[provider] || [];
       const jobs = await Promise.all(keys.slice(0, 10).map(async key => view(await load(key, provider))));
-      return { ...result, jobs, limit: 10, truncated: keys.length > 10 };
+      const combined = [...jobs, ...receipts.filter(r => !keys.includes(r.id))];
+      if (receipts.length) combined.sort((a,b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+      return { ...result, jobs: combined.slice(0, 10), limit: 10, truncated: keys.length > 10 || combined.length > 10 };
     }
     if (action === 'status') {
       fields(input, ['id']);
-      return { ...result, ...view(await load(input.id, provider)) };
+      try { return { ...result, ...view(await load(input.id, provider)) }; }
+      catch (error) {
+        if (error.code !== 'PAC_FILM_NOT_FOUND') throw error;
+        const receipt = (await historyReceipts(provider)).find(r => r.id === input.id);
+        if (!receipt) throw error;
+        return { ...result, ...receipt };
+      }
     }
     check(action === 'start' || action === 'quote');
     fields(input, action === 'start' ? [...planKeys, 'quoteId', 'consent', 'maxCostCents'] : planKeys);

@@ -21,7 +21,9 @@ Status and history read saved amounts. Each idle worker pass can check one due f
 
 Lineage checks the private account, provider, normalized generation prompt and image content before saving a quote, accepting a start and processing a queued plan. A conditional claim links each scene to its provider receipt before dispatch. An active or uncertain submission blocks a second dispatch. After a moderation rejection, changing the title, request ID, duration, whitespace or photo library ID cannot re-submit the same content. Review and revise the affected scene, request a fresh quote and obtain new approval. No provider switch or automatic generation retry occurs.
 
-Only work submitted through this PAC worker is tracked here. Earlier external API Playground tests remain in Runway history. No past jobs are imported or billed again.
+History also includes explicitly imported test film receipts. An archived entry has no approval, estimate, playback link or generation action. Its status is available by the same ID even after it falls outside the ten most recent results. For an edit using earlier footage, the source amounts show what the original shots cost. Count only new generation when totaling across films. Runway receipts are in credits, with a USD equivalent at the historical purchase rate. Provider charges are distinct from customer invoices.
+
+The release operator verifies private exports, the shot sequence, unique provider tasks and posted billing amounts before writing the owner-scoped receipt collection once. Source references are hashes. Status and history never return those references. No archive record enters the render, reservation or payment queues. There is no public import route.
 
 ## Activation after release approval
 
