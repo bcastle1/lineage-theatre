@@ -21,7 +21,15 @@ Keep both feature flags off until the matching PAC Worker, Lineage application a
 | Lineage server | `PAC_FILM_KEY`, an independent 43–128 character base64url secret, distinct from the free preview key |
 | PAC Worker | Matching `LINEAGE_PAC_FILM_KEY`, then `PAC_LINEAGE_FILM_ENABLED=true`. Keep existing signed-in founder authority and encrypted action storage. |
 | Render worker for Runway | `RUNWAYML_API_SECRET` for the intended funded API project. Verify the output hostname against [Runway delivery documentation](https://docs.dev.runwayml.com/assets/outputs/) before pinning any additional hosts in `RUNWAY_ADDITIONAL_MEDIA_HOSTS`. |
-| Render worker for fal | `PAC_FILM_FAL_KEY` scoped to routed generation and pricing, read-only `PAC_FILM_FAL_BILLING_KEY`, `PAC_FILM_FAL_BILLING_ACCOUNT`, and `PAC_FILM_FAL_QUALIFICATION` following [the routed video checks](ROUTED-VIDEO.md). Supply the customer billing **name** in `FAL_BILLING_ACCOUNT` for comparison. Provision both PAC keys on the same dedicated account, separate from customer reservations. |
+| Render worker for fal | `PAC_FILM_FAL_KEY` scoped to routed generation and pricing, read-only `PAC_FILM_FAL_BILLING_KEY`, `PAC_FILM_FAL_BILLING_ACCOUNT`, and `PAC_FILM_FAL_QUALIFICATION` following [the routed video checks](ROUTED-VIDEO.md). Supply the customer billing name in `FAL_BILLING_ACCOUNT` for comparison. Both keys and the four samples must belong to the same qualified account. |
+
+### Choosing the fal.ai account
+
+Leave `PAC_FILM_FAL_FUNDING` unset for a separate funded account. Sharing the Lineage account requires explicit owner approval. On the private render worker only, set `PAC_FILM_FAL_FUNDING=shared-ledger-v1` and use the same billing name and private Blob store as customer production. Use only the restricted routed video and read-only billing credentials. Never copy the entire customer environment. Unknown modes, mismatched accounts and missing or invalid reservation ledgers disable shared access.
+
+Shared quotes exclude every recorded reservation. Use the quoted cents as the requested maximum unless a different maximum is approved. Before the first paid shot the worker checks active orders and reserves the approved maximum in the [customer funding ledger](FAL-FUNDING.md) with a separate PAC identifier. Each later shot must find that same hold and enough funds for all other commitments and the remaining estimate. A new customer order or lower balance can block dispatch after a quote. PAC does not expire orders or release customer funds.
+
+Only a verified MP4 and saved completion allow the worker to remove the PAC hold. Reconcile interrupted, rejected or uncertain jobs and any failed release against provider records before changing a hold. Check the queue before switching funding modes or rolling back. A change of mode requires new quotes. Runway stays the PAC default and uses its own credits.
 
 Run a separate process with `node scripts/pac-film-worker.mjs` on the protected render host. The existing image includes the scripts. Override the image entrypoint with `node` and pass `scripts/pac-film-worker.mjs` as the command, leaving the customer service unchanged. Restrict temporary storage to the worker. The `--once` option can process a real queued job. Use the offline tests for a no-spend check.
 
@@ -36,4 +44,4 @@ Provider availability is independent. Check both via PAC `capabilities`, then tr
 
 To pause new work disable PAC tool exposure first. Reconcile queued or active requests before stopping the worker. Disabling the Lineage flag also disables authenticated playback. Keep job and provider receipts intact across rollback.
 
-Run `node --test tests/pac-film*.test.mjs tests/runway-kling.test.mjs` with FFmpeg and FFprobe installed. The integration test uses synthetic clips and in-memory provider responses. It cannot verify a live account balance, production worker or output quality.
+Run `node --test tests/pac-film*.test.mjs tests/fal-pac-funding.test.mjs tests/fal-funding*.test.mjs tests/runway-kling.test.mjs` with FFmpeg and FFprobe installed. The integration test uses synthetic clips and in-memory provider responses. It cannot verify a live account balance, production worker or output quality.

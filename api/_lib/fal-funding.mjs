@@ -201,20 +201,22 @@ export function createFalFunding({ env = process.env, read = readRecord, write =
       throw unavailable();
     } catch { throw unavailable(); }
   }
-  async function reserveAttempt(input, original) {
+  async function reserveAttempt(input, original, pac) {
     const wanted = entryFor(input);
     requireValue(typeof env.FAL_BILLING_KEY === 'string' && env.FAL_BILLING_KEY.length > 0
       && typeof env.FAL_BILLING_ACCOUNT === 'string' && /^[\w.-]{1,100}$/.test(env.FAL_BILLING_ACCOUNT));
     for (let attempt = 0; attempt < 3; attempt++) {
       const saved = await read(FAL_FUNDING_PATH), ledger = saved?.value;
-      requireValue(!saved || validLedger(saved));
+      if (pac) requirePacLedger(saved);
+      else requireValue(!saved || validLedger(saved));
       const holds = new Map((ledger?.entries || []).map(entry => [entry.orderId, entry]));
       // Immutable receipts remain valid after a newer checkout cycle replaces
       // the unattempted order. They cannot release that newer quote's budget.
-      await batches([...holds.values()], async entry => {
+      if (!pac) await batches([...holds.values()], async entry => {
         if (releaseMatches((await read(releasePath(entry)))?.value, entry)) holds.delete(entry.orderId);
       });
       const existing = holds.get(wanted.orderId);
+      if (pac) requireValue(existing ? same(existing, wanted) : pac.firstShot);
       const paths = [], cursors = new Set();
       let cursor;
       do {
@@ -239,7 +241,11 @@ export function createFalFunding({ env = process.env, read = readRecord, write =
         requireValue(activeStatuses.has(value.status) && value.currency === 'USD');
         const budget = value.providerCostCents ?? value.providerCostEstimateCents;
         const entry = orderEntry(value);
-        if (fundingCycleCanExpire(value, now())) {
+        if (pac) {
+          // PAC may observe a verified release but must never fence or expire a customer order.
+          requireValue(entry.orderId !== wanted.orderId);
+          if (await wasReleased(value)) return null;
+        } else if (fundingCycleCanExpire(value, now())) {
           await releaseExpiredOrder(value.id, value.quoteId);
           if (holds.get(entry.orderId)?.quoteId === entry.quoteId) holds.delete(entry.orderId);
           return null;
@@ -261,6 +267,8 @@ export function createFalFunding({ env = process.env, read = readRecord, write =
       // Only exact completed private films or their verified completed partial
       // corrections satisfy a commitment. Other commitments remain held.
       const completed = await batches([...holds.values()], async entry => {
+        // Leave all existing reservations in place. Only exclude fulfilled legacy imports.
+        if (pac && ledger.entries.some(prior => prior.orderId === entry.orderId)) return null;
         const job = (await read(`production/jobs/${entry.ownerHash}/${entry.preparedId}.json`))?.value;
         if (job?.status === 'completed' && job.id === entry.preparedId && job.ownerHash === entry.ownerHash
           && job.manifestHash === entry.manifestHash && digest(JSON.stringify(job.manifest)) === entry.manifestHash
@@ -277,14 +285,24 @@ export function createFalFunding({ env = process.env, read = readRecord, write =
       if (original) requireValue(same(holds.get(original.orderId) || {}, original)
         && !(await read(releasePath(original))));
       requireValue(!completed.some(value => value?.orderId === wanted.orderId));
-      requireValue(!releaseMatches((await read(releasePath(wanted)))?.value, wanted));
+      const release = await read(releasePath(wanted));
+      requireValue(pac ? !release : !releaseMatches(release?.value, wanted));
       const current = holds.get(wanted.orderId);
       requireValue(!current || same(current, wanted));
       holds.set(wanted.orderId, { ...wanted, createdAt: existing?.createdAt || new Date(now()).toISOString() });
       requireValue(holds.size <= MAX_ORDERS);
-      const required = [...holds.values()].reduce((total, entry) => total + entry.maximumCostCents, 0);
+      const required = [...holds.values()].reduce((total, entry) => total +
+        (pac && !pac.firstShot && entry.orderId === wanted.orderId ? pac.remainingCostCents : entry.maximumCostCents), 0);
       requireValue(Number.isSafeInteger(required) && required <= await readFalCreditCents({ env, fetchImpl }));
       for (const fulfilled of completed) if (fulfilled?.recheck) await fulfilled.recheck();
+      // A retry or later shot may only use the same hold. Never replenish it after provider debits.
+      if (pac && existing) {
+        const confirmed = await read(FAL_FUNDING_PATH);
+        requirePacLedger(confirmed);
+        if (confirmed.etag !== saved.etag) continue;
+        requireValue(same(confirmed.value.entries.find(entry => entry.orderId === wanted.orderId) || {}, wanted));
+        return true;
+      }
       const next = { version: 1, account: env.FAL_BILLING_ACCOUNT, revision: (ledger?.revision || 0) + 1,
         checkedAt: new Date(now()).toISOString(), entries: [...holds.values()].sort((a, b) => a.orderId.localeCompare(b.orderId)) };
       try {
@@ -293,7 +311,7 @@ export function createFalFunding({ env = process.env, read = readRecord, write =
         // ledger version; another writer forces the next full balance check.
         const confirmed = await read(FAL_FUNDING_PATH);
         if (confirmed?.value && digest(JSON.stringify(confirmed.value)) === digest(JSON.stringify(next)))
-          return { recheck: async () => { await reserve(input); return true; } };
+          return pac ? true : { recheck: async () => { await reserve(input); return true; } };
       } catch { /* Conditional conflict: bounded reread, never invoice here. */ }
     }
     throw unavailable();
@@ -316,5 +334,47 @@ export function createFalFunding({ env = process.env, read = readRecord, write =
       return await verifyReservation(input);
     } catch { throw unavailable(); }
   }
-  return { reserve, reserveCutaway, verifyReservation, releaseExpiredOrder, wasReleased };
+  function requirePacLedger(saved) {
+    requireValue(typeof env.FAL_BILLING_ACCOUNT === 'string' && /^[\w.-]{1,100}$/.test(env.FAL_BILLING_ACCOUNT)
+      && validLedger(saved) && saved.etag.length > 0);
+  }
+  function pacInput(input) {
+    requireValue(input && !Object.hasOwn(input, 'orderId') && typeof input.quoteId === 'string' && HASH.test(input.quoteId));
+    return { ...input, orderId: digest('pac-film-funding-v1:' + input.quoteId) };
+  }
+  async function pacAvailableCents(balanceCents) {
+    try {
+      requireValue(Number.isSafeInteger(balanceCents) && balanceCents >= 0);
+      const saved = await read(FAL_FUNDING_PATH);
+      requirePacLedger(saved);
+      return Math.max(0, saved.value.entries.reduce((left, entry) => left - entry.maximumCostCents, balanceCents));
+    } catch { throw unavailable(); }
+  }
+  async function reservePac(input, firstShot, remainingCostCents) {
+    try {
+      requireValue(typeof firstShot === 'boolean' && cents(remainingCostCents) && remainingCostCents <= input.maximumCostCents);
+      return await reserveAttempt(pacInput(input), null, { firstShot, remainingCostCents });
+    } catch { throw unavailable(); }
+  }
+  // The caller verifies durable completed media first. An uncertain render keeps its hold.
+  async function releasePac(input) {
+    try {
+      const wanted = entryFor(pacInput(input));
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const saved = await read(FAL_FUNDING_PATH);
+        requirePacLedger(saved);
+        const ledger = saved.value, held = ledger.entries.find(entry => entry.orderId === wanted.orderId);
+        if (!held) return true;
+        requireValue(same(held, wanted));
+        const next = { ...ledger, revision: ledger.revision + 1,
+          entries: ledger.entries.filter(entry => entry.orderId !== wanted.orderId) };
+        try { await write(FAL_FUNDING_PATH, next, saved.etag); } catch { /* Reconcile a lost response by readback. */ }
+        const confirmed = await read(FAL_FUNDING_PATH);
+        requirePacLedger(confirmed);
+        if (!confirmed.value.entries.some(entry => entry.orderId === wanted.orderId)) return true;
+      }
+      throw unavailable();
+    } catch { throw unavailable(); }
+  }
+  return { reserve, reserveCutaway, verifyReservation, releaseExpiredOrder, wasReleased, pacAvailableCents, reservePac, releasePac };
 }

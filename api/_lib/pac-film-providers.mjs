@@ -1,7 +1,7 @@
 import { digest } from './auth.mjs';
 import { setTimeout as wait } from 'node:timers/promises';
 import { createFalClient, falMediaUrl, falRequestPath, ROUTED_ENDPOINTS } from './fal-client.mjs';
-import { readFalCreditCents } from './fal-funding.mjs';
+import { createFalFunding, readFalCreditCents } from './fal-funding.mjs';
 import { createFalPricing, hybridCostCents } from './fal-pricing.mjs';
 import { actionEndpoint, videoEndpoint, workerRoutingCapability } from './film-engine-routing.mjs';
 import { buildRunwayInput, createRunwayClient, runwayCredits, runwayMediaHosts,
@@ -38,7 +38,7 @@ function sceneInput(provider, scene, photo, identity) {
       bitrate_mode: 'high', ...(photo ? { task: 'reference', seed: parseInt(identity.slice(0, 7), 16) } : {}) } };
 }
 
-export function createPacProviders({ env, read, write, fetchImpl: request = fetch, now }) {
+export function createPacProviders({ env, read, write, fetchImpl: request = fetch, now, listBlobs }) {
   // Only retry safe reads. The clients retain one non-replayable generation claim per shot.
   async function fetchImpl(url, options) {
     if ((options.method ?? 'GET') !== 'GET') return request(url, options);
@@ -54,9 +54,12 @@ export function createPacProviders({ env, read, write, fetchImpl: request = fetc
   const fal = createFalClient({ routedKey: () => env.PAC_FILM_FAL_KEY, submissionEndpoints: ROUTED_ENDPOINTS,
     read, write, fetchImpl, now });
   const pricing = createFalPricing({ key: () => env.PAC_FILM_FAL_KEY, fetchImpl, now });
+  const shared = env.PAC_FILM_FAL_FUNDING === 'shared-ledger-v1';
+  const sharedFunding = shared ? createFalFunding({ read, write, fetchImpl, now, listBlobs,
+    env: { FAL_BILLING_ACCOUNT: env.PAC_FILM_FAL_BILLING_ACCOUNT, FAL_BILLING_KEY: env.PAC_FILM_FAL_BILLING_KEY } }) : null;
 
   // Only this worker sees generation credentials. A key or pricing change invalidates an outstanding quote.
-  async function snapshot(provider) {
+  async function snapshot(provider, { forSubmission = false } = {}) {
     if (provider === 'runway-kling-4') {
       runwayMediaHosts(env);
       return { budgetCents: Math.floor(await runway.balance()),
@@ -65,12 +68,20 @@ export function createPacProviders({ env, read, write, fetchImpl: request = fetc
     const account = env.PAC_FILM_FAL_BILLING_ACCOUNT;
     const config = { FAL_BILLING_KEY: env.PAC_FILM_FAL_BILLING_KEY, FAL_BILLING_ACCOUNT: account,
       FAL_ROUTED_VIDEO_KEY: env.PAC_FILM_FAL_KEY, FILM_ROUTING_QUALIFICATION: env.PAC_FILM_FAL_QUALIFICATION };
-    if (provider !== 'fal' || !account || !env.FAL_BILLING_ACCOUNT || account === env.FAL_BILLING_ACCOUNT
+    if (provider !== 'fal' || !account || !env.FAL_BILLING_ACCOUNT
+      || (env.PAC_FILM_FAL_FUNDING !== undefined && !shared)
+      || shared !== (account === env.FAL_BILLING_ACCOUNT)
       || !workerRoutingCapability(config).engineRoutingVersion) throw invalid();
-    const [budgetCents, live] = await Promise.all([readFalCreditCents({ env: config, fetchImpl }), pricing('hybrid')]);
+    const [balance, live] = await Promise.all([readFalCreditCents({ env: config, fetchImpl }), pricing('hybrid')]);
+    // Quotes exclude all holds. An authorized shot verifies its own reservation
+    // and the remaining costs separately so it never subtracts its hold twice.
+    const budgetCents = shared && !forSubmission ? await sharedFunding.pacAvailableCents(balance) : balance;
     const rates = { videoMicroUsdPerSecond: live.videoMicroUsdPerSecond,
       actionMicroUsdPerSecond: live.actionMicroUsdPerSecond, pricingVersion: live.pricingVersion };
-    return { budgetCents, rates, fingerprint: digest(JSON.stringify([account, rates, env.PAC_FILM_FAL_KEY])) };
+    const binding = [account, rates, env.PAC_FILM_FAL_KEY];
+    if (shared) binding.push('shared-ledger-v1');
+    return { budgetCents, rates, ...(shared ? { sharedFunding: true } : {}),
+      fingerprint: digest(JSON.stringify(binding)) };
   }
 
   async function advance({ provider, identity, scene, getPhoto, authorize }) {
@@ -91,5 +102,5 @@ export function createPacProviders({ env, read, write, fetchImpl: request = fetc
     return { state: 'completed', url: isFal ? falMediaUrl(url) : runwayMediaUrl(url, env) };
   }
 
-  return { snapshot, advance };
+  return { snapshot, advance, sharedFunding };
 }
