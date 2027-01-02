@@ -4,8 +4,10 @@ A signed-in founder can ask a PAC assistant such as Mason to quote a film, revie
 
 | PAC selection | Worker route | Estimate |
 | --- | --- | --- |
-| `fal` (PAC default) | Seedance 2.6 for dialogue or narration, Kling 4.5 Preview for wordless action | Existing reviewed hybrid allowance, with live fal pricing verification |
-| `runway-kling-4` | Runway `kling_4` for every shot | 1080p SDR without video input, 23.5 credits per second, rounded up per shot at one cent per credit |
+| `runway-kling-4` (PAC default) | Runway `kling_4` for every shot | 1080p SDR without video input, 23.5 credits per second, rounded up per shot at one cent per credit |
+| `fal` (on request) | Seedance 2.6 for dialogue or narration, Kling 4.5 Preview for wordless action | Existing reviewed hybrid allowance, with live fal pricing verification |
+
+PAC supplies the default before calling Lineage Theater. The API requires an explicit provider on every request. Keep using `fal` for existing fal.ai quotes, jobs and history. If the selected provider is unavailable, PAC does not switch providers automatically.
 
 The Runway rate is a versioned estimate. Review [Runway pricing](https://docs.dev.runwayml.com/guides/pricing/) before enabling, and update the rate, fingerprint and tests together when prices change. fal token charges can vary. Approval caps apply to the reviewed generation estimates. Neither service controls provider prices, tax, credit purchases or unrelated use of a wallet. The worker never buys credits.
 
