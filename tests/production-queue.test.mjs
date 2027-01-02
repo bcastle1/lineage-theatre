@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { digest, userPath } from "../api/_lib/auth.mjs";
 import { OWNER_EMAIL } from "../api/_lib/access.mjs";
-import { createFilmProductionService, fictionalOperatorProject } from "../api/_lib/film-production.mjs";
+import { createFilmProductionService, fictionalOperatorProject, productionJobPath } from "../api/_lib/film-production.mjs";
 import { createProductionQueue, productionQueuePath } from "../api/_lib/production-queue.mjs";
 import { markFinishingFailure } from "../api/_lib/film-finishing-diagnostics.mjs";
 
@@ -39,6 +39,33 @@ function fixture({ unavailable = false, submitFails = false, account = actor } =
   return { queue, film, records, calls, read, write, dependencies, assemble, advanceTime: () => { time += 400_000; },
     async prepare() { await write(userPath(email), account); return film.prepare({ email, project: fictionalOperatorProject(), preparationConsent: true, idempotencyKey: "queue-test-preparation-001" }); } };
 }
+
+test("retired owner plans cannot be queued or sent directly to an available provider", async () => {
+  const account = { email: OWNER_EMAIL, role: "owner" }, f = fixture({ account });
+  const { id } = await f.prepare(), path = productionJobPath(account.email, id), plan = await f.read(path);
+  await f.write(path, { ...plan.value, ownerTestRetirement: { version: 1 } }, plan.etag);
+  const request = { actor: account, id, orderId };
+  const status = await f.queue.status({ email: account.email, id, orderId });
+  assert.equal(status.status, "retired");
+  assert.equal(status.id, id);
+  assert.equal(status.manifestHash, plan.value.manifestHash);
+  assert.equal(status.shotCount, plan.value.shots.length);
+  assert.equal(status.completedShots, 0);
+  assert.equal(status.preparationOnly, false);
+  assert.equal(status.mediaReady, false);
+  assert.equal(status.needsAttention, false);
+  assert.equal(status.ownerTestRetirement, undefined);
+  await assert.rejects(f.film.quoteForPayment(fictionalOperatorProject(), account, {
+    idempotencyKey: "retired-production-price", preparedId: id }), { code: "PRODUCTION_RETIRED" });
+  await assert.rejects(f.film.quoteForProductionBudget({ email: account.email, preparedId: id,
+    manifestHash: plan.value.manifestHash, environment: "production", budgetCents: 300 }), { code: "PRODUCTION_RETIRED" });
+  await assert.rejects(f.queue.enqueue(request), { code: "PRODUCTION_RETIRED" });
+  await assert.rejects(f.queue.enqueueAutomatic(request), { code: "PRODUCTION_RETIRED" });
+  await assert.rejects(f.film.advance({ email: account.email, id, authorizationReference: orderId }), { code: "PRODUCTION_RETIRED" });
+  assert.equal(await f.read(productionQueuePath(account.email, id)), null);
+  assert.equal(f.calls.submit, 0);
+  assert.equal((await f.read(path)).value.status, "prepared");
+});
 
 test("persisted legacy owner and administrator accounts can queue and process their paid plan", async () => {
   for (const account of [{ email: OWNER_EMAIL, role: "owner" }, { email: "admin@example.invalid", role: "admin" }]) {

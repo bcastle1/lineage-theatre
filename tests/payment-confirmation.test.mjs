@@ -21,6 +21,14 @@ const film = () => ({kind:'plan', id:order().preparedId, filmId:order().filmId, 
   production:{status:'prepared',completedShots:0,shotCount:4,mediaReady:false,needsAttention:false},payments:[order()]});
 const settle = async () => { for(let i=0;i<12;i++) await Promise.resolve(); };
 
+test('the payment link for a retired test keeps receipt access without promising a film', async () => {
+  const saved = film();
+  saved.production.status = 'retired';
+  const entry = await readPaymentFilm(async () => ({ entry: saved }), order());
+  assert.match(paymentProductionSummary(order(), entry), /retired.*receipt/);
+  assert.equal(paidFilmPlaybackLink(order(), entry), null);
+});
+
 test('confirmed payment explains automatic reconciliation only with valid checking progress and no review flag', () => {
   const saved = film(), checking = { ...saved, production: { ...saved.production, status: 'uncertain',
     progress: { version: 1, stage: 'reconciling', timing: 'checking', percent: null, basis: 'confirmed-work',

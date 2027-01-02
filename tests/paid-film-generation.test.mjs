@@ -215,6 +215,40 @@ function replaceInput(h, extras = {}) {
   return { preparedId: ID, orderId: ORDER, consent: true, expectedChangeId: h.stored().changeId,
     acknowledgePossibleDuplicate: true, ...extras };
 }
+test("retirement blocks both an initial submission and replacement of an uncertain owner request", async () => {
+  const first = fixture();
+  first.job.ownerTestRetirement = { version: 1 };
+  await assert.rejects(first.start(), { code: "PRODUCTION_RETIRED" });
+  assert.equal(first.paymentChecks.length, 0);
+  assert.equal(first.submissions.length, 0);
+  assert.equal(first.stored(), undefined);
+
+  const h = fixture({ submit: () => { throw Error("lost response"); } });
+  await h.start();
+  h.advance(300_000);
+  const original = h.stored();
+  h.job.ownerTestRetirement = { version: 1 };
+  await assert.rejects(h.service.replace(OWNER, replaceInput(h)), { code: "PRODUCTION_RETIRED" });
+  assert.equal(h.paymentChecks.length, 1);
+  assert.equal(h.submissions.length, 1);
+  assert.equal((await h.status()).recovery, undefined);
+  assert.equal((await h.check()).recovery, undefined);
+  assert.deepEqual(h.stored(), original);
+});
+
+test("retirement during payment verification or dispatch claim prevents submission", async () => {
+  const duringCheck = fixture({ payment: () => {
+    duringCheck.job.ownerTestRetirement = { version: 1 };
+    return duringCheck.publicOrder;
+  } });
+  await assert.rejects(duringCheck.start(), { code: "PRODUCTION_RETIRED" });
+  assert.equal(duringCheck.stored(), undefined);
+  assert.equal(duringCheck.submissions.length, 0);
+  const duringClaim = fixture({ afterWrite: () => { duringClaim.job.ownerTestRetirement = { version: 1 }; } });
+  await assert.rejects(duringClaim.start(), { code: "PRODUCTION_RETIRED" });
+  assert.equal(duringClaim.submissions.length, 0);
+});
+
 test("one explicit ambiguous replacement preserves the original record, paid identity and screenplay", async () => {
   let calls = 0;
   const h = fixture({ submit: () => { if (++calls === 1) throw new Error("lost response"); return { providerCode: 10000, taskId: TASK }; } });

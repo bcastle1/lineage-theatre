@@ -2,6 +2,16 @@
 
 New production invoices require enough existing fal credit for the saved film and every outstanding reserved production budget. Pricing remains available when funding is unavailable. The customer receives a generic, retryable production availability message; balances, billing responses and credentials are never returned.
 
+## Retiring a paid owner test
+
+Retirement closes production on a prepared owner test. The captured order, its original invoice, receipt, and any historical attempt stay intact. Moving an item to Trash alone never retires an order. A retired film cannot be started, retried or used for correction coverage.
+
+There is no public retirement endpoint. After the owner identifies the tests and approves closing production, verify the exact order and plan, the unstarted shots, and the absence of queued work, active requests or an unreviewed delivery. Reconcile any uncertain earlier attempt before retrying anything. Deploy matching web and worker readers before closing the holds.
+
+Save a private approval record. Conditionally mark each unchanged plan with its retirement timestamp and the digest of its immutable `retired-owner-test-order` receipt at the existing order and quote release path. Verify both records before removing only the approved entries by conditional ledger update. Stop on conflicts and check the saved records before resuming. A partial close must leave the funds protected.
+
+Both PAC and customer funding checks verify the owner, plan, recorded sale, billing account and matching receipt before omitting a retired test from later imports. Missing or inconsistent proof keeps the commitment counted. Verify the original payment receipts, the library status, both funding paths and the refreshed PAC balance after closing the tests.
+
 ## Required configuration
 
 Configure these server-only values in the production web checkout runtime:

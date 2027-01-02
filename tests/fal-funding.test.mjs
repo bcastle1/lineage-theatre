@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { digest } from '../api/_lib/auth.mjs';
+import { OWNER_EMAIL } from '../api/_lib/access.mjs';
 import { createFalFunding, FAL_FUNDING_PATH, readFalCreditCents } from '../api/_lib/fal-funding.mjs';
 
 const env = { FAL_BILLING_KEY: 'synthetic-billing-only-key', FAL_BILLING_ACCOUNT: 'fictional-account' };
@@ -49,6 +50,90 @@ function fixture(options = {}) {
   return { service, seed, read, records, writes, requests, order, completed,
     peer: () => createFalFunding(dependencies), balance: value => { balance = value; } };
 }
+
+function retiredFixture(h, customerEmail = OWNER_EMAIL) {
+  const manifest = { shots: [{ id: 'pilot' }] }, ownerHash = digest(customerEmail);
+  const request = { ...input('pilot', 220), customerEmail };
+  request.orderId = digest(customerEmail + ':production:' + request.manifestHash);
+  const { orderId, preparedId, manifestHash, quoteId, maximumCostCents } = request;
+  const entry = { orderId, preparedId, manifestHash, quoteId, maximumCostCents, ownerHash };
+  const orderPath = 'payments/orders/' + orderId + '.json';
+  const jobPath = 'production/jobs/' + ownerHash + '/' + preparedId + '.json';
+  const releasePath = 'production/fal/funding-releases/' + orderId + '/' + quoteId + '.json';
+  const order = { ...entry, id: orderId, customerEmail, filmId: 'film', status: 'captured', currency: 'USD',
+    providerCostCents: 220, refundedCents: 0, provider: 'quickbooks', merchantBinding: { environment: 'production' },
+    invoiceId: '101', amountCents: 300, capturedAt: '2026-09-24T15:01:00Z', checkoutMethod: 'quickbooks-hosted-invoice' };
+  const retiredAt = new Date(now - 60_000).toISOString();
+  const receipt = { ...entry, version: 1, kind: 'retired-owner-test-order', scopeHash: digest('private approval'),
+    account: env.FAL_BILLING_ACCOUNT, retiredAt, saleHash: digest(JSON.stringify([order.invoiceId, order.capturedAt, order.amountCents])) };
+  const job = { id: preparedId, ownerHash, manifest, manifestHash, filmId: order.filmId, status: 'prepared',
+    shots: [{ status: 'prepared' }], ownerTestRetirement: { version: 1, retiredAt, receiptHash: digest(JSON.stringify(receipt)) } };
+  h.seed(orderPath, order); h.seed(releasePath, receipt); h.seed(jobPath, job);
+  const ledger = { version: 1, account: env.FAL_BILLING_ACCOUNT, revision: 4, entries: [] };
+  h.seed(FAL_FUNDING_PATH, ledger);
+  return { orderPath, releasePath, jobPath, request, entry, job, receipt, order, ledger };
+}
+
+test('both funding paths skip a closed owner test, preserve unrelated commitments and keep the paid receipt', async () => {
+  for (const pac of [true, false]) {
+    const h = fixture(), f = retiredFixture(h);
+    const other = input('other', 300), next = input('new', 700);
+    h.order(other, 'captured');
+    if (pac) { delete next.orderId; await h.service.reservePac(next, true, 700); }
+    else await h.service.reserve(next);
+    const entries = (await h.read(FAL_FUNDING_PATH)).value.entries;
+    assert.deepEqual(entries.map(x => x.maximumCostCents).sort(), [300, 700]);
+    assert.ok(entries.some(x => x.orderId === other.orderId));
+    assert.deepEqual((await h.read(f.orderPath)).value, f.order);
+    assert.equal(await h.service.wasReleased(f.order), false, 'not an expired invoice');
+    await failure(h.service.reserve(f.request));
+    await failure(h.service.verifyReservation(f.request));
+    assert.deepEqual(h.writes.map(w => w.path), [FAL_FUNDING_PATH]);
+  }
+});
+
+test('pending retirement cannot spend or silently release a hold before the explicit ledger close', async () => {
+  const h = fixture(), f = retiredFixture(h);
+  h.seed(FAL_FUNDING_PATH, { ...f.ledger, entries: [{ ...f.entry, createdAt: f.order.capturedAt }] });
+  await failure(h.service.verifyReservation(f.request));
+  await failure(h.service.reserve(f.request));
+  await h.service.reserve(input('another', 100));
+  assert.equal(await h.service.pacAvailableCents(1000), 680);
+  h.records.delete(f.jobPath);
+  await failure(h.service.reserve(f.request));
+});
+
+test('ordinary customers and missing, stale or mismatched retirement evidence never reduce a paid commitment', async () => {
+  for (const change of [
+    (h, f) => h.records.delete(f.releasePath),
+    (h, f) => h.seed(f.releasePath, { ...f.receipt, maximumCostCents: 1 }),
+    (h, f) => h.seed(f.orderPath, { ...f.order, invoiceId: '102' }),
+    (h, f) => h.seed(f.orderPath, { ...f.order, productionConsent: true }),
+    (h, f) => h.seed(f.jobPath, { ...f.job, ownerTestRetirement: null }),
+    (h, f) => h.seed(f.jobPath, { ...f.job, status: 'processing' }),
+    (h, f) => h.seed(f.jobPath, { ...f.job, manifest: { shots: [] } }),
+    (h, f) => h.seed(f.jobPath, { ...f.job, shots: [{ status: 'submitted' }] }),
+    'customer',
+  ]) {
+    const h = fixture(), f = retiredFixture(h, change === 'customer' ? 'customer@example.invalid' : OWNER_EMAIL);
+    if (typeof change === 'function') change(h, f);
+    await failure(h.service.reserve(input('new', 781)));
+    assert.equal(h.writes.length, 0);
+  }
+});
+
+test('a concurrent change to the retirement, plan or payment stops admission before the ledger write', async () => {
+  for (const field of ['orderPath', 'jobPath', 'releasePath']) {
+    let reads = 0, f;
+    const h = fixture({ beforeRead(path) {
+      if (path === f[field] && ++reads === (field === 'orderPath' ? 3 : 2)) h.records.delete(path);
+    } });
+    f = retiredFixture(h);
+    const next = input('new', 800); delete next.orderId;
+    await failure(h.service.reservePac(next, true, 800));
+    assert.equal(h.writes.length, 0);
+  }
+});
 
 test('billing uses only the fixed account endpoint and rounds available cents down', async () => {
   let request;

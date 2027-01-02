@@ -121,6 +121,26 @@ test("server library recovers a paid saved plan without browser storage and excl
   assert.equal(h.reads.some(path => path.startsWith("payments/") && !path.startsWith("payments/orders/")), false);
 });
 
+test("retired owner tests preserve payment history in Trash and after restore without checking past attempts", async () => {
+  const h = fixture(), actor = { ...account(OWNER_EMAIL), role: "owner" };
+  h.put(userPath(OWNER_EMAIL), actor);
+  const job = h.plan(1, { email: OWNER_EMAIL }), order = h.payment(job, { email: OWNER_EMAIL });
+  h.put(productionJobPath(OWNER_EMAIL, job.id), { ...job, ownerTestRetirement: { version: 1, retiredAt: TIME, receiptHash: "e".repeat(64) } });
+  const address = { kind: "plan", id: job.id };
+  await h.service.organize(actor, { ...address, action: "trash", expectedRevision: 0 });
+  const trash = await h.service.list(actor, { view: "trash" });
+  const restored = await h.service.organize(actor, { ...address, action: "restore", expectedRevision: 1 });
+  for (const entry of [trash.entries[0], restored.entry, (await h.service.detail(actor, address)).entry]) {
+    assert.deepEqual(entry.production, { status: "retired", completedShots: 0, shotCount: job.shots.length, mediaReady: false, needsAttention: false });
+    assert.equal(entry.payments[0].id, order.id);
+    assert.equal(entry.payments[0].status, "captured");
+    assert.equal(entry.payments[0].receiptAvailable, true);
+    assert.doesNotMatch(JSON.stringify(entry), /receiptHash|PRIVATE_PROCESSOR_CHARGE|ownerTestRetirement/);
+  }
+  assert.deepEqual(h.records.get(`payments/orders/${order.id}.json`).value, order);
+  assert.equal(h.reads.some(path => /^production\/(generation-attempts|queue|automatic-starts)\//.test(path)), false);
+});
+
 test("library distinguishes automatic reconciliation from a manual hold using the exact saved queue binding", async () => {
   const h = fixture(), job = h.plan(1, { status: "uncertain" }), order = h.payment(job);
   const path = `production/queue/${digest(EMAIL)}/${job.id}.json`;

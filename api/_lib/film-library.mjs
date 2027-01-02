@@ -121,7 +121,11 @@ export function createFilmLibraryService({ read = readRecord, write = writeRecor
     const value = supplied || await resource(actor, kind, id);
     const metadata = await state(actor.email, kind, id);
     let production, payments = [], mediaReady = false, coverage;
-    if (kind === "plan") {
+    if (kind === "plan" && value.status === "prepared" && value.ownerTestRetirement && isOwner(actor)) {
+      // Retired test orders retain their original receipts. Historical attempts no longer describe active work.
+      payments = await paymentSummaries(actor.email, value);
+      production = { status: "retired", completedShots: 0, shotCount: value.shots.length, mediaReady: false, needsAttention: false };
+    } else if (kind === "plan") {
       const queue = (await read(`production/queue/${digest(actor.email)}/${id}.json`))?.value;
       const ticket = queue?.email === actor.email && queue.id === id && queue.manifestHash === value.manifestHash ? queue : null;
       payments = await paymentSummaries(actor.email, value);

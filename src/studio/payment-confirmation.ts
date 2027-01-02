@@ -108,6 +108,7 @@ export function watchPaymentConfirmation({ id, request, onOrder, onPaid, onError
 export function paymentProductionSummary(order: FilmOrder | null, film: LibraryEntry | null, available?: boolean) {
   if (!confirmedFilmPayment(order)) return "We are waiting for confirmed payment before showing production progress.";
   if (!film) return "Payment received. We are checking your saved film's production status.";
+  if (film.production.status === "retired") return "This test order was retired. The saved plan and original payment receipt remain available in your library.";
   if (libraryCanWatch(film)) return "Your finished film is ready to watch and download.";
   if (!film.production.needsAttention && film.production.status === "uncertain"
     && normalizeFilmProgress(film.production.progress)?.stage === "reconciling")

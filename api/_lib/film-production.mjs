@@ -33,6 +33,11 @@ export const MAGICLIGHT_GAPS = Object.freeze([
 export class FilmProductionError extends Error {
   constructor(message, status = 400, code = "INVALID_PRODUCTION_REQUEST") { super(message); this.status = status; this.code = code; }
 }
+export const RETIRED_TEST_MESSAGE = "Production for this test order was retired. Its payment history is saved.";
+export function requireOpenProduction(job) {
+  if (job.ownerTestRetirement)
+    throw new FilmProductionError(RETIRED_TEST_MESSAGE, 409, "PRODUCTION_RETIRED");
+}
 const unavailable = () => new FilmProductionError("Film production is not available yet. You can continue preparing your screenplay.", 503, "PRODUCTION_UNAVAILABLE");
 const authorizationRequired = () => new FilmProductionError("Production authorization needs confirmation before this film can begin.", 409, "PRODUCTION_AUTHORIZATION_REQUIRED");
 const authorizationExpired = () => new FilmProductionError("Production authorization expired before submission. The studio will refresh it automatically.", 409, "PRODUCTION_GRANT_EXPIRED");
@@ -305,6 +310,7 @@ export function createFilmProductionService(dependencies = {}) {
       : customerJob((await get(actor?.email, preparedId)).value);
     const record = await get(actor.email, prepared.id);
     const job = record.value;
+    requireOpenProduction(job);
     // Compare edits using the saved plan's recipe. A newly introduced planning
     // version must not make an unchanged historical screenplay look edited.
     const comparisonOptions = adapter.model === "kling" && job.manifest.productionPlan?.provider === "kling"
@@ -332,6 +338,7 @@ export function createFilmProductionService(dependencies = {}) {
     if (environment !== adapter.environment || typeof manifestHash !== "string" || !HASH.test(manifestHash)
       || !Number.isSafeInteger(budgetCents) || budgetCents < 1 || budgetCents > 100_000_000) throw unavailable();
     const record = await get(email, preparedId), job = record.value;
+    requireOpenProduction(job);
     if (job.id !== preparedId || job.manifestHash !== manifestHash || hash(job.manifest) !== manifestHash
       || job.filmId !== job.manifest.filmId || !Array.isArray(job.manifest.shots) || !job.manifest.shots.length
       || !Array.isArray(job.shots) || job.shots.length !== job.manifest.shots.length
@@ -391,6 +398,7 @@ export function createFilmProductionService(dependencies = {}) {
     email = owner(email);
     let record = await get(email, id);
     let job = clone(record.value);
+    requireOpenProduction(job);
     let runAdapter = adapter;
     if (!job.provider && adapter.id === "fal" && adapter.model === "seedance" && job.manifest.productionPlan?.provider !== "seedance")
       throw new FilmProductionError("This earlier film plan needs review before starting production.", 409, "PRODUCTION_PROVIDER_MISMATCH");

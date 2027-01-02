@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { list } from "@vercel/blob";
 import { digest, readRecord, writeRecord, userPath } from "./auth.mjs";
 import { accessStatusForUser } from "./access.mjs";
-import { filmProduction, productionJobPath, FilmProductionError } from "./film-production.mjs";
+import { filmProduction, productionJobPath, FilmProductionError, requireOpenProduction, RETIRED_TEST_MESSAGE } from "./film-production.mjs";
 import { payments } from "./payments.mjs";
 import { createProductionProgress } from "./production-progress.mjs";
 import { heartbeatSupports } from "./worker-models.mjs";
@@ -70,6 +70,7 @@ export function createProductionQueue({ read = readRecord, write = writeRecord, 
     const path = productionQueuePath(actor.email, id);
     await currentAccount(actor.email);
     const job = await film.getPrepared({ email: actor.email, id });
+    requireOpenProduction(job);
     const old = await read(path);
     if (old) {
       if (old.value.email !== actor.email || old.value.id !== id || old.value.orderId !== orderId || old.value.manifestHash !== job.manifestHash)
@@ -113,6 +114,7 @@ export function createProductionQueue({ read = readRecord, write = writeRecord, 
     const path = productionQueuePath(actor.email, id);
     await currentAccount(actor.email);
     const job = await film.getPrepared({ email: actor.email, id });
+    requireOpenProduction(job);
     const order = (await read(`payments/orders/${orderId}.json`))?.value;
     const paidAt = typeof order?.capturedAt === "string" ? Date.parse(order.capturedAt) : NaN;
     const consentAt = typeof order?.productionConsentAt === "string" ? Date.parse(order.productionConsentAt) : NaN;
@@ -149,9 +151,11 @@ export function createProductionQueue({ read = readRecord, write = writeRecord, 
   }
   async function status({ email, id, orderId }) {
     const job = await film.status({ email, id });
+    const saved = await film.getPrepared({ email, id });
+    if (saved.ownerTestRetirement) return { ...job, status: "retired", preparationOnly: false,
+      mediaReady: false, needsAttention: false, issues: [], message: RETIRED_TEST_MESSAGE };
     const ticket = await read(productionQueuePath(email, id));
     const validTicket = ticket?.value.email === email && ticket.value.id === id && ticket.value.manifestHash === job.manifestHash ? ticket.value : null;
-    const saved = await film.getPrepared({ email, id });
     const reference = HEX.test(orderId || "") ? orderId : HEX.test(validTicket?.orderId || "") ? validTicket.orderId : null;
     const automatic = reference ? (await read(`${automaticPrefix}${reference}.json`))?.value : null;
     const validAutomatic = automatic?.version === 1 && automatic.id === reference && automatic.email === email
