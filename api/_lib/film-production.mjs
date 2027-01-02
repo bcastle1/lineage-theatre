@@ -9,6 +9,7 @@ import { createProductionProgress, productionTimingProfile } from "./production-
 import { falProductionAdapter, falAdapterForSavedProvider } from "./fal-production.mjs";
 import { cutawayIdFor } from "./fal-policy-cutaway.mjs";
 import { falRequestPath } from "./fal-client.mjs";
+import { releaseCompletedFilm } from "./fal-funding.mjs";
 import { pendingPolicyOriginal, remainingInsertShot } from "./prerender-originals.mjs";
 import { heartbeatSupports } from "./worker-models.mjs";
 import { referencesReady } from "./film-visual-references.mjs";
@@ -748,10 +749,12 @@ export function createFilmProductionService(dependencies = {}) {
   async function acceptAssembly({ email, id, manifestHash, artifact, stillOwned = async () => true }) {
     if (typeof dependencies.verifyAssembledMedia !== "function") throw unavailable();
     const record = await get(email, id), job = clone(record.value);
-    if (job.status === "completed" && job.manifestHash === manifestHash) {
+    async function completed() {
+      await releaseCompletedFilm(job, { read, write, now, env: dependencies.env, headBlob: dependencies.headBlob });
       try { await progress.record(job); } catch { /* Timing cannot block delivery. */ }
       return customerJob(job);
     }
+    if (job.status === "completed" && job.manifestHash === manifestHash) return completed();
     if (job.status !== "awaiting-assembly" || job.manifestHash !== manifestHash) throw new FilmProductionError("This film is not ready for assembly.", 409, "ASSEMBLY_NOT_READY");
     const verified = await dependencies.verifyAssembledMedia({ email: owner(email), id, manifestHash, artifact, manifest: clone(job.manifest) });
     // Verification can stream a large private artifact. Recheck the worker's
@@ -778,8 +781,7 @@ export function createFilmProductionService(dependencies = {}) {
     job.status = "completed";
     job.completedAt = stamp();
     await save(productionJobPath(email, id), job, record.etag);
-    try { await progress.record(job); } catch { /* Timing cannot block delivery. */ }
-    return customerJob(job);
+    return completed();
   }
   return {
     prepare, prepareOperatorTest, quoteForPayment, quoteForProductionBudget, advance, advanceUnsubmittedOriginal,

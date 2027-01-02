@@ -10,6 +10,7 @@ import { requireFinishedFilmPayment } from "./production-media.mjs";
 import { hostedCheckout } from "./hosted-checkout.mjs";
 import { verifiedMediaProfile } from "./media-profile.mjs";
 import { parseRange } from "./archive.mjs";
+import { releaseCompletedFilm } from "./fal-funding.mjs";
 
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const HASH = /^[a-f0-9]{64}$/;
@@ -43,7 +44,7 @@ function blobMatches(blob, artifact, range) {
     && [null, "identity"].includes(blob.headers?.get("content-encoding")));
 }
 
-export function createPaidFilmGenerationReviewService({ read = readRecord, write = writeRecord, getBlob = get,
+export function createPaidFilmGenerationReviewService({ read = readRecord, write = writeRecord, getBlob = get, headBlob, env = process.env,
   checkPayment = (actor, input) => hostedCheckout.check(actor, input), now = Date.now, timeoutMs = 45_000 } = {}) {
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120_000) throw invalid();
   async function stored(path) { try { return await read(path); } catch { throw unavailable(); } }
@@ -169,7 +170,10 @@ export function createPaidFilmGenerationReviewService({ read = readRecord, write
       || checked.currency !== "USD" || checked.receiptAvailable !== true || checked.amountCents !== checkedOrder?.amountCents) throw unpaid();
     await verifyBytes(initial.artifact);
     const current = await unchanged(actor, initial);
-    if (current.approved) return view(current);
+    if (current.approved) {
+      await releaseCompletedFilm(current.job, { read, write, now, env, headBlob });
+      return view(current);
+    }
     const { artifact, attempt, job } = current, approvedAt = new Date(now()).toISOString();
     const media = Object.fromEntries(["pathname", "sha256", "sizeBytes", "contentType", "durationSeconds", "width", "height", "frameRate"].map(key => [key, artifact[key]]));
     const next = { ...clone(job), status: "completed", media, authorization: authorization(attempt), updatedAt: approvedAt,
@@ -184,6 +188,7 @@ export function createPaidFilmGenerationReviewService({ read = readRecord, write
     catch { /* Confirm a lost response or an identical concurrent approval. */ }
     const saved = await binding(actor, job.id);
     if (!saved?.approved || saved.artifact.sha256 !== input.artifactSha256) throw changed();
+    await releaseCompletedFilm(saved.job, { read, write, now, env, headBlob });
     return view(saved);
   }
   async function stream({ actor, preparedId, artifactSha256, req, res }) {

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { digest, userPath } from '../api/_lib/auth.mjs';
 import { OWNER_EMAIL } from '../api/_lib/access.mjs';
 import { createFalReviewedDelivery } from '../api/_lib/fal-reviewed-delivery.mjs';
+import { FAL_FUNDING_PATH } from '../api/_lib/fal-funding.mjs';
 import { FAL_MODELS } from '../api/_lib/fal-client.mjs';
 
 function fixture() {
@@ -35,6 +36,20 @@ test('reviewed edit rechecks live payment and exact private bytes, publishes onc
   assert.deepEqual(f.records.get(`payments/orders/${f.orderId}.json`).value,f.order);
   assert.equal(f.records.get(f.jobPath).value.shots[0].status,'prepared');
   assert.equal((await service.deliver(input)).status,'completed');assert.equal(f.writes(),1);
+});
+test('reviewed delivery frees the matching reservation once and leaves the captured payment intact', async () => {
+  const f = fixture(), job = f.records.get(f.jobPath).value, env = { FAL_BILLING_ACCOUNT: 'fixture' };
+  const hold = { orderId: f.orderId, preparedId: job.id, ownerHash: job.ownerHash, manifestHash: job.manifestHash,
+    quoteId: digest('quote'), maximumCostCents: 300, createdAt: f.order.capturedAt };
+  f.records.set(FAL_FUNDING_PATH, { etag: 'hold', value: { version: 1, revision: 1, account: env.FAL_BILLING_ACCOUNT, entries: [hold] } });
+  const service = createFalReviewedDelivery({ ...f.options, env,
+    headBlob: async pathname => ({ pathname, size: 1024, contentType: 'video/mp4' }) });
+  const input = { orderId: f.orderId, artifactSha256: f.sha };
+  await service.deliver(input);
+  assert.deepEqual(f.records.get(FAL_FUNDING_PATH).value.entries, []);
+  await service.deliver(input);
+  assert.equal(f.writes(), 2);
+  assert.deepEqual(f.records.get(`payments/orders/${f.orderId}.json`).value, f.order);
 });
 test('unreviewed, foreign, unpaid, corrupted and concurrently changed candidates cannot complete a film',async()=>{
   for(const mutate of [

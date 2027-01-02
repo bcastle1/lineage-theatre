@@ -7,13 +7,14 @@ import { requireFinishedFilmPayment } from './production-media.mjs';
 import { hostedCheckout } from './hosted-checkout.mjs';
 import { verifiedMediaProfile } from './media-profile.mjs';
 import { FAL_MODELS } from './fal-client.mjs';
+import { releaseCompletedFilm } from './fal-funding.mjs';
 
 const HASH = /^[a-f0-9]{64}$/;
 const fail = () => { throw new Error('The reviewed film, owner, payment or private media needs confirmation.'); };
 // An editorial delivery is deliberately separate from qualifying an unattended
 // provider. It publishes only a verified, specifically reviewed whole film;
 // it never submits generation, invents per-shot completion, or changes a price.
-export function createFalReviewedDelivery({ read = readRecord, write = writeRecord, getBlob = get,
+export function createFalReviewedDelivery({ read = readRecord, write = writeRecord, getBlob = get, headBlob, env = process.env,
   checkPayment = (actor, input) => hostedCheckout.check(actor, input), now = Date.now } = {}) {
   async function binding(orderId, artifactSha256, previousArtifactSha256, model) {
     if (!['seedance', 'wan'].includes(model) || !HASH.test(orderId || '') || !HASH.test(artifactSha256 || '')
@@ -100,6 +101,7 @@ export function createFalReviewedDelivery({ read = readRecord, write = writeReco
     }
     const saved = await binding(orderId, artifactSha256, previousArtifactSha256, model);
     if (!saved.completed) fail();
+    await releaseCompletedFilm(saved.job, { read, write, now, env, headBlob });
     return { status: 'completed', preparedId: saved.job.id, artifactSha256, customerAmountCents: saved.order.amountCents };
   }
   return { deliver };

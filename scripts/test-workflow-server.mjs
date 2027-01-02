@@ -109,7 +109,7 @@ const [{ createAuthHandler }, { createStudioHandler, connections: studioConnecti
   { OWNER_EMAIL }, { createFilmProductionService, fictionalOperatorProject, productionJobPath },
   { createPaymentsService }, securityHelpers, { parseRange },
   { readPricingSettings }, { createFilmPricingService },
-  { createFalProductionAdapter, SEEDANCE_RECIPE_VERSION }, { FAL_MODELS }, { createFalFunding, FAL_FUNDING_PATH },
+  { createFalProductionAdapter, SEEDANCE_RECIPE_VERSION }, { FAL_MODELS }, { createFalFunding, FAL_FUNDING_PATH, releaseCompletedFilm },
   { createHostedCheckoutService, HOSTED_CHECKOUT_SETTINGS_PATH }, { createAutomaticProduction, automaticProductionPath },
   { testSeedanceQualification }, { createFilmPreRenderService, readPreRenderGrant }] = await Promise.all([
   import("../api/auth.mjs"), import("../api/studio.mjs"), import("../api/admin.mjs"),
@@ -280,12 +280,15 @@ const syntheticReceipts = [], syntheticQueue = [];
 // instead of reaching the production worker.
 const automaticProduction = createAutomaticProduction({ read, write, listBlobs: listRecords,
   queue: { enqueueAutomatic: async input => { syntheticQueue.push({ email: input.actor.email, id: input.id, orderId: input.orderId }); return { queued: true }; } } });
-const syntheticFunding = createFalFunding({ read, write, listBlobs: listRecords, fetchImpl: syntheticFalFetch,
-  env: { FAL_BILLING_KEY: "synthetic-billing-key-local-only", FAL_BILLING_ACCOUNT: syntheticFalBillingAccount } });
+const fundingEnv = { FAL_BILLING_KEY: "synthetic-billing-key-local-only", FAL_BILLING_ACCOUNT: syntheticFalBillingAccount };
+const syntheticFunding = createFalFunding({ read, write, listBlobs: listRecords, fetchImpl: syntheticFalFetch, env: fundingEnv });
+async function headCheckoutMedia(pathname) {
+  const media = checkoutMedia.get(pathname);
+  if (!media) throw new Error('Synthetic media is not saved.');
+  return { pathname, contentType: 'video/mp4', size: media.bytes.length };
+}
 const filmPreRender = createFilmPreRenderService({ read, write, film: filmProduction, pricingSettings, funding: syntheticFunding,
-  env: { QUICKBOOKS_ENVIRONMENT: "production", LINEAGE_PAYMENT_ACCESS: "approved" },
-  headBlob: async pathname => { const media = checkoutMedia.get(pathname); if (!media) throw new Error('Synthetic media is not saved.');
-    return { pathname, contentType: 'video/mp4', size: media.bytes.length }; } });
+  env: { QUICKBOOKS_ENVIRONMENT: "production", LINEAGE_PAYMENT_ACCESS: "approved" }, headBlob: headCheckoutMedia });
 const hostedCheckout = createHostedCheckoutService({ read, write, transport: syntheticQuickBooksTransport, pricingSettings,
   env: checkoutFixtures ? { QUICKBOOKS_ENVIRONMENT: "production", LINEAGE_PAYMENT_ACCESS: "approved" } : {},
   receiptDelivery: { deliver: async order => { syntheticReceipts.push(order.id); } }, productionAutomation: automaticProduction,
@@ -549,7 +552,7 @@ async function advanceSyntheticCheckout(actor, preparedId, stage) {
     || queued.value.orderId !== grant.orderId) fail('Allow this exact local film to be rendered before advancing it.');
   if (await read(`payments/orders/${grant.orderId}.json`)) fail('This fixture must finish before any invoice is requested.');
   const reserved = (await read(FAL_FUNDING_PATH))?.value.entries.find(value => value.orderId === grant.fundingId);
-  if (reserved?.maximumCostCents !== grant.maximumCostCents) fail('The studio-funded fixture reservation does not match.');
+  if (job.status !== 'completed' && reserved?.maximumCostCents !== grant.maximumCostCents) fail('The studio-funded fixture reservation does not match.');
   if (job.status === stage) return { synthetic: true, preparedId, stage, providerGenerated: false };
   if (stage === 'processing' ? job.status !== 'prepared' : job.status !== 'processing') fail('Advance the fixture through production before completing it.');
   const timestamp = new Date().toISOString();
@@ -571,7 +574,10 @@ async function advanceSyntheticCheckout(actor, preparedId, stage) {
     checkoutMedia.set(pathname, { bytes: websiteBytes, pathname, sha256 });
   }
   await write(path, next, saved.etag);
-  if (stage === 'completed') await write(queuePath, { ...queued.value, state: 'completed', completedAt: timestamp }, queued.etag);
+  if (stage === 'completed') {
+    await releaseCompletedFilm(next, { read, write, env: fundingEnv, headBlob: headCheckoutMedia });
+    await write(queuePath, { ...queued.value, state: 'completed', completedAt: timestamp }, queued.etag);
+  }
   return { synthetic: true, preparedId, stage, providerGenerated: false };
 }
 async function checkoutProgressControls() {
@@ -982,9 +988,11 @@ async function checkCheckout() {
   assert.equal(processing.body.entry.production.status, 'processing');
   assert.equal(processing.body.entry.production.progress.stage, 'creating');
   assert.equal(processing.body.entry.production.paymentLocked, true); assert.deepEqual(processing.body.entry.payments, []);
+  assert.equal((await read(FAL_FUNDING_PATH)).value.entries.length, 1, 'An unfinished film retains its render budget');
   assert.equal((await quote()).status, 409); assert.ok((await mediaRoute(mediaUrl, { cookie: customer })).status >= 400);
   const completed = await transition('completed');
   assert.equal(completed.status, 200); assert.equal(completed.body.providerGenerated, false);
+  assert.equal((await read(FAL_FUNDING_PATH)).value.entries.length, 0, 'Completion frees the render budget before payment');
   assert.equal((await transition('completed')).status, 200); assert.equal((await transition('processing')).status, 409);
   const locked = await route(libraryUrl, { cookie: customer });
   assert.equal(locked.body.entry.production.artifactReady, true); assert.equal(locked.body.entry.production.purchaseReady, true);
@@ -1010,7 +1018,7 @@ async function checkCheckout() {
   assert.equal((await pay(firstBody)).status, 403, 'CAPTCHA proof cannot be replayed');
   assert.equal((await pay(await checkoutBody())).body.id, quoted.body.orderId);
   assert.equal(syntheticQuickBooks.invoicePosts, 1, 'A checkout retry cannot duplicate the invoice');
-  assert.equal((await read(FAL_FUNDING_PATH)).value.entries.length, 1, 'Payment does not reserve a second render budget');
+  assert.equal((await read(FAL_FUNDING_PATH)).value.entries.length, 0, 'Payment does not restore the released render budget');
   const checkPayment = () => route('/api/studio', { cookie: customer, body: { action: 'checkPayment', orderId: quoted.body.orderId, expectedQuoteId: quoted.body.id } });
   assert.equal((await checkPayment()).body.status, 'awaiting-payment');
   assert.ok((await mediaRoute(mediaUrl, { cookie: customer })).status >= 400);

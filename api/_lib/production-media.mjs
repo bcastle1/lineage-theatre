@@ -29,8 +29,12 @@ function mediaOwner(email) {
 // Only a completed server job can name a media object. A prefix match alone
 // would permit sibling files, traversal, or a client-supplied provider URL.
 export function validateStoredProductionMedia(job, email) {
-  const ownerHash = digest(mediaOwner(email));
-  if (!job || !UUID.test(job.id || "") || job.ownerHash !== ownerHash) throw notFound();
+  return validateProductionMediaByOwnerHash(job, digest(mediaOwner(email)));
+}
+// Funding records store only the owner hash. Playback still authenticates the
+// email above and checks payment separately before allowing a media read.
+export function validateProductionMediaByOwnerHash(job, ownerHash) {
+  if (!HASH.test(ownerHash || "") || !job || !UUID.test(job.id || "") || job.ownerHash !== ownerHash) throw notFound();
   if (job.status !== "completed") throw new ProductionMediaError("This film is not ready to watch yet.", 409);
   const media = job.media;
   if (job.studioInsert || job.visualReview?.shots?.some(proof => proof.studioInsert)) {

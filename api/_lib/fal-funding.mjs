@@ -1,4 +1,4 @@
-import { list } from '@vercel/blob';
+import { head, list } from '@vercel/blob';
 import { randomUUID } from 'node:crypto';
 import { digest, readRecord, writeRecord } from './auth.mjs';
 import { OWNER_EMAIL } from './access.mjs';
@@ -16,6 +16,23 @@ const sameIdentity = (a, b) => identityFields.every(field => a[field] === b[fiel
 const same = (a, b) => sameIdentity(a, b) && a.maximumCostCents === b.maximumCostCents;
 const releasePath = entry => `production/fal/funding-releases/${entry.orderId}/${entry.quoteId}.json`;
 const retirementKind = 'retired-owner-test-order';
+const isPac = entry => entry.orderId === digest('pac-film-funding-v1:' + entry.quoteId);
+const planKey = entry => [entry.ownerHash, entry.preparedId, entry.manifestHash].join('/');
+const samePlan = (entry, job) => job?.id === entry.preparedId && job.ownerHash === entry.ownerHash
+  && job.manifestHash === entry.manifestHash && job.manifest && digest(JSON.stringify(job.manifest)) === entry.manifestHash;
+
+// Keep a bounded audit trail in the same conditional write as the release.
+// No second write can lose a receipt or record a release that did not commit.
+function withoutCompleted(ledger, removed, at) {
+  const revision = ledger.revision + 1, releasedAt = new Date(at).toISOString();
+  const events = removed.map(({ entry, mediaHash }) => ({
+    orderId: entry.orderId, quoteId: entry.quoteId, maximumCostCents: entry.maximumCostCents,
+    revision, releasedAt, ...(mediaHash ? { mediaHash } : {}),
+  }));
+  const ids = new Set(events.map(event => event.orderId));
+  return { ...ledger, revision, entries: ledger.entries.filter(entry => !ids.has(entry.orderId)),
+    recentCompletions: [...(ledger.recentCompletions || []), ...events].slice(-64) };
+}
 
 async function boundedJson(response) {
   requireValue(response.body);
@@ -89,7 +106,7 @@ async function batches(values, callback) {
 // conditional-write ledger serializes concurrent checkouts. Existing open
 // production orders are also counted, including orders from before this guard.
 // Holds never expire merely because a quote or external payment link is old.
-export function createFalFunding({ env = process.env, read = readRecord, write = writeRecord,
+export function createFalFunding({ env = process.env, read = readRecord, write = writeRecord, headBlob = head,
   listBlobs = list, fetchImpl = fetch, now = Date.now,
   correctionContext = async input => {
     const { readCorrectionFulfillment } = await import('./narration-successor.mjs');
@@ -197,8 +214,81 @@ export function createFalFunding({ env = process.env, read = readRecord, write =
       validateStoredProductionMedia(target, order.customerEmail);
       requireValue(typeof context.recheck === 'function');
       await context.recheck();
-      return context.recheck;
+      return { job: target, recheck: context.recheck };
     } catch { return null; }
+  }
+  async function completionProof(entries, target, snapshot) {
+    const [entry] = entries;
+    const path = `production/jobs/${entry.ownerHash}/${entry.preparedId}.json`;
+    const record = snapshot || await read(path), original = record?.value;
+    if (!record?.etag || !samePlan(entry, original) || original.ownerTestRetirement) return null;
+    let correction, matched = entries;
+    if (original.status === 'failed') {
+      for (const candidate of entries) {
+        if (target && candidate.orderId !== target.authorization?.originalOrderId) continue;
+        correction = await completedCorrection(candidate);
+        // Only the exact reservation validated by the correction can close.
+        if (correction) { matched = [candidate]; break; }
+      }
+    }
+    const job = correction?.job || original;
+    if (job.status !== 'completed' || job.finishingFailure || job.ownerTestRetirement) return null;
+    if (target && (job.id !== target.id || job.manifestHash !== target.manifestHash || job.ownerHash !== target.ownerHash
+      || job.media?.sha256 !== target.media?.sha256)) return null;
+    const { validateProductionMediaByOwnerHash } = await import('./production-media.mjs');
+    const media = validateProductionMediaByOwnerHash(job, entry.ownerHash);
+    const stored = await headBlob(media.pathname, { abortSignal: AbortSignal.timeout(10_000) });
+    requireValue(stored?.pathname === media.pathname && stored.size === media.sizeBytes && stored.contentType === media.contentType);
+    return { matched, mediaHash: media.sha256, recheck: async () => {
+      if (correction) await correction.recheck();
+      requireValue((await read(path))?.etag === record.etag);
+    } };
+  }
+  // No provider calls, invoice changes or generation retries. The ledger itself
+  // supplies the retry list even if the worker stops just after saving a film.
+  async function releaseCompleted(target) {
+    if (target && target.status !== 'completed') return { released: 0 };
+    let candidates;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const saved = await read(FAL_FUNDING_PATH);
+      if (!saved) return { released: 0 };
+      requirePacLedger(saved);
+      const ledger = saved.value, groups = new Map();
+      for (const entry of ledger.entries) {
+        if (candidates && !candidates.has(digest(JSON.stringify(entry)))) continue;
+        if (isPac(entry)) continue; // PAC has a separate verified media store and completion proof.
+        if (target && (entry.ownerHash !== target.ownerHash ||
+          (entry.preparedId !== target.id && entry.orderId !== target.authorization?.originalOrderId))) continue;
+        const key = planKey(entry);
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(entry);
+      }
+      // Scan a rotating window on the minute cron. A blocked early job cannot
+      // starve later jobs. Never split a film and its supplemental reservations.
+      const page = target ? 0 : Math.floor(now() / 60_000) % Math.max(1, Math.ceil(groups.size / 8));
+      const start = page * 8;
+      const window = [...groups.values()].slice(start, start + 8);
+      const proofs = await Promise.all(window.map(async entries => {
+        try {
+          return await completionProof(entries, target);
+        } catch {
+          console.warn('Film completion could not be verified. Reservation retained for reconciliation.');
+          return null;
+        }
+      }));
+      const completed = proofs.filter(Boolean);
+      if (!completed.length) return { released: 0 };
+      const removed = completed.flatMap(({ matched, mediaHash }) => matched.map(entry => ({ entry, mediaHash })));
+      candidates = new Set(removed.map(({ entry }) => digest(JSON.stringify(entry))));
+      const next = withoutCompleted(ledger, removed, now());
+      await Promise.all(completed.map(proof => proof.recheck()));
+      try { await write(FAL_FUNDING_PATH, next, saved.etag); } catch { /* Read back a possible lost reply. */ }
+      const confirmed = await read(FAL_FUNDING_PATH);
+      requirePacLedger(confirmed);
+      if (!confirmed.value.entries.some(e => removed.some(r => r.entry.orderId === e.orderId)))
+        return { released: removed.length };
+    }
+    throw unavailable();
   }
   async function releaseExpiredOrder(orderId, expectedQuoteId) {
     try {
@@ -298,10 +388,14 @@ export function createFalFunding({ env = process.env, read = readRecord, write =
       for (const entry of orders.filter(Boolean)) holds.set(entry.orderId, entry);
       // Keep an existing owner test hold until its explicit ledger close.
       // Afterwards, a matching retirement prevents the paid order reappearing.
+      const jobReads = new Map(), directProofs = new Map();
       const completed = await batches([...holds.values()], async entry => {
+        if (isPac(entry)) return null;
         // Leave all existing reservations in place. Only exclude fulfilled legacy imports.
         if (pac && ledger.entries.some(prior => prior.orderId === entry.orderId)) return null;
-        const jobRecord = await read(`production/jobs/${entry.ownerHash}/${entry.preparedId}.json`);
+        const key = planKey(entry);
+        if (!jobReads.has(key)) jobReads.set(key, read(`production/jobs/${entry.ownerHash}/${entry.preparedId}.json`));
+        const jobRecord = await jobReads.get(key);
         const job = jobRecord?.value;
         if (job?.ownerTestRetirement) {
           requireValue(entry.orderId !== wanted.orderId);
@@ -309,13 +403,28 @@ export function createFalFunding({ env = process.env, read = readRecord, write =
           const recheck = await retiredTest(entry, jobRecord);
           return recheck ? { orderId: entry.orderId, recheck } : null;
         }
-        if (job?.status === 'completed' && job.id === entry.preparedId && job.ownerHash === entry.ownerHash
-          && job.manifestHash === entry.manifestHash && digest(JSON.stringify(job.manifest)) === entry.manifestHash
+        // A checkout racing a completion must enforce the same storage and
+        // identity checks as the worker before removing an existing hold.
+        if (ledger?.entries.some(prior => prior.orderId === entry.orderId)) {
+          if (!jobRecord) return null;
+          // Share one private object check across the film and its cutaway.
+          // A temporarily unavailable master must never authorize another start.
+          let proof;
+          if (job?.status === 'completed') {
+            requireValue(entry.orderId !== wanted.orderId && entry.orderId !== original?.orderId);
+            if (!directProofs.has(key)) directProofs.set(key, completionProof([entry], null, jobRecord).catch(() => null));
+            proof = await directProofs.get(key);
+          } else if (job?.status === 'failed') {
+            proof = await completionProof([entry], null, jobRecord).catch(() => null);
+          }
+          return proof ? { orderId: entry.orderId, entry, mediaHash: proof.mediaHash, recheck: proof.recheck } : null;
+        }
+        if (job?.status === 'completed' && samePlan(entry, job)
           && HASH.test(job.media?.sha256 || '') && job.media.contentType === 'video/mp4'
           && job.media.pathname === `production/media/${entry.ownerHash}/${entry.preparedId}/${job.media.sha256}.mp4`)
           return { orderId: entry.orderId };
-        const recheck = await completedCorrection(entry);
-        return recheck ? { orderId: entry.orderId, recheck } : null;
+        const correction = await completedCorrection(entry);
+        return correction ? { orderId: entry.orderId, recheck: correction.recheck } : null;
       });
       for (const fulfilled of completed.filter(Boolean)) holds.delete(fulfilled.orderId);
       // Both holds refer to the same preparation. The normal completed-media
@@ -342,7 +451,10 @@ export function createFalFunding({ env = process.env, read = readRecord, write =
         requireValue(same(confirmed.value.entries.find(entry => entry.orderId === wanted.orderId) || {}, wanted));
         return true;
       }
+      const released = completed.filter(item => item?.entry);
+      const history = released.length ? withoutCompleted(ledger, released, now()).recentCompletions : ledger?.recentCompletions;
       const next = { version: 1, account: env.FAL_BILLING_ACCOUNT, revision: (ledger?.revision || 0) + 1,
+        ...(history ? { recentCompletions: history } : {}),
         checkedAt: new Date(now()).toISOString(), entries: [...holds.values()].sort((a, b) => a.orderId.localeCompare(b.orderId)) };
       try {
         await write(FAL_FUNDING_PATH, next, saved?.etag);
@@ -405,8 +517,7 @@ export function createFalFunding({ env = process.env, read = readRecord, write =
         const ledger = saved.value, held = ledger.entries.find(entry => entry.orderId === wanted.orderId);
         if (!held) return true;
         requireValue(same(held, wanted));
-        const next = { ...ledger, revision: ledger.revision + 1,
-          entries: ledger.entries.filter(entry => entry.orderId !== wanted.orderId) };
+        const next = withoutCompleted(ledger, [{ entry: held }], now());
         try { await write(FAL_FUNDING_PATH, next, saved.etag); } catch { /* Reconcile a lost response by readback. */ }
         const confirmed = await read(FAL_FUNDING_PATH);
         requirePacLedger(confirmed);
@@ -415,5 +526,14 @@ export function createFalFunding({ env = process.env, read = readRecord, write =
       throw unavailable();
     } catch { throw unavailable(); }
   }
-  return { reserve, reserveCutaway, verifyReservation, releaseExpiredOrder, wasReleased, pacAvailableCents, reservePac, releasePac };
+  return { reserve, reserveCutaway, verifyReservation, releaseExpiredOrder, wasReleased, pacAvailableCents, reservePac, releasePac, releaseCompleted };
+}
+
+export async function releaseCompletedFilm(job, options = {}) {
+  if (!(options.env ?? process.env).FAL_BILLING_ACCOUNT) return { released: 0 };
+  try { return await createFalFunding(options).releaseCompleted(job); }
+  catch {
+    console.warn('Film funding release pending. The scheduled reconciliation will retry.');
+    return { released: 0, pending: true };
+  }
 }

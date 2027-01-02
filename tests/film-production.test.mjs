@@ -5,6 +5,7 @@ import { userPath, digest } from "../api/_lib/auth.mjs";
 import { planKlingShots, planSeedanceShots } from '../api/_lib/kling-film-plan.mjs';
 import { testSeedanceQualification } from './fixtures/seedance-qualification.mjs';
 import { FAL_MODELS } from '../api/_lib/fal-client.mjs';
+import { FAL_FUNDING_PATH } from '../api/_lib/fal-funding.mjs';
 import { createFalProductionAdapter, FAL_RECIPE_VERSION, SEEDANCE_RECIPE_VERSION } from '../api/_lib/fal-production.mjs';
 
 const email = "customer@example.invalid";
@@ -502,6 +503,32 @@ test("completed clips remain processing until actual private assembled media pas
   await service.acceptAssembly({ email, id: job.id, manifestHash: job.manifestHash });
   assert.equal(data.records.get(`production/timing/${waiting.timingProfile}.json`).value.samples.length, 1);
   assert.doesNotMatch(JSON.stringify(result), /private-test-token|media\.example|pathname|provider/);
+});
+
+test("assembly releases only a verified saved film, and replay retries a missed release without rewriting it", async () => {
+  const data = store(), env = { FAL_BILLING_ACCOUNT: "fixture" }, sha256 = digest("assembled");
+  let clock = at, heads = 0;
+  const service = createFilmProductionService({ ...data, env, now: () => clock, authorize: grant, adapter: adapter(),
+    verifyAssembledMedia: async ({ id, manifestHash }) => ({ playable: true, manifestHash, sha256, sizeBytes: 2000,
+      pathname: `production/media/${digest(email)}/${id}/${sha256}.mp4`, contentType: "video/mp4",
+      durationSeconds: 15, width: 1920, height: 1080, frameRate: 24 }),
+    headBlob: async pathname => ++heads === 1 ? null : { pathname, size: 2000, contentType: "video/mp4" },
+  });
+  const { id, manifestHash } = await prepare(service), input = { email, id, manifestHash };
+  const hold = { preparedId: id, manifestHash, orderId: digest(`${email}:production:${manifestHash}`),
+    ownerHash: digest(email), quoteId: digest("quote"), maximumCostCents: 300, createdAt: new Date(at).toISOString() };
+  await data.writeRecordImpl(FAL_FUNDING_PATH, { version: 1, revision: 1, account: env.FAL_BILLING_ACCOUNT, entries: [hold] });
+  for (let i = 0; i < 6; i++) { clock += 10_000; await service.advance({ email, id }); }
+  assert.equal((await service.acceptAssembly(input)).status, "completed");
+  assert.equal(heads, 1);
+  assert.deepEqual(data.records.get(FAL_FUNDING_PATH).value.entries, [hold]);
+  const saved = data.records.get(productionJobPath(email, id));
+  assert.equal((await service.acceptAssembly(input)).status, "completed");
+  const released = data.records.get(FAL_FUNDING_PATH);
+  assert.deepEqual(released.value.entries, []);
+  await service.acceptAssembly(input);
+  assert.equal(data.records.get(productionJobPath(email, id)), saved);
+  assert.equal(data.records.get(FAL_FUNDING_PATH), released);
 });
 
 test("owner test uses fixed fictional material and still requires a server budget; customer role cannot invoke it", async () => {

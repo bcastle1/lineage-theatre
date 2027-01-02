@@ -72,6 +72,20 @@ test("cron requires an exact bearer secret and GET without any session or provid
   const failure = await invoke(failed);assert.equal(failure.code, 503);assert.doesNotMatch(JSON.stringify(failure), /private-provider-data|synthetic-cron/);
 });
 
+test("the authenticated minute tick retries film releases independently of invoice checks", async () => {
+  let count = 0;
+  const handler = createPaymentReconcileHandler({ env: { CRON_SECRET: SECRET },
+    service: { run: async () => { if (count === 0) throw Error("busy"); return { status: "completed" }; } },
+    reconcileFilms: async () => { count++; if (count === 2) throw Error("private"); return { released: 1 }; } });
+  assert.equal((await invoke(handler, { authorization: "bad" })).code, 401);
+  assert.equal(count, 0);
+  assert.equal((await invoke(handler)).code, 503);
+  const second = await invoke(handler);
+  assert.equal(second.code, 200);
+  assert.doesNotMatch(JSON.stringify(second), /private|released/);
+  assert.equal(count, 2);
+});
+
 test("background checks use the persisted owning user and deliver only persisted captured orders", async () => {
   const h = fixture([order(1), order(2, { status: "captured" }), order(3, { status: "uncertain" })]);
   const result = await h.service.run();

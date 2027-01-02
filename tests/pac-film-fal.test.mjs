@@ -293,6 +293,75 @@ test('shared fal reserves the ceiling once before POST and releases only after v
   assert.deepEqual(h.ledger().entries, held.entries.filter(e => e.orderId !== orderId));
 });
 
+async function completedDuringReleaseOutage() {
+  const h = await sharedFixture(), job = await h.queue();
+  for (let i = 0; i < plan.scenes.length; i++) {
+    assert.equal((await h.service.advance(job, i)).state, 'processing');
+    assert.equal((await h.service.advance(job, i)).state, 'completed');
+  }
+  const file = new URL('./fixtures/seedance-qualification.mjs', import.meta.url), bytes = await readFile(file);
+  const report = { width: 1920, height: 1080, hasAudio: true, durationSeconds: 9,
+    sizeBytes: bytes.length, sha256: digest(bytes) };
+  h.providers.sharedFunding.releasePac = async () => { throw Error('Ledger unavailable'); };
+  await h.service.complete(job, file, report);
+  const prefix = 'pac-films/' + digest(h.env.PAC_FILM_ACCOUNT_EMAIL) + '/';
+  const pending = () => h.records.get(prefix + 'index.json').value.pending;
+  const stored = h.records.get(prefix + 'jobs/' + job.id + '.json').value;
+  const restart = () => createPacFilmService({ env: h.env, read: h.read, write: h.write, providers: h.create() });
+  assert.deepEqual(pending(), [job.id]);
+  assert.deepEqual(h.ledger(), h.postLedgers[0]);
+  return { ...h, job, pending, stored, restart };
+}
+
+test('a completed shared fal film retries only its release after restart, even after a replayed start', async () => {
+  const h = await completedDuringReleaseOutage();
+  const { id, quoteId, maxCostCents } = h.job;
+  const replay = await h.run('start', { ...plan, quoteId, consent: true, maxCostCents });
+  assert.equal(replay.status, 'completed');
+  assert.equal(replay.falReleaseProof, undefined);
+  assert.deepEqual(h.pending(), [id]);
+  const worker = h.restart();
+  assert.equal(await worker.claim(await worker.heartbeat()), null);
+  assert.deepEqual(h.pending(), []);
+  assert.deepEqual(h.ledger().entries, h.postLedgers[0].entries.filter(e => e.quoteId !== quoteId));
+  const released = structuredClone(h.ledger());
+  assert.equal(await worker.claim([provider]), null);
+  assert.deepEqual(h.ledger(), released);
+  assert.equal((await h.run('status', { id })).mediaSha256, replay.mediaSha256);
+  assert.equal(h.posts.length, 2);
+});
+
+test('a changed media or reservation binding keeps the completed fal film held without another submission', async () => {
+  for (const change of [job => job.media.sizeBytes++, job => job.maxCostCents++, job => job.scenes[0].visual += ' changed']) {
+    const h = await completedDuringReleaseOutage();
+    change(h.stored);
+    assert.equal(await h.restart().claim([provider]), null);
+    assert.deepEqual(h.pending(), [h.job.id]);
+    assert.deepEqual(h.ledger(), h.postLedgers[0]);
+    assert.equal(h.posts.length, 2);
+  }
+});
+
+test('a lost release acknowledgment retries idempotently and leaves the next film eligible', async () => {
+  const h = await completedDuringReleaseOutage();
+  const nextPlan = { ...plan, requestId: '00000000-0000-4000-8000-000000000004' };
+  const quote = await h.run('quote', nextPlan);
+  const next = await h.run('start', { ...nextPlan, quoteId: quote.quoteId, maxCostCents: 800, consent: true });
+  const release = h.create().sharedFunding.releasePac;
+  h.providers.sharedFunding.releasePac = async input => {
+    await release(input);
+    throw Error('Lost acknowledgement');
+  };
+  assert.equal((await h.service.claim([provider])).id, next.id);
+  assert.deepEqual(h.pending(), [h.job.id, next.id]);
+  const released = structuredClone(h.ledger());
+  assert.deepEqual(released.entries, h.postLedgers[0].entries.filter(e => e.quoteId !== h.job.quoteId));
+  assert.equal(await h.restart().claim([provider]), null);
+  assert.deepEqual(h.pending(), [next.id]);
+  assert.deepEqual(h.ledger(), released);
+  assert.equal(h.posts.length, 2);
+});
+
 test('shared fal rechecks the billing identity and open production orders after quoting', async () => {
   const h = await sharedFixture(), job = await h.queue();
   h.wallet.username = 'different-account';
