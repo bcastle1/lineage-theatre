@@ -114,10 +114,11 @@ const credits = (r, i, all) => typeof r?.requestId === 'string'
 export async function failureReport(job, detail, uncertain, { read, falCharges }) {
   const { sceneNumber, phase } = detail;
   const scene = Number.isInteger(sceneNumber) && sceneNumber >= 1 && sceneNumber <= job.scenes.length ? sceneNumber : null;
-  const expected = phase === 'preflight' ? 0 : scene ?? job.scenes.length;
+  const preparing = job.provider === 'fal' && phase === 'preparation';
+  const expected = phase === 'preflight' ? 0 : preparing ? (scene ?? 1) - 1 : scene ?? job.scenes.length;
   // Worker recovery refreshes clips from the beginning. A later scene can
   // already have a bill even if the first download now fails.
-  const scan = expected && job.attempts > 1 ? job.scenes.length : expected;
+  const scan = (expected || preparing) && job.attempts > 1 ? job.scenes.length : expected;
   let unreadable = false;
   const receipts = await Promise.all(Array.from({ length: scan }, async (_, i) => {
     try { return await receipt(read, job.provider, shotIdentity(job, i)); }

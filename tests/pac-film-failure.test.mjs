@@ -169,3 +169,17 @@ test('fal reports confirmed dollar values only for matching private request rece
   assert.match(failureMessage(job), /Scene charge unknown/);
   assert.doesNotMatch(failureMessage(job), /credits/);
 });
+
+test('preparation stops before dispatch, while recovery includes charges from a previous attempt', async () => {
+  const h = fixture(), job = { id: digest('film'), quoteId: digest('quote'), provider: 'fal', scenes: [scene, scene] };
+  const identity = shotIdentity(job, 0);
+  const detail = { phase: 'preparation', sceneNumber: 1 };
+  const options = { read: h.read, falCharges: async () => [125000000] };
+  assert.deepEqual((await failureReport(job, detail, true, options)).falBilling.charges, []);
+  await h.write(falRequestPath(identity), { identity, requestId: randomUUID(), inputHash: digest('input'),
+    state: 'completed', endpoint: FAL_MODELS.kling45Text });
+  const second = await failureReport(job, { ...detail, sceneNumber: 2 }, true, options);
+  assert.deepEqual(second.falBilling.charges, [125000000]);
+  const restart = await failureReport({ ...job, attempts: 2 }, detail, true, options);
+  assert.deepEqual(restart.falBilling.charges, [125000000]);
+});

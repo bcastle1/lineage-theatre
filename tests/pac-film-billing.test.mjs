@@ -48,7 +48,8 @@ test('unsupported, blocked, malformed and ambiguous receipts cannot send an acco
   let calls = 0;
   const fetchImpl = async () => { calls++; return page([]); };
   const a = receipt(1);
-  const bad = [null, ...['uncertain', 'processing', 'queued', 'submitting'].map(state => ({ ...a, state })),
+  const bad = [null, ...['uncertain', 'processing', 'queued'].map(state => ({ ...a, state, requestId: null })),
+    ...['submitting', 'awaiting-authorization', 'other'].map(state => ({ ...a, state })),
     { ...a, blockedBy: {} }, { ...a, requestId: undefined }, { ...a, requestId: 'request-1,request-2' },
     { ...a, identity: 'invalid' }, { ...a, endpoint: 'invalid' }];
   for (const records of [[], ...bad.map(r => [r]), [a, a], [a, { ...receipt(2), identity: a.identity }],

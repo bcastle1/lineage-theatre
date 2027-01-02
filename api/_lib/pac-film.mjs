@@ -409,13 +409,14 @@ export function createPacFilmService({ env = process.env, read = readRecord, wri
     if (!providers.falCharges) return;
     const item = (await read(indexPath))?.value.billing?.find(b => b.due <= now());
     if (!item) return;
-    const job = await load(item.id, 'fal'), prior = job.falBilling;
-    match(['completed', 'failed'].includes(job.status) && job.id === jobKey(job) && job.consent === true
-      && prior?.version === 1 && Array.isArray(prior.charges) && prior.charges.length <= job.scenes.length);
     // Re-read only immutable scene identities. A provider outage cannot erase
     // prior evidence. A later exact match may correct a previous amount.
-    let due, final = prior.final;
+    let due, final;
     try {
+      const job = await load(item.id, 'fal'), prior = job.falBilling;
+      match(['completed', 'failed'].includes(job.status) && job.id === jobKey(job) && job.consent === true
+        && prior?.version === 1 && Array.isArray(prior.charges) && prior.charges.length <= job.scenes.length);
+      final = prior.final;
       if (!final) {
         const receipts = await falBillingReceipts(job, read);
         const amounts = await providers.falCharges(receipts);

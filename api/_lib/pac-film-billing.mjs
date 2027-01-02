@@ -1,7 +1,9 @@
 import { ROUTED_ENDPOINTS } from './fal-client.mjs';
 
 const maxScenes = 30;
-const eligible = r => r && ['completed', 'failed'].includes(r.state) && !r.blockedBy
+// A film can time out after fal accepted the task. The bill for that request
+// remains authoritative even if its last local poll was not terminal.
+const eligible = r => r && ['completed', 'failed', 'queued', 'processing', 'uncertain'].includes(r.state) && !r.blockedBy
   && ROUTED_ENDPOINTS.includes(r.endpoint) && typeof r.identity === 'string' && /^[a-f0-9]{64}$/.test(r.identity)
   && typeof r.requestId === 'string' && /^[a-zA-Z0-9_-]{8,100}$/.test(r.requestId);
 

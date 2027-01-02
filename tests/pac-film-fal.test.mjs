@@ -7,6 +7,7 @@ import { falRequestPath, FAL_MODELS, ROUTED_ENDPOINTS } from '../api/_lib/fal-cl
 import { FAL_FUNDING_PATH } from '../api/_lib/fal-funding.mjs';
 import { policyMemoryPath, seedancePolicyBinding } from '../api/_lib/fal-policy-cutaway.mjs';
 import { createPacFilmService } from '../api/_lib/pac-film.mjs';
+import { falSceneCharges } from '../api/_lib/pac-film-billing.mjs';
 import { createPacProviders, priceFilm } from '../api/_lib/pac-film-providers.mjs';
 import { testSeedanceQualification } from './fixtures/seedance-qualification.mjs';
 import { runPacFilmOnce } from '../scripts/pac-film-worker.mjs';
@@ -314,10 +315,14 @@ test('idle worker checks billing after restart even when a film has left recent 
   const prefix = 'pac-films/' + digest(h.env.PAC_FILM_ACCOUNT_EMAIL) + '/';
   const index = h.records.get(prefix + 'index.json').value;
   index.recent.fal = [];
+  index.billing.unshift({ id: digest('missing billing job'), due: 0, tries: 0 });
   const released = await h.read(FAL_FUNDING_PATH);
   assert.deepEqual(new Set(released.value.entries), new Set(customers));
   const restarted = createPacFilmService({ env: h.env, read: h.read, write: h.write,
     providers: { ...h.providers, falCharges: async () => [1, 0] } });
+  // The unreadable entry is deferred without blocking the next film.
+  assert.deepEqual(await runPacFilmOnce({ service: restarted }), { status: 'idle' });
+  assert.match((await h.run('status', { id: job.id })).message, /Film total pending/);
   assert.deepEqual(await runPacFilmOnce({ service: restarted }), { status: 'idle' });
   assert.match((await h.run('status', { id: job.id })).message, /Film total \$0\.000000001 USD/);
   assert.equal(h.posts.length, 2);
@@ -403,6 +408,33 @@ test('a failed fal scene retries billing after an outage and keeps its rejection
   assert.equal(h.calls.length, calls);
   assert.equal(h.posts.length, 1);
   assert.equal(h.blobs.size, 0);
+  assert.deepEqual(await h.read(FAL_FUNDING_PATH), held);
+});
+
+test('a timed-out film can recover the exact bill of an accepted, still-processing scene without a retry', async () => {
+  const h = await sharedFixture(), job = await h.queue();
+  assert.equal((await h.service.advance(job, 0)).state, 'processing');
+  const held = await h.read(FAL_FUNDING_PATH);
+  let gets = 0;
+  h.providers.falCharges = receipts => falSceneCharges(receipts, {
+    env: { PAC_FILM_FAL_EVENTS_KEY: 'offline' },
+    fetchImpl: async (url, init) => {
+      assert.equal(init.method, 'GET');
+      assert.equal(new URL(url).searchParams.get('request_id'), requestId);
+      const event = { request_id: requestId, endpoint_id: receipts[0].endpoint,
+        cost_total: 0.50, cost_estimate_nano_usd: 500_000_000 };
+      return Response.json({ billing_events: gets++ ? [event] : [], has_more: false, next_cursor: null });
+    },
+  });
+  await h.service.failed(job, true, { sceneNumber: 1, phase: 'generation', reason: 'timeout' });
+  assert.match((await billingView(h, job)).message, /Film total pending/);
+  await h.service.reconcileBilling();
+  const status = await billingView(h, job);
+  assert.equal(status.status, 'failed');
+  assert.match(status.message, /timed out.*Do not resubmit/);
+  assert.match(status.message, /Film total \$0\.50 USD/);
+  assert.equal(gets, 2);
+  assert.equal(h.posts.length, 1);
   assert.deepEqual(await h.read(FAL_FUNDING_PATH), held);
 });
 
